@@ -34,7 +34,6 @@ import {
     MILESTONE_ACTION_KEYS,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
-import { noProgressStreakFromActions } from '../src/index.js';
 import { READONLY_TOOL_NAMES, shouldSyncChangelog } from '../src/index.js';
 import {
     ACK_GATE_PASS_TOOLS,
@@ -462,66 +461,6 @@ test('★★ v5 R2：老迁移件（rubric 就是那句 claim）⇒ 行为一字
         seen.input?.contract?.reviewRubric,
         undefined,
         '★ 老迁移件**不带**冻结 rubric（它本来就没有冻结判据 —— 行为一字不变）',
-    );
-});
-
-// ═══════════════════════════════════════════════════════════════════════════
-// ★★★ v5（0.5.0）/ P3-2（M1）：轮次**从动作账本自动归约**（不再靠模型上报 round）
-// ═══════════════════════════════════════════════════════════════════════════
-test('★★ M1：动作账本能归约出「每轮有没有进展」与连续未进展轮数', () => {
-    // 第 1 轮有写进展、第 2 轮纯读 ⇒ 末尾连续未进展 1 轮。
-    const one = noProgressStreakFromActions([
-        { kind: 'action', turn: 1, tools: ['write:a1'], tool: 'write', changed: true },
-        { kind: 'action', turn: 2, tools: ['read:b2'], tool: 'read', changed: false },
-    ]);
-    assert.equal(one.streak, 1, '★ 第 2 轮纯读 ⇒ 连续未进展 1 轮');
-
-    // 连续两轮纯读 ⇒ 2 轮。
-    const two = noProgressStreakFromActions([
-        { kind: 'action', turn: 1, tool: 'write', changed: true },
-        { kind: 'action', turn: 2, tool: 'read', changed: false },
-        { kind: 'action', turn: 3, tool: 'read', changed: false },
-    ]);
-    assert.equal(two.streak, 2, '★ 连续两轮纯读 ⇒ 连续未进展 2 轮');
-
-    // 有写进展的那轮不算未进展。
-    const withWrite = noProgressStreakFromActions([
-        { kind: 'action', turn: 1, tool: 'read', changed: false },
-        { kind: 'action', turn: 2, tool: 'write', changed: true },
-    ]);
-    assert.equal(withWrite.streak, 0, '★ 末尾那轮有写进展 ⇒ 连续未进展 0 轮');
-});
-
-test('★★ M1：**活消费者** —— 真链：工具调用 → 落 kind=action 条目 → 读回账本归约', async () => {
-    const ledger = createLedger(memoryLedgerPort());
-    // ★ 写一条和 landActions 同形状的条目（kind='action' + turn + tool + changed）。
-    await ledger.append({
-        goalId: 's-round-live',
-        revision: 1,
-        at: Date.now(),
-        kind: 'action',
-        reason: '第 1 轮动了 1 种工具调用',
-        by: 'model',
-        turn: 1,
-        tools: ['read:abc12345'],
-        tool: 'read',
-        changed: false,
-    });
-    const entries = await ledger.history('s-round-live');
-    assert.ok(
-        entries.some((one) => one?.kind === 'action'),
-        '★ 真账本里确实读得到 kind=action 条目',
-    );
-    assert.equal(
-        noProgressStreakFromActions(entries).streak,
-        1,
-        '★ 从**真账本**读回来能归约出连续未进展轮数（不再是死代码）',
-    );
-    // ★ 接线守卫：index.js 的空转哨兵必须真的调它（导出≠有人用）。
-    const indexSrc = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
-    assert.ok(
-        indexSrc.includes('noProgressStreakFromActions('),
-        '★ index.js 的空转哨兵必须真的调它（不许只是导出没人用）',
     );
 });
 

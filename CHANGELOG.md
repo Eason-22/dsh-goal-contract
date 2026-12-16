@@ -23,6 +23,7 @@
 - **你机器上以前留下的旧配置自动迁移**：那份带 `mode` 的 `sentinel/config.json` 在读的时候就把 `mode` 去掉、其余字段原样保留（幂等、不读坏；坏文件原样不动）。以前存过的节奏档位**照旧生效**（包括那个改过名的老档位，读回来不落错档）。
 - **判定的审计换了地方**：现在每次判定写在插件状态目录下的 `sentinel/audit.jsonl`（一轮两行：消息 + 空转），老判定那份 `idle-audit.jsonl` 不再产出。
 - **「轮次控制 / 自动续跑 / 空转拦截只有你能关」这句话没丢** —— 它仍在设置页底部，只是不再挂在任何一张可切换的卡上。
+- **界面残留专项自查（t41）**：把设置页、面板、告警条、提示文案、路由、类名逐项扫了一遍 —— 旧的判定开关 / 模式选项 / 旧标签 / 旧路由 / 旧提示词**界面上一处都不剩**（下面那条「判别力用例」钉住它）。同时清掉了两处**只服务老判定**的残留：判定里那个「模型确认」的取值（现在只有「结构判据确认 / 没确认」两种）与老路径那套「连续没进展回合数」的计数器。
 
 ### 其他改动
 
@@ -64,6 +65,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - **An old configuration on your machine is migrated automatically**: the `sentinel/config.json` that still carries a `mode` field loses that field on read and keeps everything else as-is (idempotent, never corrupts the file; a broken file is left untouched). A rhythm level you picked earlier **still applies** — including the one that was renamed (it does not silently land on a different level).
 - **The judgement audit moved**: every verdict is now written to `sentinel/audit.jsonl` in the plugin's state directory (two lines per turn: message + idle); the legacy `idle-audit.jsonl` is no longer produced.
 - **"Round control / auto-continue / idle intercept are yours alone to turn off"** did not go away — it is still at the bottom of the settings page, just no longer hanging off a card that could be switched.
+- **UI residual sweep (t41)**: the settings page, the panel, the warning bars, the reminder wording, the routes and the class names were checked one by one — the old detector switch, mode options, labels, routes and prompts are **nowhere in the UI** (a discriminating test now pins that). Two leftovers that served only the old verdicts were removed as well: the "confirmed by the model" verdict value (now just "confirmed by the structural criteria / not confirmed") and the old path's "rounds without progress" counters.
 
 ### Other changes
 

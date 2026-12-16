@@ -425,9 +425,14 @@ export function getIdleEnabled(stateDir = '') {
     return currentIdleEnabled;
 }
 
-/** 判定「被确认」的三种来源。 */
-export const IDLE_CONFIRM_MODEL = 'model';
-/** 模型不可用（没机会问）⇒ 结构判据独自成立。 */
+/**
+ * 判定「被确认」的两种来源。
+ *
+ * ★★ t41（R11-F1）：以前这里还有一个 `IDLE_CONFIRM_MODEL = 'model'`（老模型判定的遗留）——
+ *   新引擎（`src/idle-v2.js`）只产 `'structural'`（结构判据确认）或 `'none'`（没确认），
+ *   `'model'` **永远不出现** ⇒ 那句比较是**永不成立的分支**（老引擎的遗物）。
+ *   ⇒ 连常量带比较一起删掉（一个决定只留一条路）。
+ */
 export const IDLE_CONFIRM_STRUCTURAL = 'structural';
 /** 没确认。 */
 export const IDLE_CONFIRM_NONE = 'none';
@@ -491,11 +496,8 @@ export const IDLE_ASK_CARD_PROMPT = '【空转提醒】还在正常推进就忽�
  *
  * ★ 那把尺子是什么：档位文案里的「第N轮」= **连续没进展的第 N 回合**
  *   （`detectFrom` 就是拿「连续无进展轮数」跟它比的）⇒ 第 2 轮 = 连续第二个没进展的回合。
- * ★ **两种判定模式都是「回合级」**（2026-12-15 t5 修）：
- *   · 老判定（legacy）：`measureIdleNoProgress` **每回合量一次** ⇒ 数的就是回合；
- *   · 新判定（active）：数「**整回合都没推进**」的末尾连续回合
- *     （`src/detect-runtime.js` 的 `idleNoAdvanceTurnStreak`）⇒ 也是回合。
- *   ⇒ 同一个「第2轮」在两种模式、设置页文案里是**同一件事**（不是子轮级）。
+ * ★ **回合级**（2026-12-15 t5 修）：数的是「**整回合都没推进**」的末尾连续回合
+ *   （`src/detect-runtime.js` 的 `idleNoAdvanceTurnStreak`）⇒ 设置页文案里的「第2轮」就是这一件事。
  * ★ 为什么不与现有提示撞车：四个档位的 `detectFrom` 都 ≥ 3
  *   ⇒ 现有提示最早也得到**第 3 回合**才给 ⇒ 第 2 回合是「空轮」⇒ 两句不会在同一轮撞车。
  *   ★ 这也是第一个档位必须从「第2/3轮提示，第4轮拦截」改成「第3轮提示，第4轮拦截」的原因：
@@ -653,8 +655,8 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     }
     st.lastEscalateAt = n;
     // ── ③ 停止的四个条件（**必须同时**成立）──
-    //   ★ 「被确认」这一格的口径：`confirmation` 取三个值之一
-    //     （`model` = 模型确认、`structural` = 结构判据确认、`none` = 没确认）
+    //   ★ 「被确认」这一格的口径：`confirmation` 只有两个值
+    //     （`structural` = 结构判据确认、`none` = 没确认）
     //     —— 判据是运行层给的（`src/idle-v2.js`：判不出 ⇒ 'none'）。
     const confirmation = String(verdict?.confirmation ?? IDLE_CONFIRM_NONE);
     const conditions = {
@@ -662,7 +664,7 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
         //   （用户自己选的那一档才这样；默认档 stopEnabled=true，不受影响）。
         stopMode: stopEnabled !== false && profile.stopEnabled !== false,
         hintsUsed: st.hintsUsed >= maxHints,
-        confirmed: confirmation === IDLE_CONFIRM_MODEL || confirmation === IDLE_CONFIRM_STRUCTURAL,
+        confirmed: confirmation === IDLE_CONFIRM_STRUCTURAL,
         evidence: verdict?.codeEvidence?.hasEvidence === true,
     };
     const all = conditions.stopMode && conditions.hintsUsed && conditions.confirmed && conditions.evidence;

@@ -21,9 +21,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-// ★★ t34：空转哨兵要判「工作区有没有被改动」⇒ 跑 git（**只读**命令；
-//   程序名与参数都是字面量 —— 与 src/debts.js 的 gitStatusPorcelain 同一套口径）。
-import { execFileSync } from 'node:child_process';
 // ★ 插件根目录要从 `import.meta.url` 推（src/index.js 的上一级就是插件根）——
 //   与 src/tools.js / src/state-route.js 里的 PLUGIN_ROOT **同一套算法**。
 import { fileURLToPath } from 'node:url';
@@ -44,12 +41,6 @@ reducePhaseTrail,
     reduceGoalCard,
     // ★★ 2026-12-03：读侧认「等你拍板」标记（二审判出 needs-human 时写进 pause.reason）。
     waitingHumanOf,
-    // ★★★ v5（0.5.0）/ P3-2（M1）：**轮次从动作账本自动归约** ——
-    //   这三个纯函数以前只有 tools.js 的老 round 动作在用（那个动作已下线）⇒ 死代码。
-    //   现在接到空转哨兵的活路径上（见 noProgressStreakFromActions）。
-    roundEvidenceFromActions,
-    judgeRoundVerdict,
-    roundStreak,
     // ★★ t99：账本分片**保留策略**（只保留最近 30 天）—— 启动时清一次。
     pruneLedgerShards,
 } from './ledger.js';
@@ -5593,301 +5584,6 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_lifecycle',
     'goal_milestone',
 ]);
-
-// ── ★★ t34：连续「无进展」轮数（洞二 / 洞三的接线层）────────────────────────────
-//
-// ★ 为什么计数放在**这一层**（src/index.js），而不是 src/idle-guard.js：
-//   idle-guard 只看得见「里程碑 + 待答问题 + 最后一句正文」，
-//   **看不见工具的写入结果** —— 计数放那儿会把「干了活但没打勾里程碑」的会话误停。
-//   这一层看得见工具调用（tools/result）、账本（里程碑）、投影（待答问题）。
-//
-// ★ 状态存哪：**模块级 Map，按 sessionId 分桶**（不同会话各自计数，互不干扰）。
-//   进程内跨轮保留（同一进程里一轮接一轮地长）；
-//   DSH 重启后从 0 重新开始（宁可少判一轮，也不误停）。
-//
-// ★ 三条口径（**同时不成立**才算「本轮无进展」）：
-//   ① 没有新打勾的里程碑   —— 「已打勾里程碑签名」与上一轮不同才算有进展；
-//   ② 没有新的 ask 挂起 —— 待答问题数增加 **或** 本轮真的调过 ask；
-//   ③ 没有新的工具写入结果 —— 写入型工具成功次数增加 **或** 工作区 git 指纹变了。
-//
-// ★ fail-open：统计拿不到数据 ⇒ 传 0（= 不启用新判据），绝不因为统计失败就误判空转。
-
-/** 每个会话的「无进展」状态（**按 sessionId 隔离**，不同会话互不干扰）。 */
-const idleNoProgressState = new Map();
-/** 只留最近这些会话的状态（别让长跑的宿主把内存撑起来）。 */
-const IDLE_NO_PROGRESS_STATE_MAX = 200;
-/** 「这次工具调用算不算写入」的工具名（**宁可多算，不可少算**）。 */
-const IDLE_WRITE_TOOL_NAMES = new Set([
-    'write', 'write_file', 'writefile', 'create_file', 'createfile', 'append_file',
-    'edit', 'edit_file', 'str_replace', 'apply_patch', 'patch', 'move', 'move_file',
-    'rename', 'mkdir', 'rm', 'rmdir', 'delete', 'delete_file', 'remove', 'remove_file',
-    'save', 'save_file', 'touch', 'chmod',
-    // shell / 终端类：认得出是只读就不算写入，认不出就算写入（见 idleShellLooksReadOnly）。
-    'bash', 'ops_bash', 'sh', 'shell', 'pwsh', 'powershell', 'terminal', 'terminal_open',
-    'exec', 'exec_command', 'run_command',
-    // 版本控制类（add / commit / checkout 都会改工作区）。
-    'git', 'git_commit', 'commit', 'checkout', 'merge', 'rebase',
-    // 代理调用：它能调任何工具（可能包含写入）⇒ 当写入算。
-    'dynamic_tools_invoke',
-]);
-
-/**
- * 取（必要时新建）这个会话的「无进展」状态。
- *
- * @param {string} sessionId 会话 id。
- * @returns {object|null} 状态记录；会话 id 取不到 ⇒ null。
- */
-function idleNoProgressRecord(sessionId) {
-    const id = String(sessionId ?? '').trim();
-    if (id === '') return null;
-    const existing = idleNoProgressState.get(id);
-    if (existing) {
-        // 刷新插入顺序（Map 按插入序遍历）⇒ 淘汰时先淘汰最久没动的那个。
-        idleNoProgressState.delete(id);
-        idleNoProgressState.set(id, existing);
-        return existing;
-    }
-    const fresh = {
-        rounds: 0,          // 连续无进展轮数（上一轮的值）
-        doneSig: '',        // 上一轮「已打勾里程碑」的签名
-        pendingCount: 0,    // 上一轮待答问题数
-        askHits: 0,         // 累计 ask 成功调用次数
-        askHitsSeen: 0,     // 上一轮测量时的 askHits
-        writeHits: 0,       // 累计写入型工具成功次数
-        writeHitsSeen: 0,   // 上一轮测量时的 writeHits
-        gitSig: '',         // 上一轮工作区 git 指纹
-    };
-    idleNoProgressState.set(id, fresh);
-    while (idleNoProgressState.size > IDLE_NO_PROGRESS_STATE_MAX) {
-        const oldest = idleNoProgressState.keys().next();
-        if (oldest.done === true) break;
-        idleNoProgressState.delete(oldest.value);
-    }
-    return fresh;
-}
-
-/**
- * 「已打勾里程碑」的签名 —— 用来判「这一轮有没有新打勾的里程碑」。
- *
- * @param {Array<object>} milestones 里程碑数组。
- * @returns {string} 签名（空串 = 一个都没打勾）。
- */
-export function idleMilestoneDoneSignature(milestones) {
-    const list = Array.isArray(milestones) ? milestones : [];
-    const keys = [];
-    for (const one of list) {
-        if (!one || typeof one !== 'object') continue;
-        if (one.done !== true) continue;
-        const id = String(one.id ?? '').trim();
-        const title = String(one.title ?? '').trim();
-        keys.push(id !== '' ? id : title);
-    }
-    keys.sort();
-    return keys.join('|');
-}
-
-/**
- * 这条 shell 命令看起来是不是**只读**。
- *
- * ★ 口径：**认得出是只读 ⇒ 不算写入；认不出 ⇒ 当写入算**。
- *   方向很重要：多算写入 = 计数归零 = 不停（宁漏不误停）；
- *   少算写入 = 计数照涨 = 可能误停一个正在干活的会话。
- *
- * @param {string} command 命令原文。
- * @returns {boolean} true = 只读。
- */
-export function idleShellLooksReadOnly(command) {
-    const text = String(command ?? '').trim();
-    if (text === '') return false;
-    // ★ 有重定向 / 管道到文件 / 明确的改写动作 ⇒ 一律当写入。
-    if (/(>>|>|\|\s*tee\b|\btee\b|\brm\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\bsed\s+-i\b|\bpatch\b|\bchmod\b|\bchown\b|\bgit\s+(add|commit|checkout|merge|rebase|apply|reset|stash|rm|mv|clean)\b|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bCopy-Item\b|\bMove-Item\b)/i.test(text)) {
-        return false;
-    }
-    return /^\s*(git\s+(status|diff|log|show|branch|remote|rev-parse|ls-files|describe|blame)\b|ls\b|dir\b|cat\b|type\b|head\b|tail\b|grep\b|rg\b|find\b|fd\b|wc\b|pwd\b|cd\b|which\b|where\b|echo\b|node\s+--version\b|npm\s+(ls|view|outdated)\b)/i.test(text);
-}
-
-/**
- * 这次工具调用算不算「有写入结果」。
- *
- * @param {string} tool 工具名。
- * @param {any} execution 宿主给的执行信息（用来取命令原文）。
- * @returns {boolean}
- */
-export function idleToolCountsAsWrite(tool, execution) {
-    const name = String(tool ?? '').trim().toLowerCase();
-    if (name === '') return false;
-    // ★ 插件自己的工具（goal / milestone / note）**不算写入**：它们只动账本。
-    //   插件自己的工具（goal / milestone / note）都只动账本 ——
-    //   把它算成进展，计数永远归零，新判据在真机上就永远不触发。
-    if (name.startsWith('goal_')) return false;
-    if (!IDLE_WRITE_TOOL_NAMES.has(name)) return false;
-    if (/^(bash|ops_bash|sh|shell|pwsh|powershell|terminal|terminal_open|exec|exec_command|run_command)$/.test(name)) {
-        const args = toolCallArgs(execution);
-        const command = String(args?.command ?? args?.cmd ?? args?.script ?? '');
-        return !idleShellLooksReadOnly(command);
-    }
-    return true;
-}
-
-/**
- * 记一次工具活动（写入型工具成功调用 / ask 成功调用）—— 按会话累加。
- *
- * ★ 只在**成功**分支记（失败的工具调用什么都没改成，不算进展）。
- *
- * @param {string} sessionId 会话 id。
- * @param {string} tool 工具名。
- * @param {any} execution 宿主给的执行信息。
- */
-export function noteIdleToolActivity(sessionId, tool, execution) {
-    const rec = idleNoProgressRecord(sessionId);
-    if (!rec) return;
-    const name = String(tool ?? '').trim().toLowerCase();
-    if (name === GOAL_ASK_TOOL_NAME) {
-        rec.askHits += 1;
-        return;
-    }
-    if (idleToolCountsAsWrite(name, execution)) {
-        rec.writeHits += 1;
-    }
-}
-
-/**
- * 工作区的「有没有被改动」指纹（git 口径：未提交改动 + 最新提交）。
- *
- * ★ 只读命令，绝不碰用户的仓库（与 src/debts.js 的 gitStatusPorcelain 同一套口径）。
- * ★ 取不到（不是 git 仓库 / 没装 git / 超时）⇒ 返回空串 ⇒ 这条信号**不参与判定**
- *   （fail-open：宁可少一条信号，也绝不因为读不到就误判空转）。
- *
- * @param {string} workspaceRoot 工作区根目录。
- * @returns {string} 指纹（空串 = 取不到）。
- */
-export function idleWorkspaceGitSignature(workspaceRoot) {
-    const root = String(workspaceRoot ?? '').trim();
-    if (root === '') return '';
-    try {
-        const status = execFileSync('git', ['status', '--porcelain'], {
-            cwd: root,
-            encoding: 'utf8',
-            timeout: 3000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        });
-        const head = execFileSync('git', ['log', '-1', '--format=%H'], {
-            cwd: root,
-            encoding: 'utf8',
-            timeout: 3000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        });
-        return String(status ?? '').trim() + '\n#head=' + String(head ?? '').trim();
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成空串（降级）
-        return '';
-    }
-}
-
-/**
- * 量一次「本轮有没有进展」，并把**连续无进展轮数**算出来。
- *
- * ★ 三条口径（**同时不成立**才算「本轮无进展」）：
- *   ① 没有新打勾的里程碑：doneSig 与上一轮不同 ⇒ 有进展；
- *   ② 没有新的 ask 挂起：待答问题数增加 **或** 本轮真的调过 ask ⇒ 有进展；
- *   ③ 没有新的工具写入结果：写入型工具成功次数增加 **或** 工作区 git 指纹变了 ⇒ 有进展。
- *   三条都不成立 ⇒ 连续无进展轮数 +1；任何一条成立 ⇒ 归零。
- *
- * ★ fail-open：任何异常 ⇒ rounds = 0（= 不启用新判据），绝不误判空转。
- *
- * @param {string} sessionId 会话 id。
- * @param {{milestones?: Array<object>, pendingCount?: number, workspaceRoot?: string}} input
- * @returns {{rounds: number, progressed: boolean, milestone: boolean, ask: boolean, write: boolean, note: string}}
- */
-export function measureIdleNoProgress(sessionId, { milestones = [], pendingCount = 0, workspaceRoot = '' } = {}) {
-    try {
-        const rec = idleNoProgressRecord(sessionId);
-        if (!rec) return { rounds: 0, progressed: false, milestone: false, ask: false, write: false, note: 'no-session' };
-        const doneSig = idleMilestoneDoneSignature(milestones);
-        const pending = Number.isFinite(Number(pendingCount)) ? Number(pendingCount) : 0;
-        const gitSig = idleWorkspaceGitSignature(workspaceRoot);
-        const milestoneProgress = doneSig !== rec.doneSig;
-        const askProgress = pending > rec.pendingCount || rec.askHits > rec.askHitsSeen;
-        const writeProgress = rec.writeHits > rec.writeHitsSeen || (gitSig !== '' && gitSig !== rec.gitSig);
-        const progressed = milestoneProgress || askProgress || writeProgress;
-        const rounds = progressed ? 0 : rec.rounds + 1;
-        // 存下这一轮的基线（下一轮拿它比）。
-        rec.rounds = rounds;
-        rec.doneSig = doneSig;
-        rec.pendingCount = pending;
-        rec.askHitsSeen = rec.askHits;
-        rec.writeHitsSeen = rec.writeHits;
-        if (gitSig !== '') rec.gitSig = gitSig;
-        return { rounds, progressed, milestone: milestoneProgress, ask: askProgress, write: writeProgress, note: '' };
-    } catch (error) {
-        // ★ fail-open：量不出来 ⇒ 传 0（= 不启用新判据），绝不误判空转。
-        return { rounds: 0, progressed: false, milestone: false, ask: false, write: false, note: 'error:' + String(error?.message ?? error).slice(0, 80) };
-    }
-}
-
-/**
- * ★★★ v5（0.5.0）/ P3-2（M1）：**每轮有没有进展 —— 从动作账本归约**。
- *
- * ★ 为什么要有它（t18 的 M1 归约）：
- *   老口径靠**模型上报轮次**（那个动作已随旧工具下线），
- *   于是「连续几轮没进展」只能退回到内存计数器（重启即清零、跨轮不可比）。
- *   现在改成**从 kind='action' 的账本条目自己算**：
- *   ① 每轮的动作条目按 turn 分组；
- *   ② 每组用 {@link roundEvidenceFromActions} 折算证据（写文件 / 改动命令 / 新文件 / 测试读数变化…）；
- *   ③ 没有模型申报 ⇒ 声明值由**证据自己决定**（有进展证据 = progressed，没有 = no-progress），
- *      再交给 {@link judgeRoundVerdict} 统一口径（将来模型也申报了，走同一条判定）；
- *   ④ 最后用 {@link roundStreak} 数出「末尾连续未进展」的轮数。
- *
- * ★ 只读账本条目、不写任何东西（纯函数）；拿不到条目就返回空数组（fail-open）。
- *
- * @param {Array<object>} entries 账本条目（时间正序）。
- * @returns {Array<object>} 每轮一条：{turn, outcome, effectiveOutcome, evidence, verdict}
- */
-export function roundsFromActionLedger(entries = []) {
-    const actions = (Array.isArray(entries) ? entries : [])
-        .filter((one) => one && typeof one === 'object' && one.kind === 'action');
-    const byTurn = new Map();
-    for (const one of actions) {
-        const turn = Number(one?.turn ?? 0);
-        if (!Number.isFinite(turn)) continue;
-        const list = byTurn.get(turn) ?? [];
-        list.push(one);
-        byTurn.set(turn, list);
-    }
-    return [...byTurn.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([turn, list]) => {
-            const evidence = roundEvidenceFromActions(list);
-            const positive = Number(evidence.writes || 0) + Number(evidence.edits || 0)
-                + Number(evidence.commandsChanged || 0) + Number(evidence.goalWrites || 0)
-                + Number(evidence.newFiles || 0) + Number(evidence.testReadings || 0);
-            const declared = positive > 0 ? 'progressed' : 'no-progress';
-            const verdict = judgeRoundVerdict({ declaredOutcome: declared, evidence });
-            return {
-                turn,
-                intent: '',
-                outcome: declared,
-                effectiveOutcome: verdict.effectiveOutcome,
-                evidence: verdict.evidence,
-                verdict: verdict.verdict,
-            };
-        });
-}
-
-/**
- * ★★★ v5 / P3-2（M1）：「连续未进展轮数」——**从动作账本**归约（活消费者的读数）。
- *
- * ★ 活消费者：index.js 的空转哨兵接线（pre-step 里量 noProgressRounds 那处）读它，
- *   把「模型不再上报 round」这件事补上 —— 计数从**账本里的动作**来，重启也读得回来。
- *
- * @param {Array<object>} entries 账本条目（时间正序）。
- * @returns {{streak:number, intent:string}}
- */
-export function noProgressStreakFromActions(entries = []) {
-    return roundStreak(roundsFromActionLedger(entries));
-}
 
 /**
  * ★★ 2026-12-15（t10，用户拍板）：这个会话名下**还有几个子代理正在跑**？
@@ -12522,15 +12218,14 @@ const rememberAction = (sessionId, execution) => {
                         }
                         const idleNote = takeIdleNotice(idleNoticePending, sessionId);
                         if (idleNote !== '') {
-                            // ★★★ t34：老判定（legacy）已下架 ⇒ **只剩「等你拍板」那一条**能走到这里。
-                            //   它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
+                            // ★★★ t41：老判定（legacy）已下架 ⇒ 这个队列里**只剩「等你拍板」那一条**
+                            //   （唯一写入点就是回合收尾那条分支；老引擎自己的空转提示已不再接线）。
+                            //   ★ 它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
                             //   不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
-                            //   等于把一个既有功能悄悄弄坏。判据就用文案本身（不改那条分支一个字节）。
+                            //   等于把一个既有功能悄悄弄坏。
                             //   ★ 注意 `takeIdleNotice` 是「取一次就删」—— 所以这里**先取后判**：
                             //     即便不注入，这一条也已经被消费掉（不会过一会儿突然冒出一条旧提示）。
-                            if (idleNote !== WAITING_HUMAN_STOP_MESSAGE) {
-                                logger.debug?.('[空转哨兵] 老提示不注入（新判定接管提示通道）');
-                            } else if (canInjectWaitingNotice(sessionId)) {
+                            if (canInjectWaitingNotice(sessionId)) {
                                 // ★★ t41（t19 审查 F1）：走统一出口 ⇒ 开关能关掉它，审计必定有一行。
                                 const idleInjected = injectWithAudit(decision, {
                                     stateDir: diagnosticDir,
@@ -14312,14 +14007,9 @@ const rememberAction = (sessionId, execution) => {
                     if (sessionId === '' || tool === '') return;
                     if (result?.isError !== true) {
                         rememberSuccess(sessionId, tool);
-                        // ★★ t34：记「这一轮有没有新的写入 / 新的 ask 挂起」
-                        //   （空转哨兵的「连续无进展轮数」要用；口径见 measureIdleNoProgress）。
-                        try {
-                            noteIdleToolActivity(sessionId, tool, execution);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger.debug?.('[' + name + '] 记工具进展失败（不影响判定）: ' + (error?.message ?? error));
-                        }
+                        // ★★ t41：老判定那套「记这一轮有没有新的写入 / 新的 ask 挂起」的接线
+                        //   随老引擎一起删了（它只喂老路径的「连续无进展轮数」）；
+                        //   新判定的推进口径在 src/idle-v2.js / src/detect-runtime.js 那一侧。
                         // ★★ 失败计数器接线（**成功**分支）：成功一次就清零。
                         //   ★ 这是「不许拦死正常干活」的底线那条：失败 5 次 + 成功 1 次 + 失败 1 次 = 不拦。
                         // ★★★ t32：按会话隔离 —— 成功清零只清「这个会话的这个工具」（不再清到别的会话头上）。
@@ -15163,7 +14853,7 @@ const rememberAction = (sessionId, execution) => {
                     }
                 } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响老判定）: ${error?.message ?? error}`);
+                    logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 // ★★ 「等你拍板」分支（用户 2026-12-03 的设计）：每轮收尾判一次。
                 //   二审说「这条得你来定」→ **目标停在这里**，不再一轮轮空跑。

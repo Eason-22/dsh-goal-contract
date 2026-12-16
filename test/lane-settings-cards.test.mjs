@@ -475,9 +475,11 @@ test('★ lane-settings-cards ⑨：空转拦截的勾选框**真生效**（写�
         await handler(req, res);
         return { statusCode: res.statusCode, payload: JSON.parse(body) };
     };
+    // ★ t41：`confirmation` 只剩 `'structural'`（结构判据确认）与 `'none'`（没确认）——
+    //   老引擎那个 `'model'` 值已随老引擎删除。
     const idleVerdict = {
         idle: true,
-        confirmation: 'model',
+        confirmation: 'structural',
         codeEvidence: { hasEvidence: true },
     };
     try {

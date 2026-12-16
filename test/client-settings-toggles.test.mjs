@@ -324,6 +324,50 @@ test('★★ t34：检测模式卡已删（老判定下架），「只有你能�
     }
 });
 
+// ── ⑤' t41：界面**整体**扫一遍 —— 旧判定/旧引擎的界面残留必须是 0 ─────────────
+//
+// ★ 用户提醒（2026-12-16）：「你删除老引擎的代码，那它对应的设置页面里的这一段也要删除」
+//   ⇒ 判据不止「那张卡不见了」，而是**界面里任何**指向已删能力的物都不许留
+//   （控件 / 文案 / 标签 / tooltip / 路由 / CSS 类名）。
+test('★★ t41：界面里指向「已删的老判定/老引擎」的残留逐项为 0（控件 / 文案 / 路由 / 类名）', () => {
+    states.length = 0;
+    const tree = render(PAYLOAD);
+
+    // ① 控件层：旧卡片与它的每个子件一个都不许出现。
+    for (const role of [
+        'sentinel-card',
+        'sentinel-card-switch',
+        'sentinel-card-mode',
+        'sentinel-card-hint',
+        'sentinel-card-note',
+        'sentinel-card-error',
+        'sentinel-card-actions',
+        'sentinel-card-title',
+    ]) {
+        assert.equal(collect(tree, role).length, 0, `★★ 界面上不许再有「${role}」`);
+    }
+
+    // ② 文案层：**渲染出来的**文字里不许出现旧档位的说法。
+    const allText = textOf(tree).join('\n');
+    for (const gone of ['老判定', '新判定', '切到老判定', '切到新判定', '当前模式：', '检测器开关']) {
+        assert.equal(allText.includes(gone), false, `★★ 界面文案里不许再出现「${gone}」`);
+    }
+
+    // ③ 源码层（client.js 全文，含注释）：旧常量/旧函数/旧路由/旧类名一个都不许留。
+    for (const gone of [
+        'SENTINEL_MODE_ROUTE', 'SENTINEL_MODE_LABELS', 'SENTINEL_MODE_HINTS', 'SENTINEL_ERROR_REASONS',
+        'describeSentinelMode', 'buildSentinelModeRequestInit', 'describeSentinelError',
+        'createSentinelModeCard', 'sentinel-card', 'SentinelModeCard',
+    ]) {
+        assert.equal(SOURCE.includes(gone), false, `★★ src/client.js 里不许再有「${gone}」`);
+    }
+
+    // ④ **仍然在用**的那句口径**不许被误删**（它说的是还在用的能力：轮次控制 / 自动续跑 / 空转拦截）。
+    const note = collect(tree, 'settings-detector-note')[0];
+    assert.ok(note, '★ 设置页底部那句「只有你能关」不许被误删');
+    assert.match(textOf(note).join(''), /只有你能关/, '★ 那句还在');
+});
+
 // ── ⑥ 「文本重复」的检测阈值与提醒开关分开写清（无同键两义） ─────────────
 test('★★ t37：文本重复的「检测阈值」与「提醒开关」分开写清，没有同键两义', () => {
     states.length = 0;

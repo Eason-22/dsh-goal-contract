@@ -40,6 +40,26 @@ const OLD_ENGINE_EXPORTS = Object.freeze([
     'IDLE_READ_ONLY_STREAK_ROUNDS',
     // 盲测自检
     'IDLE_BLIND_SCENARIOS', 'scoreIdleBlindRow', 'formatIdleBlindTable', 'runIdleBlindSelfTest',
+    // ★★ t41（R11-F1）：老模型判定的**遗留常量** —— 新引擎只产 'structural' | 'none'，
+    //   'model' 那个值**永远不出现** ⇒ 那句比较是永不成立的分支（老引擎的遗物）。
+    'IDLE_CONFIRM_MODEL',
+]);
+
+/**
+ * ★★ t41：老引擎那一侧「连续没进展回合数」的两个帮手（随老引擎一起删了）。
+ *   —— `measureIdleNoProgress` 是老路径的**内存计数器**（每回合量一次）；
+ *      `noProgressStreakFromActions` 是老路径的**动作账本归约**。
+ *   ⇒ 现在这条口径只剩新判定那一份（`src/detect-runtime.js` 的 `idleNoAdvanceTurnStreak`）。
+ */
+const OLD_PROGRESS_HELPERS = Object.freeze([
+    'measureIdleNoProgress',
+    'noProgressStreakFromActions',
+    'roundsFromActionLedger',
+    'noteIdleToolActivity',
+    'idleToolCountsAsWrite',
+    'idleShellLooksReadOnly',
+    'idleMilestoneDoneSignature',
+    'idleWorkspaceGitSignature',
 ]);
 
 /** 去掉注释（只看**活代码**）。 */
@@ -78,6 +98,47 @@ test('★ t35：src/ 的**活代码**里不再有老引擎那些名字（注释�
             );
         }
     }
+});
+
+test('★ t41：老路径那套「连续没进展回合数」的帮手**也不许再存在**（复辟必红）', async () => {
+    const index = await import('../src/index.js');
+    for (const name of OLD_PROGRESS_HELPERS) {
+        assert.equal(
+            Object.prototype.hasOwnProperty.call(index, name),
+            false,
+            `★★ 老路径的帮手「${name}」不许再存在（老判定已下架 ⇒ 这条口径只剩新判定那一份）`,
+        );
+    }
+    // ★ 活代码里也不能有（注释里写「已删」允许）。
+    for (const rel of ['src/index.js', 'src/detect-runtime.js', 'src/idle-guard.js', 'src/idle-v2.js']) {
+        const code = stripComments(read(rel));
+        for (const name of OLD_PROGRESS_HELPERS) {
+            assert.equal(code.includes(name), false, `★★ ${rel} 的活代码里不许再出现「${name}」`);
+        }
+    }
+});
+
+test('★ t41（R11-F1）：「被确认」只剩两个值（structural / none）—— 那个永不成立的 model 分支没了', () => {
+    // ★ 判据：运行层只产 'structural'（结构判据确认）与 'none'（没确认）
+    //   （见 src/idle-v2.js 的 `confirmation: confirmed === true ? 'structural' : 'none'`）。
+    assert.equal(guard.IDLE_CONFIRM_STRUCTURAL, 'structural');
+    assert.equal(guard.IDLE_CONFIRM_NONE, 'none');
+    assert.equal(
+        Object.prototype.hasOwnProperty.call(guard, 'IDLE_CONFIRM_MODEL'),
+        false,
+        '★★ 老模型判定的遗留常量不许再存在（它只会让那句比较永不成立）',
+    );
+    // ★ 真实用途还在：判据确认 ⇒ 「被确认」这一格成立。
+    const verdict = { idle: true, confirmation: guard.IDLE_CONFIRM_STRUCTURAL, codeEvidence: { hasEvidence: true } };
+    let state = guard.createIdlePolicyState();
+    let last = null;
+    for (let i = 0; i < 8; i += 1) {
+        last = guard.decideIdleAction({ verdict, state, stopEnabled: true, rhythm: 'r3-hint2-stop5' });
+        state = last.state;
+        if (last.action === 'stop' || last.action === 'escalate') break;
+    }
+    assert.equal(last.action, 'stop', '★ 判据确认 + 代码有证据 ⇒ 拦截仍然可达（别把兼容桥删过头）');
+    assert.equal(last.conditions.confirmed, true, '★ 「被确认」这一格成立');
 });
 
 test('★ t35：老引擎的自动核对模块（src/auto-check.js）**整个已删**', () => {

@@ -204,8 +204,14 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         names: [
             'memoryLedgerPort', 'readJsonFile', 'pruneRounds', 'ACK_STALENESS_THRESHOLD',
             'ackStaleness', 'ackFingerprintTrail',
+            // ★★ t41：老判定下架 ⇒ 「模型申报轮次 + 证据核对」那一族（roundEvidenceFromActions /
+            //   judgeRoundVerdict / roundStreak）**只剩测试在读**（生产侧最后一条接线是老路径的
+            //   `roundsFromActionLedger`，已随老引擎一起删）。
+            //   ⇒ 逐条登记「只被测试引用」；清理归「删老引擎 / 旧死代码」单（ledger.js 不在本单范围）。
+            'judgeRoundVerdict',
         ],
-        why: '账本工具函数（内存端口 / JSON 读 / 回执陈旧度辅助）：真机走文件端口与主读入口，这些只被测试在用；清理归「旧死代码」单',
+        why: '账本工具函数（内存端口 / JSON 读 / 回执陈旧度辅助）与「轮次证据核对」那一族：真机走文件端口与主读入口，'
+            + '老判定下线后这些只剩测试在用；清理归「旧死代码」单',
     },
     {
         file: 'src/message-state.js',

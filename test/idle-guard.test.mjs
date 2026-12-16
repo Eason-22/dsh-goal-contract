@@ -105,12 +105,15 @@ test('★ 会话之间互不串台：只取自己那条', () => {
 
 // ── ★★★ t57：「先提示后停」的策略 ────────────────────────────────────────────
 
-/** 一个「命中空转、模型确认了、代码有证据」的判定。 */
+/** 一个「命中空转、判据确认了、代码有证据」的判定。
+ *  ★ t41：`confirmation` 只有两个值（`structural` = 结构判据确认、`none` = 没确认）——
+ *   老引擎那个 `'model'` 值随老引擎一起删了（新引擎从不产它）。
+ */
 function idleVerdict(overrides = {}) {
     return {
         idle: true,
         why: '判定为空转',
-        confirmation: 'model',
+        confirmation: 'structural',
         codeEvidence: { hasEvidence: true, signals: ['S1同一动作重复'] },
         ...overrides,
     };
