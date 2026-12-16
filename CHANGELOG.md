@@ -44,7 +44,7 @@
 - 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
 - 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
 
-验证口径：全量 **3492** 条测试全绿（0 失败）；其中收尾确认门相关用例 **42** 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 **10** 条、老判定复辟必红 **5** 条；客户端产物与源码同步。
+验证口径：全量 **3493** 条测试全绿（0 失败）；其中收尾确认门相关用例 **42** 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 **10** 条、老判定复辟必红 **7** 条；客户端产物与源码同步。
 
 ## 0.5.3 — Closing needs your go-ahead; restarting does not (English)
 
@@ -86,7 +86,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
 - Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
 
-Verification: all **3492** tests green (0 failures), including **42** cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle`, **10** sync-button state guard cases and **5** "the legacy verdicts must not come back" cases; the client artifact matches its source.
+Verification: all **3493** tests green (0 failures), including **42** cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle`, **10** sync-button state guard cases and **7** "the legacy verdicts must not come back" cases; the client artifact matches its source.
 
 ## 0.5.2 — 2026-12-13
 
