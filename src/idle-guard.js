@@ -28,7 +28,7 @@
 //   ★ t57：数据源改**官方四级级联**（live → sessionQuery → persistence → 文件兜底），
 //     级联本体在 sessionlog.js 的 readSessionEvents 里（抄 dsh-cost-meter 的官方级联）。
 import { readSessionEvents } from './sessionlog.js';
-// ★★ t13：**等待态**的 verdict 常量（idle-v2 的层1：子代理在跑 / 10 分钟内有派活调用）。
+// ★★ t13：**等待态**的 verdict 常量（idle-v2 的层1：只认宿主子代理运行状态 —— 还有子代理在跑）。
 //   零依赖纯模块 ⇒ import 它不成环。
 import { IDLE_V2_VERDICT_WAITING } from './idle-v2.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';

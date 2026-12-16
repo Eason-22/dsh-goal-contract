@@ -5859,6 +5859,10 @@ export function noProgressStreakFromActions(entries = []) {
 /**
  * ★★ 2026-12-15（t10，用户拍板）：这个会话名下**还有几个子代理正在跑**？
  *
+ * ★★ 2026-12-16（t28，用户纠正）：**这是等待态的唯一来源**。不再有「最近 N 分钟内有团队派活类调用
+ *   ⇒ 等待」的时间窗（也不再有等待预算），也不看团队任务状态 —— 只看这个接口读到的实时运行状态。
+ *   读不到 / 抛错 / 非树根会话 ⇒ `running: null` ⇒ 调用方按「不算等待」处理（fail-open）。
+ *
  * ★ 口径 = **宿主提供的子代理运行状态**（一套覆盖所有团队协作形态，**不认任何生态名**）：
  *   ① `ctx.subagents.rootOf(agent)` → 这个 agent 所在**子代理树**的根；
  *   ② `ctx.subagents.listDescendants(root.id, signal)` → 整棵树的条目（**异步**）；
@@ -8100,10 +8104,11 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         // ③ 判定（运行层自己写审计；这里只关心「要不要注入」）。
         const decision = runtime.onTurnEnd(payload, {
           pendingQuestions,
-          // ★ 在跑的团队任务：本插件**不知道**（那是团队插件的事）。
-          //   传 null = 「不知道」⇒ 层1 只看派活类调用、层2 不因它误判终态（少判，不误判）。
+          // ★ 在跑的团队任务：本插件**不知道**（也不拿它当等待态判据 —— 看「有没有子代理在跑」只看宿主接口）。
           pendingTasks: null,
-          // ★★ t10：子代理还在跑 ⇒ 层1 判「等待」（不受 12 轮 / 30 分钟预算限制）。
+          // ★★ t10 + t28：**层1 等待态唯一来源** = 宿主子代理运行状态（readRunningSubagents 读到的
+          //   正在 running 的子代理数）。> 0 ⇒ 等待（不判空转、不提示、不拦截，无时间窗 / 无预算）；
+          //   没有 / 读不到（null 归成 0）⇒ 不等待，当轮立即可判空转。
           runningSubagents,
         });
         if (!decision || typeof decision !== 'object') return;

@@ -339,7 +339,7 @@ test('③ 每轮 turn-stopping 都写审计：message / idle 各一行，字段�
 });
 
 // ══ ④ 等待态 / 终态不产生空转提示 ════════════════════════════════════════
-test('④ 等待态：有团队派活 ⇒ 判 waiting，不判空转、不给提示', async () => {
+test('④ 等待态（t28）：只认宿主运行态 —— context.runningSubagents=1 ⇒ 判 waiting，不判空转、不给提示', async () => {
     const { createDetectRuntime } = await import('../src/detect-runtime.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-wait-'));
     try {
@@ -349,8 +349,6 @@ test('④ 等待态：有团队派活 ⇒ 判 waiting，不判空转、不给提
             mode: 'active',
             logger: quiet,
             now: () => clock,
-            // ★ 刚派过活（在等待窗口内）⇒ 层1 命中。
-            teamCalls: () => [{ name: 'team_create_task', at: clock }],
         });
         const sessionId = 's-wait-1';
         const session = sessionOf(sessionId);
@@ -360,11 +358,44 @@ test('④ 等待态：有团队派活 ⇒ 判 waiting，不判空转、不给提
             decision: { messages: [humanMessage('这事交给团队做')] },
         });
         clock += 10;
-        const decision = runtime.onTurnEnd({ sessionId, turn: { id: '1' } });
-        assert.equal(decision.idle?.verdict?.verdict, 'waiting', '★★ 层1 必须判等待态');
+        // ★★ 2026-12-16（t28）：等待态唯一来源 = 宿主子代理运行状态（接线层读到的 running 数）。
+        const decision = runtime.onTurnEnd({ sessionId, turn: { id: '1' } }, { runningSubagents: 1 });
+        assert.equal(decision.idle?.verdict?.verdict, 'waiting', '★★ 层1 必须判等待态（宿主报有子代理在跑）');
+        assert.deepEqual(decision.idle?.verdict?.evidence, ['还有 1 个子代理正在跑'], '★★ 证据只来自宿主运行态');
         assert.equal(String(decision.idle?.hintText ?? ''), '', '★★ 等待态**不许**有任何空转提示文案');
         assert.notEqual(decision.kind, 'idle', '★★ 等待态不许产出一条「空转」类的注入');
         assert.match(String(decision.idle?.verdict?.reason ?? ''), /等待态/, '理由要写明是等待态');
+        assert.ok(!/派活类调用|分钟/.test(String(decision.idle?.verdict?.reason ?? '')), '★★ 旧派活窗措辞已删');
+        assert.ok(session, '会话句柄');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('④ 等待态（t28 判别力）：这一轮调了派活类工具、但宿主运行态没人 running ⇒ 不 waiting（旧逻辑这里会 waiting）', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-wait-t28-'));
+    try {
+        let clock = 1000;
+        const runtime = createDetectRuntime({
+            stateDir: dir,
+            mode: 'active',
+            logger: quiet,
+            now: () => clock,
+        });
+        const sessionId = 's-wait-2';
+        const session = sessionOf(sessionId);
+        runtime.onUserMessage({
+            sessionId,
+            turn: 1,
+            decision: { messages: [humanMessage('这事交给团队做')] },
+        });
+        // ★ 刚调了「团队派活类」工具（旧逻辑：最近窗口内有派活调用 ⇒ waiting）。
+        runtime.onToolCall({ sessionId, name: 'team_create_task', args: { title: '派活' } }, { content: '已创建任务' });
+        clock += 10;
+        const decision = runtime.onTurnEnd({ sessionId, turn: { id: '1' } }, { runningSubagents: 0 });
+        assert.notEqual(decision.idle?.verdict?.verdict, 'waiting', '★★ 没有子代理在跑 ⇒ 不许 waiting（当轮即可判空转 / 其他层）');
+        assert.notEqual(Number(decision.idle?.verdict?.layer ?? 0), 1, '★★ 不许命中等待态层1');
         assert.ok(session, '会话句柄');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -381,7 +412,7 @@ test('④ 终态：里程碑全部完成 ⇒ 判 terminal，不判空转、不�
             mode: 'active',
             logger: quiet,
             now: () => clock,
-            // ★ 里程碑全部终态、没有在跑的团队任务 ⇒ 层2 命中。
+            // ★ 里程碑全部终态、没有自己能做的活 ⇒ 层2 命中（团队任务状态不再是判据）。
             milestones: () => [
                 { id: 'm1', title: '跑通测试', done: true },
                 { id: 'm2', title: '写文档', done: true },

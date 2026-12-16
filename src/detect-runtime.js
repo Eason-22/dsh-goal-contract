@@ -581,9 +581,9 @@ function loadAuditModuleOnce(loader) {
  *   maxTurns?: number,
  *   milestones?: (() => any)|null,
  *   ownTasks?: (() => any)|null,
- *   teamTasks?: (() => any)|null,
- *   teamCalls?: (() => any)|null,
  * }} [options] 配置。
+ *   ★★ 2026-12-16（t28）：不再有「团队任务 / 团队派活调用」的 provider ——
+ *   层1 等待态只认 context.runningSubagents（宿主子代理运行状态接口读到的 running 数）。
  * @returns {object} 运行层（见文件头的接线契约）。
  */
 export function createDetectRuntime({
@@ -599,8 +599,6 @@ export function createDetectRuntime({
     maxTurns = 12,
     milestones = null,
     ownTasks = null,
-    teamTasks = null,
-    teamCalls = null,
     logModuleLoader = null,
 } = {}) {
     const clock = typeof now === 'function' ? now : Date.now;
@@ -1097,8 +1095,8 @@ export function createDetectRuntime({
                     rounds,
                     milestones: readProvider(milestones, sessionId),
                     ownTasks: readProvider(ownTasks, sessionId),
-                    teamTasks: readProvider(teamTasks, sessionId),
-                    teamCalls: readProvider(teamCalls, sessionId),
+                    // ★★ 2026-12-16（t28）：层1 等待态**唯一来源** = 宿主子代理运行状态接口读到的
+                    //   running 子代理数（接线层 await 后经 context 传进来；读不到 / 失败 ⇒ 0 ⇒ 不等待）。
                     runningSubagents: Number.isFinite(Number(runningSubagentCount))
                         ? Number(runningSubagentCount)
                         : 0,

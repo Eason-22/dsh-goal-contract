@@ -19,7 +19,7 @@
 ### 其他改动
 
 - **空转提醒：第 2 轮固定给一句「发 ask 卡」的提示**。连着第 2 轮判空转时，模型会收到一句固定提醒——「【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:"ask") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。」它**不占**原来那几次提示的额度、不改原有提示与拦截条件，与档位无关；一串连续没进展只给一次，有进展清零、下一段重新给。新判定下它挂在第 2 条普通提示后面同一条送出；等待态不注入也不消耗额度。
-- **等待态认子代理的实时状态**：主会话名下还有子代理在跑（宿主实时的「正在运行」状态）⇒ 一直算等待（不判空转、不提示、不拦截），**不受原来「连续 12 轮 / 30 分钟」等待预算的限制**。只看实时运行状态、不看任务状态；只对主会话生效（团队成员自己的会话照常判空转）；读不到就当不算等待。原来「10 分钟内有派活类调用 ⇒ 等待」那条保持原样（仍受预算约束）。
+- **等待态只看宿主子代理的运行状态**：主会话名下还有子代理正在跑（宿主实时的「正在运行」状态）⇒ 一直算等待（不判空转、不提示、不拦截）——**没有时间窗、也没有轮数/时长预算**：有 running 就一直等，没有 running（含读不到 / 出错）当轮即回到正常判定，不空等。只看实时运行状态、不看任务状态；只对主会话生效（团队成员自己的会话照常判空转）；读不到就当不算等待。以前那条「最近一段时间内有派活类调用 ⇒ 等待」的猜法已整条删除 —— 工具调用记录、团队任务状态都不再是等待判据。
 - **设置页「空转拦截」第一档改名**：由「第2/3轮提示，第4轮拦截」改为「**第3轮提示，第4轮拦截**」（老用户存过的选择读回来还是这一档，不会被悄悄换成默认档）；那一行说明末尾追加「第二轮会固定有一个发 ask 卡的提示。」。
 - **给模型看的使用说明换成英文确认稿**：四条主工具的说明重写为英文自然表述（是什么、何时用、边界），每条不超过 1100 码点；另加一段每轮都在场的系统提示「Goals and milestones」——什么时候该立目标、及时勾里程碑、完成要你确认、恢复不用你点头。
 - **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。
@@ -34,7 +34,7 @@
 - 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
 - 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
 
-验证口径：全量 3592 条测试全绿（0 失败）；其中收尾确认门相关用例 39 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 9 条；客户端产物与源码同步。
+验证口径：全量 3596 条测试全绿（0 失败）；其中收尾确认门相关用例 39 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 9 条；客户端产物与源码同步。
 
 ## 0.5.3 — Closing needs your go-ahead; restarting does not (English)
 
@@ -51,7 +51,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 ### Other changes
 
 - **Idle reminder: a fixed "post an ask card" prompt in round 2**. On the second consecutive idle round the model gets a fixed reminder — "【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:\"ask\") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。" It does **not** consume the normal hint quota, leaves the existing hints and stop conditions unchanged, and is independent of the rhythm level; it is given once per stretch of no progress (reset when progress happens). With the new detection it rides along in the same message right after the 2nd normal hint; in the waiting state it is neither injected nor consumed.
-- **The waiting state now sees running sub-agents**: if the main session still has sub-agents running (the host's live "running" status), the guard stays in the waiting state (no idle verdict, no hint, no stop) and is **not limited by the previous "12 rounds / 30 minutes" waiting budget**. Only the live running status counts, not task status; only the main session is affected (team members' own sessions still judge idle normally); if the status cannot be read, it does not count as waiting. The original "team dispatch call within 10 minutes ⇒ waiting" rule is unchanged (still bounded by the budget).
+- **The waiting state looks only at the host's live sub-agent running status**: if the main session still has sub-agents running (the host's live "running" status), the guard stays in the waiting state (no idle verdict, no hint, no stop) — **with no time window and no round/time budget**: it waits as long as something is running, and when nothing is running (including when the status cannot be read or errors out) it goes back to the normal judgement in the same round instead of idling for a while. Only the live running status counts, not task status; only the main session is affected (team members' own sessions still judge idle normally); if the status cannot be read, it does not count as waiting. The old guess based on a recent team-dispatch tool call has been removed entirely — tool-call records and team task state are no longer waiting criteria.
 - **The first "idle intercept" level in settings is renamed**: from "第2/3轮提示，第4轮拦截" to "**第3轮提示，第4轮拦截**" (an existing stored choice still maps to this level, never silently switched to the default); its description now ends with "第二轮会固定有一个发 ask 卡的提示。".
 - **The instructions the model sees are rewritten in English**: the four main tool descriptions are rewritten as plain English (what it is, when to use it, limits), each within 1100 codepoints; a system-prompt section "Goals and milestones" is added, present every turn — when to declare a goal, to tick milestones right away, that closing needs your confirmation and restarting does not.
 - **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted.
@@ -66,7 +66,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
 - Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
 
-Verification: all 3592 tests green (0 failures), including 39 cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle` and 9 sync-button state guard cases; the client artifact matches its source.
+Verification: all 3596 tests green (0 failures), including 39 cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle` and 9 sync-button state guard cases; the client artifact matches its source.
 
 ## 0.5.2 — 2026-12-13
 

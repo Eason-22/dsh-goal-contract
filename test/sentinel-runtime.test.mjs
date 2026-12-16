@@ -556,30 +556,28 @@ test('active：用户发话、模型什么也没干 ⇒ 产出注入文本', asy
     assert.ok(audit.some((line) => line.kind === DETECT_KIND_MESSAGE && line.action === DETECT_ACTION_INJECT));
 });
 
-test('t82 回归：走**运行层**（它每轮都传 state）+ 未终态团队任务 ⇒ 判 waiting/layer1', async () => {
-    // ★ 为什么必须走运行层（t60 验证 V1 的 D1 红灯）：
-    //   运行层每一轮都把 state 传给内核（`wait.startedAt = null` = 「还没开始等」），
-    //   而内核的状态合并曾把 null 当成 **0**（`Number(null) === 0`，不是 NaN！）
-    //   ⇒ 等待预算 `elapsed = now - 0` = 一百多年 ⇒ 恒「已用尽」
-    //   ⇒ **层1「等待态」被整段跳过**（verdict 恒为 not-idle）——
-    //   也就是「等团队」会被误判成空转。内核用例不传 state ⇒ 抓不到 ⇒ 这里钉死。
-    const { runtime, stateDir } = makeRuntime({
-        teamTasks: () => [{ id: 't1', status: 'in_progress' }],
-    });
+test('t28：走**运行层**（它每轮都传 state）+ 宿主运行态报 runningSubagents=1 ⇒ waiting/layer1，证据只说还有子代理在跑', async () => {
+    // ★ t82 的旧回归（未终态团队任务 / 派活窗）已随 t28 删除 —— 等待态唯一来源是宿主运行态。
+    //   这里钉住：运行层路径（每轮都传 state）上，runningSubagents=1 ⇒ waiting，不提示；
+    //   没有 runningSubagents ⇒ 即使是「刚派过活」也不 waiting（另见 idle-subagent-waiting.test.mjs）。
+    const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '这事交给团队做'));
-    const decision = runtime.onTurnEnd(turnStopping('s1'));
+    const decision = runtime.onTurnEnd(turnStopping('s1'), { runningSubagents: 1 });
 
     assert.equal(decision.idle?.verdict?.verdict, 'waiting', '★ 运行层路径上也要判等待态');
     assert.equal(Number(decision.idle?.verdict?.layer ?? 0), 1, '★ 命中的是层1');
+    assert.deepEqual(decision.idle?.verdict?.evidence, ['还有 1 个子代理正在跑'], '★ 证据只来自宿主运行态');
     assert.ok(
-        !String(decision.idle?.verdict?.reason ?? '').includes('等待预算已用尽'),
-        `★ 等待预算不该被误判成「已用尽」：${String(decision.idle?.verdict?.reason ?? '')}`,
+        !/派活|未终态|预算|分钟/.test(String(decision.idle?.verdict?.reason ?? '')),
+        `★ 理由里不许再有旧口径措辞：${String(decision.idle?.verdict?.reason ?? '')}`,
     );
     assert.equal(String(decision.idle?.hintText ?? ''), '', '★ 等待态不给任何空转提示文案');
 
     const idleLine = (await readAudit(stateDir)).find((line) => line.kind === DETECT_KIND_IDLE);
     assert.equal(idleLine?.verdict, 'waiting', '★ 审计里也要记成 waiting（不是 not-idle）');
     assert.equal(Number(idleLine?.layer ?? 0), 1);
+    assert.deepEqual(idleLine?.evidence, ['还有 1 个子代理正在跑']);
+    assert.ok(!JSON.stringify(idleLine).includes('派活类调用'), '★ 审计里不再有「最近 N 分钟内有团队派活类调用」');
 });
 
 test('active：用户发话、模型正文回答了 ⇒ 不注入（已处理）', () => {

@@ -4,9 +4,10 @@
  * ★ 要点（用户口径）：
  *   · 「成员还在跑任务，就一直算等待、不判空转」——**看子代理是不是正在跑**，
  *     不看「任务状态」（任务可能永远完不成 ⇒ 卡死的 pending 会永远等）。
- *   · 这条**不受等待预算**（12 轮 / 30 分钟）限制 ⇒ 子代理还在跑就一直等。
- *   · 原来的「10 分钟内有派活调用 ⇒ 等待（受预算约束）」保持不动。
- *   · 读不到 / 抛错 / 超时 ⇒ **不冒充等待**（按其它层判），且不抛穿判定。
+ *   · ★★ 2026-12-16（t28，用户纠正）：**这是等待态的唯一来源**。原来「一段时间内有过
+ *     派活类工具调用 ⇒ 等待」那条猜的规则整条删掉（会让人白等）；配套的轮数/时长预算也删掉。
+ *     现在：有 running 就一直等；没有 running 当轮即回其它层判定；不再看工具调用记录 / 团队任务状态。
+ *   · 读不到 / 抛错 / 超时 ⇒ **不冒充等待**（返回 null ⇒ 按其它层判），且不抛穿判定。
  *
  * ★ 口径来源 = 宿主提供的**子代理树 + 实时 running 状态**（不认任何生态名）。
  */
@@ -21,18 +22,19 @@ import { readRunningSubagents } from '../src/index.js';
 
 const NOW = 1_700_000_000_000;
 
-// ── 内核层：runningSubagents > 0 ⇒ waiting（**不受预算限制**） ──────────────
+// ── 内核层：runningSubagents > 0 ⇒ waiting（没有时间窗、没有预算） ─────────────
 
-test('★ t10 内核：还有子代理在跑 ⇒ waiting（连续 20 轮 / 过了 40 分钟也照样等）', () => {
+test('★ t10/t28 内核：还有子代理在跑 ⇒ waiting（连续 20 轮 / 过了 40 分钟也照样等）', () => {
     const state = createIdleV2State();
-    // ★ 先把等待预算**用光**（连续 12 轮 / 30 分钟前就超了）。
+    // ★ 旧状态对象里即使残留 wait 字段也不再有任何作用（等待预算已删，字段被忽略）。
     state.wait = { rounds: 12, startedAt: NOW - 40 * 60_000 };
     const v = detectIdleV2({ now: NOW, rounds: [], state, runningSubagents: 2 });
-    assert.equal(v.verdict, 'waiting', '★ 子代理还在跑 ⇒ 一直等（预算用光了也等）');
+    assert.equal(v.verdict, 'waiting', '★ 子代理还在跑 ⇒ 一直等（没有时间窗 / 预算）');
     assert.equal(v.layer, 1);
     assert.equal(v.idle, false, '★ 等待态不判空转');
+    assert.deepEqual(v.evidence, ['还有 2 个子代理正在跑'], '★ 等待证据只来自宿主运行态');
     assert.ok(String(v.reason ?? '').includes('子代理'), '★ 理由要说清是「子代理还在跑」：' + String(v.reason ?? ''));
-    assert.ok(!String(v.reason ?? '').includes('等待预算已用尽'), '★ 这条不受等待预算限制');
+    assert.ok(!/预算|用尽|分钟/.test(String(v.reason ?? '')), '★ 不再有预算 / 时间窗那套说法');
 });
 
 test('★ t10 内核：没有子代理在跑 ⇒ 不判等待（回到其它层）', () => {
@@ -43,6 +45,42 @@ test('★ t10 内核：没有子代理在跑 ⇒ 不判等待（回到其它层�
         runningSubagents: 0,
     });
     assert.equal(v.verdict, 'not-idle', '★ 没有子代理在跑 ⇒ 不算等待');
+});
+
+test('★ t28 内核：只认 runningSubagents —— 工具调用记录里刚有派活类调用、旧来源 teamCalls / teamTasks 也传了，但没有 running ⇒ 不等待', () => {
+    const v = detectIdleV2({
+        now: NOW,
+        rounds: [{
+            turn: 1,
+            at: NOW - 1_000,
+            calls: [{ name: 'agent_teams_create_task', args: '{"x":1}', callId: 'w1' }],
+            results: [{ callId: 'w1', text: 'ok' }],
+        }],
+        teamCalls: [{ name: 'agent_teams_create_task', at: NOW }],
+        teamTasks: [{ id: 't1', status: 'in_progress' }],
+        runningSubagents: 0,
+    });
+    assert.notEqual(v.verdict, 'waiting', '★★ 没有子代理在跑 ⇒ 绝不 waiting（旧逻辑这里会 waiting）');
+    assert.notEqual(v.layer, 1);
+});
+
+test('★ t28 内核：子代理已 idle / completed（宿主读回 running=0）⇒ 不等待', async () => {
+    const { readRunningSubagents } = await import('../src/index.js');
+    for (const status of ['idle', 'completed', 'inactive']) {
+        const ctx = fakeCtx({
+            entries: [{ id: 'sub-1', kind: 'child' }],
+            statuses: { 'sub-1': status },
+        });
+        const info = await readRunningSubagents({ ctx, agent: { id: 'root-1' } });
+        assert.equal(info.running, 0, `★ 子代理状态 ${status} ⇒ 不算 running：${JSON.stringify(info)}`);
+        const v = detectIdleV2({
+            now: NOW,
+            rounds: [],
+            milestones: [{ id: 'm1', title: '还没做完', done: false }],
+            runningSubagents: info.running,
+        });
+        assert.equal(v.verdict, 'not-idle', `★ 子代理 ${status} ⇒ 不判等待`);
+    }
 });
 
 // ── 读取层（index.js 的 readRunningSubagents）：认形状、不认名字 ──────────────
@@ -165,7 +203,7 @@ function readIdleAudit(stateDir) {
 // ★★ t13（G-A）：等待态**不许**注入/消耗那句固定 ask 卡提示
 // ════════════════════════════════════════════════════════════════════════════
 //
-// ★ 病根（t12 复审）：等待态（子代理在跑 / 10 分钟内有派活调用）自己的语义是
+// ★ 病根（t12 复审）：等待态（t28 起唯一来源 = 宿主运行态「还有子代理在跑」）自己的语义是
 //   「不判空转、**不提示、不拦截**」，但那条固定 ask 卡提示照样被算出来并注入，
 //   还把「本段给过了」的额度**白白吃掉** ⇒ 等真正空转起来时额度已经没了 ⇒ 那句永远送不出去。
 
@@ -454,6 +492,94 @@ test('★ t16（H，真实接线）：**成员会话**（rootOf 返回主会话�
         const idleLines = readIdleAudit(dir).filter((line) => line.kind === 'idle');
         assert.ok(idleLines.length > 0, '★ 要有 idle 那一行审计');
         assert.notEqual(idleLines.at(-1).verdict, 'waiting', '★ 成员会话不判等待（不被自己/兄弟的 running 压制）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// ★★ t28（用户纠正，判别力）：派活工具刚调用、但宿主接口没人 running
+//    ⇒ 不算等待、当轮即可判空转（改回旧逻辑必红）
+// ════════════════════════════════════════════════════════════════════════════
+
+test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但宿主运行态 runningSubagents=0 ⇒ 不 waiting，当轮就判空转并给提示', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-t28-no-window-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 4; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            // ★ 每一轮都调「团队派活类」工具（同名同参同结果）。
+            //   旧逻辑：最近窗口内有派活调用 ⇒ 层1 waiting ⇒ 不判空转、不给提示。
+            //   t28：等待只认宿主运行态；这里 runningSubagents=0 ⇒ 不等待 ⇒ 层3「同一动作→同一观察 4 次」命中。
+            runtime.onToolCall(
+                { sessionId: 's1', name: 'agent_teams_create_task', args: { title: '派活' } },
+                { content: '已创建任务 t1' },
+            );
+            const decision = runtime.onTurnEnd(
+                { sessionId: 's1', turn: { id: String(turnNo) } },
+                { runningSubagents: 0 },
+            );
+            rows.push({
+                turnNo,
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                layer: Number(decision?.idle?.verdict?.layer ?? 0),
+                action: String(decision?.idle?.action ?? ''),
+                text: String(decision?.text ?? ''),
+            });
+        }
+        const last = rows[rows.length - 1];
+        assert.equal(last.verdict, 'idle', '★★ 派活后没有子代理在跑 ⇒ 不 waiting，当轮即可判空转：' + JSON.stringify(rows));
+        assert.equal(last.layer, 3, '★★ 走的是层3（证据式重复），不是等待态层1');
+        assert.notEqual(last.action, 'continue', '★★ 不再空等：按档位给出提示');
+        assert.ok(last.text.length > 0, '★★ 这一轮就该有提示文案，不是白等一轮');
+        assert.ok(rows.every((r) => r.verdict !== 'waiting' && r.layer !== 1), '★★ 四轮里没有一轮是等待态');
+        // 审计文件里也不许出现旧证据措辞。
+        const raw = JSON.stringify(readIdleAudit(dir));
+        assert.ok(!raw.includes('派活类调用'), '★★ 审计 evidence 不许再出现「最近 N 分钟内有团队派活类调用」');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t28 真实接线：宿主接口报 running ⇒ 判等待（不提示不拦截），审计证据只说「还有 N 个子代理正在跑」', async () => {
+    const { apply } = await import('../src/index.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-t28-running-evidence-'));
+    try {
+        const { ctx, handlers } = wiringCtx({
+            entries: [{ id: 'sub-1', kind: 'child' }, { id: 'sub-2', kind: 'child' }],
+            statuses: { 'sub-1': 'running', 'sub-2': 'completed' },
+        });
+        apply(ctx, { stateDir: dir });
+        const turnStopping = handlers.get('agent/turn-stopping');
+        const pre = handlers.get('agent/pre-step');
+        const sid = 'root-1';
+        // ★ 真正让它 waiting 的是宿主运行态：sub-1 running、sub-2 completed（completed 不算 running）。
+        await pre(
+            { agent: { session: { id: sid } }, turn: 1, messages: [], step: 1 },
+            async () => ({ messages: [{ role: 'user', content: [{ type: 'text', text: '继续' }] }] }),
+        );
+        await turnStopping({
+            agent: { id: sid, session: { id: sid } },
+            turn: { id: 'turn-1' },
+            messages: [],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const idleLines = readIdleAudit(dir).filter((line) => line.kind === 'idle');
+        assert.ok(idleLines.length > 0, '★ 要有 idle 那一行审计');
+        const lastIdle = idleLines.at(-1);
+        assert.equal(lastIdle.verdict, 'waiting', '★★ 宿主接口报有子代理 running ⇒ 判等待');
+        assert.equal(lastIdle.action, 'continue', '★ 等待态不提示、不拦截（动作 = continue）');
+        assert.deepEqual(lastIdle.evidence, ['还有 1 个子代理正在跑'], '★★ 等待证据只来自宿主运行态（只数 running 的）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

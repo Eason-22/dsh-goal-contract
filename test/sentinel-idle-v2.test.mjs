@@ -1,8 +1,8 @@
 /**
  * 四层空转判定（施工总纲 §8）—— 单测。
  *
- * ★ 覆盖：层1 等待态（含等待预算）、层2 终态、层3 四种重复模式、层4 双窗+迟滞+提示上限+
- *   停止四条件，以及总纲 §8.5 明确**不再使用**的三条口径。
+ * ★ 覆盖：层1 等待态（t28 起**只认 runningSubagents**：无时间窗、无等待预算）、层2 终态、层3 四种重复模式、
+ *   层4 双窗+迟滞+提示上限+停止四条件，以及总纲 §8.5 明确**不再使用**的三条口径。
  * ★ 判定内核是纯函数：不读盘、不调模型、不看时钟 ⇒ 同输入必然同输出。
  */
 
@@ -97,124 +97,98 @@ function runPolicy(verdict, { stopEnabled = true } = {}) {
 
 // ── 层1：等待态 ───────────────────────────────────────────────────────────
 
-test('层1-a：10 分钟内有团队派活类调用 ⇒ waiting，不判空转', () => {
+test('层1-a（t28 判别力）：刚调过派活类工具、但宿主接口没人 running ⇒ 不算等待（不再拿工具调用记录猜）', () => {
+    // ★ 旧逻辑：这一轮（NOW-60s）有 agent_teams_create_task ⇒ 判 waiting。
+    //   t28 起等待态只认 runningSubagents（宿主运行态）⇒ 这里没有人 running ⇒ 当轮就回正常判定。
     const rounds = [mkRound({
         turn: 1,
         at: NOW - 60_000,
         calls: [{ name: 'agent_teams_create_task', args: '{}', callId: 'w1' }],
         results: [],
     })];
-    const v = idleV2.detectIdleV2({ now: NOW, rounds });
+    const v = idleV2.detectIdleV2({
+        now: NOW,
+        rounds,
+        teamCalls: [{ name: 'agent_teams_create_task', at: NOW }],
+        runningSubagents: 0,
+    });
+    assert.notEqual(v.verdict, 'waiting', '★★ 派活工具调用 ≠ 有子代理在跑 ⇒ 不许 waiting');
+    assert.notEqual(v.layer, 1, '★★ 不许命中层1（等待态）');
+    assert.equal(v.verdict, 'not-idle');
+});
+
+test('层1-b（t28）：宿主接口报有子代理 running（runningSubagents > 0）⇒ waiting/layer1，不判空转', () => {
+    const v = idleV2.detectIdleV2({ now: NOW, rounds: [], runningSubagents: 1 });
     assert.equal(v.verdict, 'waiting');
     assert.equal(v.layer, 1);
     assert.equal(v.idle, false);
     assert.equal(v.confirmed, false);
-    assert.ok(v.evidence.length > 0, '等待态要留下证据');
+    assert.deepEqual(v.evidence, ['还有 1 个子代理正在跑'], '★ 等待时证据只来自宿主运行态');
     assert.ok(v.reason.includes('等待态'));
+    assert.ok(!/派活|未终态|分钟|预算/.test(v.reason), '★ 理由里不许再出现派活窗 / 团队任务 / 预算那套说法：' + v.reason);
 });
 
-test('层1-b：存在未终态的团队任务 ⇒ waiting，不判空转', () => {
-    const v = idleV2.detectIdleV2({ now: NOW, rounds: [], teamTasks: [{ id: 't1', status: 'in_progress' }] });
-    assert.equal(v.verdict, 'waiting');
-    assert.equal(v.idle, false);
-});
-
-test('层1-b2（t82 回归）：**带 state**（wait.startedAt=null）+ 未终态团队任务 ⇒ 仍然 waiting/layer1', () => {
-    // ★ 为什么要单独补这一条（t60 验证 V1 的 D1 红灯）：
-    //   上面那些内核用例**不传 state** ⇒ 状态合并那条路根本没走到 ⇒ 假绿。
-    //   运行层每一轮都会把 state 传进来（`wait.startedAt = null` = 「还没开始等」），
-    //   而 `Number(null) === 0`（不是 NaN！）⇒ 合并时把 null 变成了 0
-    //   ⇒ 等待预算里 `elapsed = now - 0` = 一百多年 ⇒ 预算恒「已用尽」
-    //   ⇒ **层1「等待态」在真机路径上永远被整段跳过**（verdict 恒为 not-idle）。
+test('层1-b2（t28）：带 state（含旧状态残留的 wait 字段）也不影响 —— runningSubagents > 0 仍 waiting', () => {
     const state = idleV2.createIdleV2State();
-    assert.equal(state.wait.startedAt, null, '★ 起始状态就是「还没开始等」（null）');
+    assert.equal(Object.prototype.hasOwnProperty.call(state, 'wait'), false, '★ 等待预算已删：状态里没有 wait 字段');
+    const v = idleV2.detectIdleV2({
+        now: NOW,
+        rounds: [],
+        state: { ...state, wait: { rounds: 99, startedAt: NOW - 99 * 60_000 } },
+        runningSubagents: 2,
+    });
+    assert.equal(v.verdict, 'waiting', '★ 只看 runningSubagents；旧 wait 字段被忽略');
+    assert.equal(v.layer, 1);
+    assert.deepEqual(v.evidence, ['还有 2 个子代理正在跑']);
+});
+
+test('层1-c（t28 判别力）：派活调用再近也不算等待；没有人 running 时即使旧 wait 预算"还有余额"也不 waiting', () => {
+    const rounds = [mkRound({
+        turn: 1,
+        at: NOW - 1_000,
+        calls: [{ name: 'agent_teams_send_message', args: '{}', callId: 'w1' }],
+        results: [],
+    })];
+    const v = idleV2.detectIdleV2({
+        now: NOW,
+        rounds,
+        runningSubagents: 0,
+        state: { wait: { rounds: 1, startedAt: NOW } },
+    });
+    assert.equal(v.verdict, 'not-idle', '★ 没有子代理在跑 ⇒ 不等待（旧规则 + 旧预算一起删掉）');
+    assert.notEqual(v.layer, 1);
+});
+
+test('层1-d（t28）：团队任务未终态不再算等待（旧来源已删）', () => {
     const v = idleV2.detectIdleV2({
         now: NOW,
         rounds: [],
         teamTasks: [{ id: 't1', status: 'in_progress' }],
-        state,
     });
-    assert.equal(v.verdict, 'waiting', '★ 带 state 也要判等待态（预算不该被误判成已用尽）');
-    assert.equal(v.layer, 1);
-    assert.ok(
-        !String(v.reason ?? '').includes('等待预算已用尽'),
-        `★ 等待预算不该被误判成「已用尽」：${String(v.reason ?? '')}`,
-    );
-    assert.ok(v.evidence.length > 0, '等待态要留下证据');
-});
-
-test('层1-c：派活调用在 10 分钟窗口之外 ⇒ 不判 waiting', () => {
-    const rounds = [mkRound({
-        turn: 1,
-        at: NOW - 11 * 60_000,
-        calls: [{ name: 'agent_teams_create_task', args: '{}', callId: 'w1' }],
-        results: [],
-    })];
-    const v = idleV2.detectIdleV2({ now: NOW, rounds });
+    assert.notEqual(v.verdict, 'waiting', '★★ 团队任务状态不是等待判据');
     assert.equal(v.verdict, 'not-idle');
 });
 
-test('层1-d：等待预算 —— 连续 12 轮 ⇒ 退出等待态、恢复判定', () => {
-    const rounds = [mkRound({
-        turn: 1,
-        at: NOW - 60_000,
-        calls: [{ name: 'agent_teams_send_message', args: '{}', callId: 'w1' }],
-        results: [],
-    })];
+test('层1-e（t28）：有 running 就一直 waiting，没有时间窗 / 预算上限（连续 100 轮 / 过了一小时也一样）', () => {
     const v = idleV2.detectIdleV2({
-        now: NOW,
-        rounds,
-        teamTasks: [{ id: 't1', status: 'claimed' }],
-        state: { wait: { rounds: 11, startedAt: NOW } },
-    });
-    assert.notEqual(v.verdict, 'waiting', '第 12 轮必须退出等待态');
-    assert.equal(v.verdict, 'not-idle');
-    assert.equal(v.state.wait.rounds, 0, '退出等待后计数要清零');
-});
-
-test('层1-e：等待预算 —— 超过 30 分钟 ⇒ 退出等待态、恢复判定', () => {
-    const rounds = [mkRound({
-        turn: 1,
-        at: NOW - 60_000,
-        calls: [{ name: 'agent_teams_send_message', args: '{}', callId: 'w1' }],
-        results: [],
-    })];
-    const v = idleV2.detectIdleV2({
-        now: NOW,
-        rounds,
-        teamTasks: [{ id: 't1', status: 'claimed' }],
-        state: { wait: { rounds: 2, startedAt: NOW - 31 * 60_000 } },
-    });
-    assert.notEqual(v.verdict, 'waiting');
-    assert.equal(v.verdict, 'not-idle');
-});
-
-test('层1-f：等待预算还没用完（连续 11 轮）⇒ 仍然 waiting', () => {
-    const rounds = [mkRound({
-        turn: 1,
-        at: NOW - 60_000,
-        calls: [{ name: 'agent_teams_send_message', args: '{}', callId: 'w1' }],
-        results: [],
-    })];
-    const v = idleV2.detectIdleV2({
-        now: NOW,
-        rounds,
-        teamTasks: [{ id: 't1', status: 'claimed' }],
-        state: { wait: { rounds: 10, startedAt: NOW } },
+        now: NOW + 60 * 60_000,
+        rounds: [],
+        state: { wait: { rounds: 100, startedAt: NOW - 10 * 60_000 } },
+        runningSubagents: 3,
     });
     assert.equal(v.verdict, 'waiting');
-    assert.equal(v.state.wait.rounds, 11);
+    assert.deepEqual(v.evidence, ['还有 3 个子代理正在跑']);
+    assert.ok(!/预算|用尽|分钟/.test(v.reason), '★ 不再有预算/时间窗文案：' + v.reason);
 });
 
 // ── 层2：终态 ─────────────────────────────────────────────────────────────
 
-test('层2-a：里程碑全终态 + 无自有活 + 无团队任务 ⇒ terminal（与 idle 明确区分）', () => {
+test('层2-a：里程碑全终态 + 无自有活 ⇒ terminal（与 idle 明确区分）', () => {
     const v = idleV2.detectIdleV2({
         now: NOW,
         rounds: [],
         milestones: [{ id: 'm1', done: true }, { id: 'm2', status: 'completed' }],
         ownTasks: [],
-        teamTasks: [],
     });
     assert.equal(v.verdict, 'terminal');
     assert.equal(v.layer, 2);
@@ -222,6 +196,7 @@ test('层2-a：里程碑全终态 + 无自有活 + 无团队任务 ⇒ terminal�
     assert.notEqual(v.verdict, idleV2.IDLE_V2_VERDICT_IDLE);
     assert.ok(!v.reason.includes('空转'), '终态的文案不能写成空转：' + v.reason);
     assert.ok(v.reason.includes('完成'), '终态要说清是完成收尾：' + v.reason);
+    assert.ok(!/团队任务/.test(v.reason), '★ 终态理由不再提团队任务（已不是判据）：' + v.reason);
 });
 
 test('层2-b：还有未终态的里程碑 ⇒ 不是 terminal', () => {
@@ -230,7 +205,6 @@ test('层2-b：还有未终态的里程碑 ⇒ 不是 terminal', () => {
         rounds: [],
         milestones: [{ id: 'm1', done: true }, { id: 'm2', done: false }],
         ownTasks: [],
-        teamTasks: [],
     });
     assert.notEqual(v.verdict, 'terminal');
 });
@@ -241,12 +215,11 @@ test('层2-c：还有自己能做的活 ⇒ 不是 terminal', () => {
         rounds: [],
         milestones: [{ id: 'm1', done: true }],
         ownTasks: [{ id: 'x', status: 'pending' }],
-        teamTasks: [],
     });
     assert.notEqual(v.verdict, 'terminal');
 });
 
-test('层2-d：还有在跑的团队任务 ⇒ 层1 先判（waiting），更不是 terminal', () => {
+test('层2-d（t28 判别力）：传入未终态的团队任务也不影响 —— 里程碑全终态 + 无自有活 ⇒ terminal（不再看团队任务）', () => {
     const v = idleV2.detectIdleV2({
         now: NOW,
         rounds: [],
@@ -254,8 +227,8 @@ test('层2-d：还有在跑的团队任务 ⇒ 层1 先判（waiting），更不
         ownTasks: [],
         teamTasks: [{ id: 't1', status: 'in_progress' }],
     });
-    assert.equal(v.verdict, 'waiting');
-    assert.notEqual(v.verdict, 'terminal');
+    assert.equal(v.verdict, 'terminal', '★ 团队任务状态不再参与判定（旧逻辑这里会判 waiting）');
+    assert.equal(v.idle, false);
 });
 
 // ── 层3：证据式重复（只在同一用户轮内统计）─────────────────────────────────
