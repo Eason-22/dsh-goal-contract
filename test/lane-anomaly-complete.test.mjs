@@ -22,11 +22,18 @@ import { ANOMALY_KIND, TOOL_ANOMALY_CHECK_ID } from '../src/debts.js';
 
 /** 不吵的 logger（别把测试输出刷满）。 */
 const QUIET = { info() {}, warn() {}, debug() {}, error() {} };
+// ★★★ t32（高-1）：没确认通道只会申请完成（先挂着）⇒ 本文件这些「完成以后回执长什么样」的用例
+//   给一条会点头的通道，并调用 complete 两次（第一次申请、第二次用户确认后才真的完成）。
+const CONFIRM_OK = async () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' });
+const completeTwice = async (tool, args, exec) => {
+    await tool.execute(args, exec);
+    return tool.execute(args, exec);
+};
 
 test('① 有 2 条异常提醒 → 成功回执里出现「另有 2 条工具异常提醒」且含「不影响收尾」', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const debts = createDebtService({ ledger, logger: QUIET });
-    const defs = buildGoalToolDefinitions({ ledger });
+    const defs = buildGoalToolDefinitions({ ledger, confirmCompletion: CONFIRM_OK });
     const exec = { agent: { session: { id: 's-anomaly-note-a' } } };
     await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'declare', objective: '做 ID1', acceptance: ['ID1-1 能过'] },
         exec,
@@ -46,7 +53,7 @@ test('① 有 2 条异常提醒 → 成功回执里出现「另有 2 条工具�
         check: TOOL_ANOMALY_CHECK_ID,
     });
 
-    const result = await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
+    const result = await completeTwice(defs.find((d) => d.name === 'goal_lifecycle'), { action: 'complete', reason: '这个目标已经做完了（测试用）' },
         exec,
     );
     assert.equal(result.ok, true, '异常提醒是纯提醒，不许挡收尾');
@@ -58,7 +65,7 @@ test('① 有 2 条异常提醒 → 成功回执里出现「另有 2 条工具�
 
 test('② 对照组：没有异常提醒 → 回执里一个字都不加（连「提醒」都不出现）', async () => {
     const ledger = createLedger(memoryLedgerPort());
-    const defs = buildGoalToolDefinitions({ ledger });
+    const defs = buildGoalToolDefinitions({ ledger, confirmCompletion: CONFIRM_OK });
     const exec = { agent: { session: { id: 's-anomaly-note-b' } } };
     await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'declare', objective: '做 ID2', acceptance: ['ID2-1 能过'] },
         exec,
@@ -78,7 +85,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
     // ③-1：有异常提醒 → 不挡收尾。
     const ledgerA = createLedger(memoryLedgerPort());
     const debtsA = createDebtService({ ledger: ledgerA, logger: QUIET });
-    const defsA = buildGoalToolDefinitions({ ledger: ledgerA });
+    const defsA = buildGoalToolDefinitions({ ledger: ledgerA, confirmCompletion: CONFIRM_OK });
     const execA = { agent: { session: { id: 's-anomaly-note-c1' } } };
     await defsA.find((d) => d.name === 'goal_lifecycle').execute({ action: 'declare', objective: '做 ID3', acceptance: ['ID3-1 能过'] },
         execA,
@@ -90,7 +97,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
         evidence: 'tools/result：pwsh 连续失败 3 次',
         check: TOOL_ANOMALY_CHECK_ID,
     });
-    const okA = await defsA.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
+    const okA = await completeTwice(defsA.find((d) => d.name === 'goal_lifecycle'), { action: 'complete', reason: '这个目标已经做完了（测试用）' },
         execA,
     );
     assert.equal(okA.ok, true, '★★ 异常提醒是纯提醒，绝不许挡收尾');
@@ -99,7 +106,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
     // ③-2：对照组 —— 有**真欠账**时必须照旧被拒（证明这次接线没把闸弄坏）。
     const ledgerB = createLedger(memoryLedgerPort());
     const debtsB = createDebtService({ ledger: ledgerB, logger: QUIET });
-    const defsB = buildGoalToolDefinitions({ ledger: ledgerB });
+    const defsB = buildGoalToolDefinitions({ ledger: ledgerB, confirmCompletion: CONFIRM_OK });
     const execB = { agent: { session: { id: 's-anomaly-note-c2' } } };
     await defsB.find((d) => d.name === 'goal_lifecycle').execute({ action: 'declare', objective: '做 ID4', acceptance: ['ID4-1 能过'] },
         execB,
@@ -120,7 +127,7 @@ test('③ 异常提醒**不挡**收尾；对照：有真欠账时仍照旧被拒
 test('④ 异常提醒不许被写成欠账：回执里没有「欠」字，且明说「不用清账」', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const debts = createDebtService({ ledger, logger: QUIET });
-    const defs = buildGoalToolDefinitions({ ledger });
+    const defs = buildGoalToolDefinitions({ ledger, confirmCompletion: CONFIRM_OK });
     const exec = { agent: { session: { id: 's-anomaly-note-d' } } };
     await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'declare', objective: '做 ID5', acceptance: ['ID5-1 能过'] },
         exec,
@@ -133,7 +140,7 @@ test('④ 异常提醒不许被写成欠账：回执里没有「欠」字，且�
         check: TOOL_ANOMALY_CHECK_ID,
     });
 
-    const result = await defs.find((d) => d.name === 'goal_lifecycle').execute({ action: 'complete', reason: '这个目标已经做完了（测试用）' },
+    const result = await completeTwice(defs.find((d) => d.name === 'goal_lifecycle'), { action: 'complete', reason: '这个目标已经做完了（测试用）' },
         exec,
     );
     assert.equal(result.ok, true);

@@ -580,3 +580,76 @@ test('★★ t116 F3：老契约不显示「里程碑 0/0」（如实写不适�
     assert.match(v5MilestoneText, /^里程碑 \d+\/\d+/u, `★ 新契约仍显示真实里程碑进度（实际：${v5MilestoneText}）`);
     assert.equal(v5MilestoneText.includes('不适用'), false, '★ 新契约不许说「不适用」');
 });
+
+// ★★★ 0.5.3 第二块：面板上那句「**等你确认完成**」。
+//
+// ★ 为什么要有：模型申请了收尾（用户还没点头）⇒ 目标状态**仍是「进行中」**，
+//   但它在**等用户**（自动续跑已暂停）⇒ 面板只显示「进行中」的话，用户看到的与实际发生的对不上。
+//
+// ★ 判据读**账本里最新那条完成申请**（面板只是读者，权威在账本条目上）。
+test('★★★ 0.5.3：账本里有 pending 的完成申请 ⇒ 面板显示「等你确认完成」；declined / 没有 ⇒ 不显示', () => {
+    const renderWith = (entries) => {
+        states.length = 0;
+        cursor = 0;
+        states[0] = { ...V5_STATE, entries };
+        return createGoalPanel(React)({ sessionId: 's1' });
+    };
+    const pendingEntry = {
+        kind: 'complete-requested', at: 9,
+        request: { status: 'pending', reason: '收尾：验收条目都判完了', summary: '', at: 9, by: 'model' },
+        reason: '申请完成（等用户确认）：收尾：验收条目都判完了',
+        by: 'model',
+    };
+    const declinedEntry = {
+        ...pendingEntry,
+        at: 10,
+        request: { status: 'declined', reason: '收尾：验收条目都判完了', summary: '', at: 10, by: 'model' },
+        reason: '用户说还没完，目标继续进行中：收尾：验收条目都判完了',
+    };
+
+    // ① 有 pending ⇒ 面板上要有一句「等你确认完成」。
+    const pendingTree = renderWith([...V5_ENTRIES, pendingEntry]);
+    const pendingHint = collect(pendingTree, 'panel-dashboard-completion-hint');
+    assert.equal(pendingHint.length, 1, '★ pending 的完成申请 ⇒ 面板要显示那一行');
+    assert.match(textOf(pendingHint[0]).join(''), /等你确认完成/u, '★ 那句话要逐字是「等你确认完成」');
+
+    // ② 最新那条是 declined ⇒ **不显示**（用户已经拒了 ⇒ 别再显示「等你确认完成」）。
+    const declinedTree = renderWith([...V5_ENTRIES, pendingEntry, declinedEntry]);
+    assert.equal(
+        collect(declinedTree, 'panel-dashboard-completion-hint').length,
+        0,
+        '★ 最新那条是 declined ⇒ 面板不许再显示「等你确认完成」',
+    );
+
+    // ③ 账本里没有完成申请 ⇒ 不显示（老会话不受影响）。
+    const plainTree = renderWith([...V5_ENTRIES]);
+    assert.equal(
+        collect(plainTree, 'panel-dashboard-completion-hint').length,
+        0,
+        '★ 没有完成申请 ⇒ 面板不许多这一行',
+    );
+
+    // ④ ★★★ 0.5.3 第三轮（· F-B）：**已完成 / 已恢复的目标**上不许再显示「等你确认完成」。
+    //   ★ 真渲染读数（修之前）：账本 [declare, complete-requested(pending), complete] 或
+    //     [.., complete, restart] ⇒ 面板同时渲染「已完成」和「等你确认完成」（两个读侧不是同一把尺）。
+    const completeEntry = {
+        kind: 'complete', at: 11, state: 'complete',
+        reason: '收尾：验收条目都判完了', by: 'root', approvedBy: 'user-approved',
+    };
+    const restartEntry = {
+        kind: 'restart', at: 12, state: 'active',
+        reason: '恢复目标：还有活没干完，重新开工', by: 'root',
+    };
+    const completedTree = renderWith([...V5_ENTRIES, pendingEntry, completeEntry]);
+    assert.equal(
+        collect(completedTree, 'panel-dashboard-completion-hint').length,
+        0,
+        '★★ 已完成的目标上不许再显示「等你确认完成」',
+    );
+    const restartedTree = renderWith([...V5_ENTRIES, pendingEntry, completeEntry, restartEntry]);
+    assert.equal(
+        collect(restartedTree, 'panel-dashboard-completion-hint').length,
+        0,
+        '★★ 已恢复的目标上不许再显示「等你确认完成」',
+    );
+});

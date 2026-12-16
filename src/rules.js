@@ -2665,6 +2665,16 @@ export function migrateAcceptanceToMilestones(contract) {
  *   ★ 顺序与条数一个都不少（逐条 1:1 投影）—— 消费点按序号取叶子（如 milestone.list），
  *     少一条就会张冠李戴。
  *
+ * ★★ t35（中-5 / 低-7，一次性迁移的老路径）：**何时不可达 / 何时可删** ——
+ *   · **「没有 legacyId 的条目走不到 0.4.0 老路」**：新形状条目自带 `checks` /
+ *     `judge` ⇒ 走冻结判据；只有**从 0.4.0 迁过来**的条目（`legacyId` 非空，
+ *     或 `rubric` 就是它那句 claim）才落到老路（见 `src/tools.js` 的 `isFrozenJudgmentEntry`）。
+ *   · **写侧已经拒老形状**（{@link legacyAcceptanceShapeProblem}）⇒ 迁完之后
+ *     **不会再产生新的 legacy 条目** ⇒ 老条目清空（迁移计数为 0）时，
+ *     这一层投影连同「legacy 条目 ⇒ 走 0.4.0 老路」那条分支**即可删**。
+ *   · ★ `legacyId` 的作用只有一个：**回溯**（把新条目对回老 id）—— 它**不是**判据，
+ *     老条目迁完之后它也只是个纪念；老 id 全都能对上之后，这一项也就可以不再写了。
+ *
  * @param {any} contract 新形状（或老形状）的契约。
  * @returns {Array<{title: string, trigger: string, milestones: any[]}>}
  */
@@ -3902,6 +3912,104 @@ export function nativeGoalSetsComplete(args) {
 }
 
 /**
+ * ★★★ 0.5.3（第二块）：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
+ *
+ * ★ 为什么要判：0.5.3 起「模型调 complete」只算**申请完成** ⇒ 真正完成要**用户点头**。
+ *   而「用户点头」在真机上是**一句人话**（「完成了」「可以了」）或一句「还没完」——
+ *   宿主只把「用户这一轮说了什么」交给插件，别的都不给。
+ *   ⇒ 这里给一个**确定性**的判据（纯函数，不调模型）：先看「否定词」，再看「肯定词」。
+ *
+ * ★ 口径（**否定优先**）：
+ *   ① 命中**否定词** ⇒ `reject`（用户说还没完 ⇒ 目标继续进行中，自动续跑恢复）；
+ *   ② 否则命中**肯定词** ⇒ `approve`（用户确认完成）；
+ *   ③ 都没有 ⇒ `''`（**不知道** —— 不许当批准，也不当拒绝：还挂着，等用户再说一句）。
+ *
+ * ★ 为什么否定优先：**判错的方向不一样**。
+ *   - 判成 approve 而实际没这回事 ⇒ 目标在用户没点头时就关了（失败当成功，最坏）；
+ *   - 判成 reject 而实际他同意了 ⇒ 目标还开着，用户再说一句就过（顶多多一轮，不丢东西）。
+ *   ⇒ 宁可多问一句，不许自作主张。
+ *
+ * @param {string} spoken 用户这一轮的原话。
+ * @returns {'approve'|'reject'|''}
+ */
+export function completionConfirmationVerdict(spoken) {
+    const text = String(spoken ?? '').trim().toLowerCase();
+    if (text === '') return '';
+    // ① 否定词优先（用户说「还没完」「等等」「还有 X」…）。
+    for (const marker of COMPLETION_REJECT_MARKERS) {
+        if (text.includes(marker)) return 'reject';
+    }
+    // ② 肯定词（用户说「完成了」「可以了」「收工吧」…）。
+    for (const marker of COMPLETION_APPROVE_MARKERS) {
+        if (text.includes(marker)) return 'approve';
+    }
+    return '';
+}
+
+/**
+ * 「用户说还没完」的那些说法（**否定优先**，见 {@link completionConfirmationVerdict}）。
+ *
+ * ★ 为什么是这些词：它们是用户拒绝收尾时**最常说的几种**（先做别的 / 还有活 / 等等）。
+ *   命中最常见的后果只是「多问一句」，不丢东西。
+ */
+export const COMPLETION_REJECT_MARKERS = Object.freeze([
+    '还没完',
+    '没完',
+    '还没',
+    '未完',
+    '差一点',
+    '等等',
+    '先别',
+    '别急',
+    '不急',
+    '先做',
+    '继续',
+    '接着',
+    '还有',
+    '不要',
+    '不用',
+    '不对',
+    '不是',
+    '暂停',
+    '停一下',
+    '有问题',
+    '再改',
+    '再看看',
+    '再想想',
+]);
+
+/**
+ * 「用户确认完成」的那些说法（见 {@link completionConfirmationVerdict}）。
+ *
+ * ★ 只收**明确指向「收尾」的整句**（不是单个字）：
+ *   单字（「行」「好」「过」）在闲话里撞上的概率太高 ⇒ 宁可漏判（多问一句），不许误判。
+ */
+export const COMPLETION_APPROVE_MARKERS = Object.freeze([
+    '完成了',
+    '做完了',
+    '完成吧',
+    '可以完成',
+    '完成目标',
+    '可以了',
+    '可以收尾',
+    '收尾吧',
+    '收工了',
+    '收工吧',
+    '结束吧',
+    '结束了',
+    '通过了',
+    '没问题了',
+    '确认完成',
+    '没有别的了',
+    '没有别的',
+    '就这样吧',
+    '结案了',
+    'done',
+    'finish it',
+    'ship it',
+]);
+
+/**
  * 拒绝「原生 `update_goal(status:'complete')`」的**拒绝文案**（2026-11-15 task-37）。
  *
  * ★ 跟 `nativeGoalObjectiveDenyText` 那两句**不是一回事**：那两句治「偷偷改目标」，
@@ -5058,7 +5166,9 @@ export function routeGatePrompt(route, tool = '') {
             //   现在这条示例是**真能跑通**的（test/goal-tool-name-example-runs.test.mjs 每次真调一遍）。
             '   goal_milestone({ action: "add", title: "新增的里程碑标题（做完什么＝可观察的行为）", acceptance: [{ id: "a1", claim: "这条怎么算做完（可观察的行为）" }] })',
             '   ★ `add` 只认 title / workItemId / acceptance / approvedBy 四个键（**没有 reason**）——「为什么新增」写进 title 或验收条目的 claim。',
-            '   ★ 新增里程碑 = 新增一条验收承诺 ⇒ **要用户点头**（先问一句，用户答应了再调）。',
+            // ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再需要用户点头** ——
+            //   这条是模型可见的引导文案，不改的话模型照样以为要先问一句（撤闸白做）。
+            '   ★ 新增里程碑**不用等批准**（直接加进清单即可）；要用户点头的是**豁免 waive**与**改范围 / 验收 amend**。',
             '',
             '（也可以走老路：排队 / 跳过 —— 跟以前一样：'
                 + 'goal_note({ action: "add", text: "用户原话", cue: { keywords: ["关键词"] } })）',

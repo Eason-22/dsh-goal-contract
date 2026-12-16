@@ -1617,11 +1617,14 @@ test('★ 同步按钮：读数失败时 tooltip 带上原因（不只有一句�
   assert.match(view.ariaLabel, /没拿到会话 id/, '屏幕阅读器也读到原因');
 });
 
-test('★★ 目标已完成：按钮必须是「已完成」，绝不许出现「推进中」（2026-11-23 用户报障）', () => {
-  // ① 真机现场（session-430045f6）：服务端下发的载荷里**原生目标已经收尾**
-  //    （goals 服务那边的状态键叫 phase），而账本状态还是 active
-  //    （账本里 complete 之后又被 amend 重开）——
-  //    按钮必须按「已完成」显示，不许写「已同步 · 推进中」。
+test('★★ 目标已完成：只认账本 —— 账本 complete ⇒「已完成」；账本还是 active 而原生目标已收尾 ⇒ 不算已完成（同步丢了告警）（t24 起）', () => {
+  // ① ★★ 0.5.3 真机修复（t24）：**已完成 ⇔ 账本归约状态是 complete**（一个决定一条路）。
+  //    以前这里是「原生目标已收尾 ⇒ 已完成」（2026-11-23 的口径：原生 phase=complete、账本 active）。
+  //    t24 起不再这么判：账本才是权威 —— 原生目标收尾了、账本却还说目标在进行中（比如 restart
+  //    没重同步成、或原生目标被别处结掉），那是**错位**，不是完成：
+  //      · 说「已完成」= 骗用户（目标其实还在进行中，账本 active）；
+  //      · 说「已同步 · 推进中」= 也骗用户（原生目标不会再往前推了）。
+  //    ⇒ 如实报「同步丢了」（提示语本来就写着「可能被标成完成」），点两下重新同步把原生目标补回来。
   const payload = buildStatePayload({
     sessionId: 's1',
     entries: [],
@@ -1640,10 +1643,10 @@ test('★★ 目标已完成：按钮必须是「已完成」，绝不许出现�
     null,
     { outcome: null, nativeGoal: payload.nativeGoal },
   );
-  assert.equal(view.state, 'done', '原生目标已收尾 ⇒ 完成态');
-  assert.equal(view.text, '已完成');
-  assert.ok(!/推进中/u.test(view.text), '目标已完成，不许写「推进中」');
-  // ② 账本状态直接报完成时也一样（第二道防线）。
+  assert.notEqual(view.state, 'done', '★★ t24：账本还是 active ⇒ 不许显示「已完成」（已完成只认账本 complete）');
+  assert.equal(view.state, 'lost', '★ 原生目标已收尾、账本却还是 active ⇒ 错位告警（同步丢了）');
+  assert.ok(!/已完成|推进中/u.test(view.text), '★ 既不是「已完成」也不是「推进中」');
+  // ② 账本状态报完成 ⇒「已完成」（唯一判据）。
   const done = formatSyncButtonState(
     { available: true, enabled: true, goalState: 'complete' },
     false,
@@ -1651,6 +1654,7 @@ test('★★ 目标已完成：按钮必须是「已完成」，绝不许出现�
     null,
     { outcome: null, nativeGoal: null, goalState: 'complete' },
   );
+  assert.equal(done.state, 'done');
   assert.equal(done.text, '已完成');
   assert.ok(!/推进中/u.test(done.text), '账本说完成时也不许写「推进中」');
 });
@@ -4692,26 +4696,41 @@ const TASK16_ALL_DONE = [
     { kind: 'accept', accept: { text: 'A7 纯文字验收（没有里程碑）', checked: true } },
 ];
 
-test('★★ task-16：7 条验收 / 18 个里程碑全做完 → 按钮必须写「已完成」，绝不许写「推进中」', () => {
+test('★★ task-16（t24 改口径）：7 条验收 / 18 个里程碑全勾完、但账本还是 active ⇒ 按钮不许写「已完成」；账本 complete 才写「已完成」', () => {
     // ① 契约这一侧的完成判定（与服务端 ledger.goalCompletion 的 ② 同一口径）。
     const completion = formatContractCompletion(TASK16_CONTRACT, TASK16_ALL_DONE);
     assert.equal(completion.total, 7, '★ 7 条验收');
     assert.equal(completion.done, 7, '★ 7 条验收全做完');
     assert.equal(completion.milestoneTotal, 18, '★ 18 个里程碑');
     assert.equal(completion.milestoneDone, 18, '★ 18 个里程碑全做完');
-    assert.equal(completion.completed, true, '★ 全做完 ⇒ 算完成');
-    // ② 按钮：phase 仍然是 'active'（原生目标被闸挡着不许自行标完成），
-    //   但契约全做完 ⇒ 必须显示「已完成」（真机：这里原来写「已同步 · 推进中」）。
-    const view = formatSyncButtonState(
+    assert.equal(completion.completed, true, '★ 全做完 ⇒ 契约侧算完成');
+    // ② ★★ 0.5.3 真机修复（t24）：**已完成只认账本归约状态 complete**（一个决定一条路）。
+    //   0.5.3 起「完成要用户确认」：验收全勾完 ≠ 已完成 —— 还要模型申请完成、你点确认（账本才会写 complete）。
+    //   账本还是 active（还没经你确认收尾）⇒ 按钮**不许**写「已完成」（否则就是 restart 之后那个
+    //   「账本 active、勾选全在，按钮却绿『✓ 已完成』」的同型假话）：
+    //   如实说「已同步 · 推进中」（或「待启动」，看原生目标跑没跑起来）。
+    const stillActive = formatSyncButtonState(
         { available: true, enabled: true, goalState: 'active' },
         false,
         null,
         null,
         { outcome: null, nativeGoal: { state: 'active', phase: 'active' }, contractCompleted: completion.completed },
     );
-    assert.equal(view.state, 'done', '★ 完成态');
-    assert.equal(view.text, '已完成', '★ 头部状态文案是「已完成」');
-    assert.ok(!/推进中/u.test(view.text), '★ 全做完了，不许写「推进中」');
+    assert.notEqual(stillActive.state, 'done', '★★ 账本 active（还没经用户确认收尾）⇒ 不许是完成态');
+    assert.notEqual(stillActive.text, '已完成', '★★ 账本 active ⇒ 不许写「已完成」');
+    assert.equal(stillActive.state, 'synced');
+    assert.equal(stillActive.text, '已同步 · 推进中', '★ 还在进行中（待模型申请完成 → 等你确认 → 账本写 complete）');
+    // ③ 账本真的写进 complete（用户点了确认）⇒ 才是「已完成」。
+    const closed = formatSyncButtonState(
+        { available: true, enabled: true, goalState: 'complete' },
+        false,
+        null,
+        null,
+        { outcome: null, nativeGoal: { state: 'complete', phase: 'complete' }, contractCompleted: completion.completed },
+    );
+    assert.equal(closed.state, 'done', '★ 账本 complete ⇒ 完成态');
+    assert.equal(closed.text, '已完成', '★ 头部状态文案是「已完成」');
+    assert.ok(!/推进中/u.test(closed.text), '★ 账本说完成，不许写「推进中」');
 });
 
 test('★ task-16：还差一条没做完 → 仍写「已同步 · 推进中」（不许提前报完成）', () => {

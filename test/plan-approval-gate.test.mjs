@@ -53,6 +53,9 @@ function setup(options = {}) {
             docs.push({ goalId, content });
             return `/tmp/${goalId}/exec-doc.md`;
         },
+        // ★★★ t32（高-1）：complete 要用户确认（没通道只申请完成、先挂着）⇒ 默认给一条会点头的通道；
+        //   需要真正完成的用例调 complete 两次（第一次申请，第二次已确认）。
+        confirmCompletion: async () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' }),
         ...options,
     });
     return { ledger, defs, docs };
@@ -398,6 +401,7 @@ test('★ v5：complete ⇒ plan.status 变成 complete，版本不变、不写 
     }, exec);
     assert.equal(accepted?.ok, true, `验收要先做完：${String(accepted?.message ?? '')}`);
 
+    await toolOf(defs, 'goal_lifecycle').execute({ action: 'complete', reason: '这次做完了，验收全过' }, exec);
     const completed = await toolOf(defs, 'goal_lifecycle').execute({
         action: 'complete', reason: '这次做完了，验收全过',
     }, exec);

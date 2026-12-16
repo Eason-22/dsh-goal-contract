@@ -15,8 +15,11 @@ import {
     REVIEWER_VERDICTS,
     REVIEW_PARSE_FAILURES,
     REVIEW_RAW_EXCERPT_MAX,
+    RUBRIC_HISTORY_EVIDENCE_MAX,
+    RUBRIC_REVIEW_HISTORY_LIMIT,
     buildReviewerSystemPrompt,
     buildReviewerUserPrompt,
+    buildRubricReviewPrompt,
     describeContract,
     excerptModelText,
     parseReviewerVerdict,
@@ -24,6 +27,7 @@ import {
     parseRubricVerdict,
     parseRubricVerdictDetailed,
     reviewMilestoneEvidence,
+    rubricReviewHistoryOf,
     runContractCheck,
 } from '../src/critic.js';
 // ★★ v5（0.5.0）：**判据在声明时冻结**的判定协议 —— 这一段测的是「真跑一遍」的行为。
@@ -1186,4 +1190,331 @@ test('★★ t137 ⑤：没给 acceptanceId（整条里程碑豁免）⇒ 它底
         action: 'complete', reason: '整条里程碑已显式豁免，没有别的未完成项',
     }, exec);
     assert.equal(completed?.ok, true, `★ 整条豁免也是合法出口 ⇒ 收尾必须成功（实际：${String(completed?.message ?? '')}）`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t36：冻结判据模型验收 —— 把**提交的证据**和**前几轮评审记录**交给评审员，钉住跨次一致性
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** 一条 judge=model + 冻结 rubric 的验收（无 machine checks ⇒ 以前 checkSummary/output 全空）。 */
+const T36_FROZEN_MILESTONES = [{
+    id: 'm1',
+    title: '导出按钮能出文件',
+    acceptance: [{
+        id: 'a1',
+        claim: '点导出能出文件',
+        judge: 'model',
+        rubric: ['导出命令真的被执行并成功', '输出里能读到导出文件的路径'],
+        checks: [],
+    }],
+}];
+
+const T36_EXEC = { agent: { session: { id: 's-t36' } } };
+
+async function t36Declare(ledger) {
+    const declare = toolOf(buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger }), 'goal_lifecycle');
+    const declared = await declare.execute({
+        action: 'declare', objective: 't36 冻结判据评审', milestones: T36_FROZEN_MILESTONES,
+    }, T36_EXEC);
+    assert.equal(declared.ok, true, `声明必须成功（实际：${declared.message}）`);
+}
+
+/** 拦 prompt 的假评审：每次记录 llm 实际收到的 system/user，按给定序列回复。 */
+function t36CannedLlm(replies, captures) {
+    let i = 0;
+    return {
+        stream: (request) => {
+            captures.push({
+                system: String(request?.system ?? ''),
+                user: String(request?.messages?.[0]?.content?.[0]?.text ?? ''),
+            });
+            const reply = replies[Math.min(i, replies.length - 1)];
+            i += 1;
+            return (async function* generate() {
+                yield { type: 'text-delta', text: reply };
+                yield { type: 'finish', reason: { kind: 'stop' } };
+            })();
+        },
+    };
+}
+
+const T36_CFG = { provider: 'p', model: 'm', timeoutMs: 5000, budgetMs: 5000 };
+
+test('★★★ t36 反证①：提交的证据原文出现在评审员输入里（真调 reviewMilestoneEvidence，拦 prompt 验证）', async () => {
+    const captures = [];
+    const llm = t36CannedLlm(['{"verdict":"pass","reason":"证据已回应两条判据"}'], captures);
+    await reviewMilestoneEvidence({
+        milestone: '点导出能出文件',
+        evidence: '',
+        exitCode: 0,
+        output: '',
+        contract: { reviewRubric: { id: 'a1', claim: '点导出能出文件', rubric: ['导出命令真的被执行并成功', '输出里能读到导出文件的路径'] } },
+        llm,
+        config: T36_CFG,
+        logger: QUIET,
+        submittedEvidence: 'SUB-1：运行 node src/export.js 退出码 0，stdout=exported C:/tmp/out.csv',
+    });
+    assert.equal(captures.length, 1, '应调一次评审');
+    assert.ok(captures[0].user.includes('SUB-1：运行 node src/export.js 退出码 0，stdout=exported C:/tmp/out.csv'), '★ 提交的证据原文必须出现在评审员 user prompt 里');
+    assert.ok(captures[0].user.includes('提交的证据'), '★ prompt 要有「提交的证据」一节');
+    // ★★★ t39（F1）：system 与 user 用同一句判定口径 —— 「有材料时照样可否决」写死；
+    //   「没有材料时只能判不过」只是「没有材料」这一格的结论（不是「有证据就不好判不过」的许可闸句式）。
+    const JUDGE_INPUT_RULE = '有机器检查时：按机器检查结果 + 提交的证据一起判；没有机器检查时：按提交的证据逐条判（**证据不支持某一条照样判不过，并点名是第几条**）；连机器检查和提交的证据都没有时，才只能判「不过」并点名缺的是哪几条；';
+    assert.ok(captures[0].user.includes(JUDGE_INPUT_RULE), '★ user prompt 要逐字含新的判定口径（有材料仍否定；无材料才只能不过）');
+    assert.ok(captures[0].system.includes(JUDGE_INPUT_RULE), '★ system 要逐字含同一句判定口径');
+    assert.ok(captures[0].user.includes('照样判不过'), '★ user prompt 钉住「有材料时仍可否决」');
+    assert.ok(captures[0].system.includes('照样判不过'), '★ system 钉住「有材料时仍可否决」');
+    assert.equal(captures[0].system.includes('才可以判「不过」'), false, '★ 旧措辞（才可以判不过）不许再出现');
+    assert.equal(captures[0].user.includes('才可以判「不过」'), false, '★ user prompt 也不许再出现旧措辞');
+    assert.ok(captures[0].system.includes('有材料时同样按标准判'), '★ system 保留「有材料也照标准判」的句子，与「差一条读数→fail」不打架');
+});
+
+test('★★★ t36 端到端：goal_milestone accept 的 evidence 透传给评审员（以前被静默丢弃）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    await t36Declare(ledger);
+    const seen = {};
+    const fake = fakeReviewer({ verdict: 'insufficient', reason: '【rubric 2】输出里没有导出路径' }, seen);
+    const accept = toolOf(buildGoalToolDefinitions({
+        downgradeApproved: async () => true, ledger, reviewEvidence: fake,
+    }), 'goal_milestone');
+    const result = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1',
+        evidence: '我提交的证据原文：node src/export.js 退出码 0，stdout=exported /tmp/out.csv',
+    }, T36_EXEC);
+    assert.equal(result.ok, false, '评审说不过 ⇒ 不算完成');
+    assert.equal(seen.input?.submittedEvidence?.includes('我提交的证据原文：node src/export.js 退出码 0'), true,
+        `★ 评审入口必须拿到提交的证据原文（实际：${JSON.stringify(seen.input?.submittedEvidence)}）`);
+    assert.equal(seen.input?.evidence, '', '★ 机器检查摘要仍为空（checks=[]）—— 以前这就是评审员唯一能看到的');
+    assert.ok(Array.isArray(seen.input?.reviewHistory), '★ 首轮 reviewHistory 必须是数组（空数组，不伪造）');
+    assert.equal(seen.input.reviewHistory.length, 0, '★ 首轮不该有历史');
+});
+
+test('★★★ t36：契约里那条的 evidence 缺省兜底（调用方没传 evidence 时用契约里的）', async () => {
+    // 契约里这条验收条目自带 evidence；调用方 accept 时不传 evidence ⇒ 评审员看到的应是契约里那条的 evidence。
+    const ledger = createLedger(memoryLedgerPort());
+    const declare = toolOf(buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger }), 'goal_lifecycle');
+    const declared = await declare.execute({
+        action: 'declare', objective: 't36 契约 evidence 兜底',
+        milestones: [{
+            id: 'm1',
+            title: '导出按钮能出文件',
+            acceptance: [{
+                id: 'a1', claim: '点导出能出文件', judge: 'model',
+                rubric: ['导出命令真的被执行并成功'], checks: [],
+                evidence: 'CONTRACT-EVIDENCE：契约里这条自带的 evidence 原文',
+            }],
+        }],
+    }, T36_EXEC);
+    assert.equal(declared.ok, true, `声明必须成功（${declared.message}）`);
+    const seen = {};
+    const fake = fakeReviewer({ verdict: 'insufficient', reason: '【rubric 1】缺读数' }, seen);
+    const accept = toolOf(buildGoalToolDefinitions({
+        downgradeApproved: async () => true, ledger, reviewEvidence: fake,
+    }), 'goal_milestone');
+    // 不传 evidence：callerEvidence='' ⇒ 用契约里那条的 evidence。
+    await accept.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' }, T36_EXEC);
+    assert.equal(typeof seen.input?.submittedEvidence, 'string', '缺省时也带字段（字符串）');
+    assert.equal(seen.input?.submittedEvidence, 'CONTRACT-EVIDENCE：契约里这条自带的 evidence 原文',
+        '★ 调用方没传 evidence ⇒ 评审员看到的是契约里那条的 evidence');
+    // 对照：两边都没有 ⇒ 空串（不编造），且没证据时评审仍 fail 带序号（见反证⑤）。
+    const ledger2 = createLedger(memoryLedgerPort());
+    await t36Declare(ledger2);
+    const seen2 = {};
+    const accept2 = toolOf(buildGoalToolDefinitions({
+        downgradeApproved: async () => true, ledger: ledger2, reviewEvidence: fakeReviewer({ verdict: 'insufficient', reason: '【rubric 1】缺读数' }, seen2),
+    }), 'goal_milestone');
+    await accept2.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' }, T36_EXEC);
+    assert.equal(seen2.input?.submittedEvidence, '', '契约里也没有 evidence ⇒ 空串（不编造）');
+});
+
+test('★★★ t36 反证②：第二轮输入里有上一轮的 failedRubric 与理由（真走两轮：第一轮拒 → 第二轮评审材料带历史）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    await t36Declare(ledger);
+    const seen = [];
+    const fake = async (input) => {
+        seen.push(input);
+        if (seen.length === 1) return { verdict: 'insufficient', reason: '【rubric 2】输出里没有导出路径' };
+        return { verdict: 'pass', reason: '第二轮证据补上了路径' };
+    };
+    const accept = toolOf(buildGoalToolDefinitions({
+        downgradeApproved: async () => true, ledger, reviewEvidence: fake,
+    }), 'goal_milestone');
+    const first = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1',
+        evidence: '第一轮证据：exported 成功但没有打印路径',
+    }, T36_EXEC);
+    assert.equal(first.ok, false, '第一轮必须被拒');
+    assert.deepEqual(first.rubricFailed, [2], '第一轮 failedRubric=[2]');
+
+    const second = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1',
+        evidence: '第二轮证据：exported 成功，路径=/tmp/out.csv',
+    }, T36_EXEC);
+    assert.equal(second.ok, true, `第二轮应通过（实际：${second.message}）`);
+    assert.equal(seen.length, 2, '评审被调两次');
+    const hist = seen[1].reviewHistory;
+    assert.ok(Array.isArray(hist) && hist.length >= 1, '★ 第二轮必须有上一轮的历史');
+    const last = hist[hist.length - 1];
+    assert.deepEqual(last.failedRubric, [2], '★ 上一轮判不过的序号要进入评审材料（从 reject 记录解析）');
+    assert.ok(String(last.reason).includes('【rubric 2】') && String(last.reason).includes('输出里没有导出路径'),
+        `★ 上一轮的理由要进入评审材料（实际：${last.reason}）`);
+    assert.ok(String(last.evidenceSummary).includes('第一轮证据：exported 成功但没有打印路径'),
+        `★ 当时的证据（记录里存的那份）要进入评审材料（实际：${last.evidenceSummary}）`);
+    // 第一条记录的账本 reject 记录可从账本读出（可回溯、无第二份真相）。
+    const entries = await ledger.history('s-t36');
+    const rejects = entries.filter((one) => one?.kind === 'reject');
+    assert.equal(rejects.length, 1, '账本里有一条 reject');
+    assert.equal(rejects[0].accept?.evidence, '第一轮证据：exported 成功但没有打印路径', '★ 账本 reject 记录里记的就是当时提交的证据（下一轮的来源）');
+    assert.ok(String(rejects[0].reason).includes('【rubric 2】'), '★ 账本 reject 理由带 rubric 序号');
+});
+
+test('★★★ t36 反证③：一致性规则写进评审员 system 与 user 提示词', () => {
+    // 通过真实评审调用抓 system（RUBRIC_REVIEW_SYSTEM 未导出 —— 用 fakeLlm 拿实物）。
+    return (async () => {
+        const captures = [];
+        const llm = t36CannedLlm(['{"verdict":"pass","reason":"ok"}'], captures);
+        await reviewMilestoneEvidence({
+            milestone: '点导出能出文件', evidence: '', exitCode: 0, output: '',
+            contract: { reviewRubric: { id: 'a1', claim: '点导出能出文件', rubric: ['判据一'] } },
+            llm, config: T36_CFG, logger: QUIET,
+            submittedEvidence: '证据',
+            reviewHistory: [{ failedRubric: [1], reason: '【rubric 1】缺可观察读数', evidenceSummary: '旧证据' }],
+        });
+        const sys = captures[0].system;
+        const user = captures[0].user;
+        assert.ok(sys.includes('上一次已经判「过」的判据：如果没有新证据 / 材料变化，不得无故改判不过'), '★ system 写上轮过→无新证据不得无故改判不过');
+        assert.ok(sys.includes('上一次判「不过」的判据：本次提交的新证据如果直接回应了它，应当改判为「过」'), '★ system 写上轮不过→新证据直接回应应改判过');
+        assert.ok(sys.includes('必须逐条判断，给出不过的序号（failed）'), '★ system 写逐条判断并给序号');
+        assert.ok(sys.includes('只允许引用冻结判据清单里的序号，不得新增、改写或合并判据'), '★ system 写只许引用冻结 rubric 序号');
+        assert.ok(user.includes('一致性规则（必须遵守，同一验收条目的历次评审要前后一致）'), '★ user prompt 也要带一致性规则');
+        assert.ok(user.includes('只允许引用上面冻结判据清单里的序号'), '★ user prompt 写只许引用冻结序号');
+        // 历史存在时 user 里有「前几次评审记录」一节；首轮（无历史）不出现。
+        assert.ok(user.includes('前几次评审记录'), '★ 有历史 ⇒ 出现「前几次评审记录」一节');
+        const captures2 = [];
+        await reviewMilestoneEvidence({
+            milestone: '点导出能出文件', evidence: '', exitCode: 0, output: '',
+            contract: { reviewRubric: { id: 'a1', claim: '点导出能出文件', rubric: ['判据一'] } },
+            llm: t36CannedLlm(['{"verdict":"pass","reason":"ok"}'], captures2), config: T36_CFG, logger: QUIET,
+            submittedEvidence: '证据',
+        });
+        assert.equal(captures2[0].user.includes('前几次评审记录'), false, '★ 首轮无历史 ⇒ 不出现「前几次评审记录」（不伪造）');
+    })();
+});
+
+test('★★★ t36 反证④：首轮无历史时不伪造历史（buildRubricReviewPrompt 直接调用）', () => {
+    const prompt = buildRubricReviewPrompt({
+        claim: '点导出能出文件', rubric: ['判据一', '判据二'], checkSummary: '', output: '',
+        submittedEvidence: '这次证据',
+    });
+    assert.equal(prompt.includes('前几次评审记录'), false, '★ 没有 history ⇒ prompt 里没有历史这一节');
+    assert.ok(prompt.includes('这次证据'), '★ 提交的证据在 prompt 里');
+    assert.ok(prompt.includes('(未提交证据)') === false, '有证据时不该显示未提交');
+    const noEvidence = buildRubricReviewPrompt({ claim: 'c', rubric: ['r'] });
+    assert.ok(noEvidence.includes('(未提交证据)'), '★ 没提交证据 ⇒ 明确写「未提交证据」而不是编一份');
+    assert.equal(noEvidence.includes('前几次评审记录'), false, '首轮仍无历史');
+});
+
+test('★★★ t36 反证⑤：没提交证据时行为与现在一致（fail 带序号，不静默通过）', async () => {
+    // 真调评审员（假 llm 给出 fail）—— 没有 evidence，仍必须 fail 且带 rubric 序号。
+    const seen = {};
+    const ledger = createLedger(memoryLedgerPort());
+    await t36Declare(ledger);
+    const accept = toolOf(buildGoalToolDefinitions({
+        downgradeApproved: async () => true, ledger,
+        reviewEvidence: fakeReviewer({ verdict: 'insufficient', reason: '【rubric 1】缺可观察读数' }, seen),
+    }), 'goal_milestone');
+    const result = await accept.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' }, T36_EXEC);
+    assert.equal(result.ok, false, '★ 没提交证据 + 评审不过 ⇒ 必须 fail（不静默通过）');
+    assert.deepEqual(result.rubricFailed, [1], '★ 仍带 rubric 序号');
+    assert.ok(String(result.message).includes('【rubric 1】'), '★ 拒绝理由带序号');
+});
+
+test('★★★ t36 历史最多取最近 3 轮（按时间从早到晚，越旧越早被丢），首轮/无匹配返回空', async () => {
+    // 走真链路三轮拒 + 第四轮看历史：应只带最近 3 条 reject（3 条全在 N=3 内）。
+    const ledger = createLedger(memoryLedgerPort());
+    await t36Declare(ledger);
+    const seen = [];
+    let n = 0;
+    const fake = async (input) => {
+        seen.push(input);
+        n += 1;
+        if (n <= 4) return { verdict: 'insufficient', reason: `【rubric 1】第${n}轮也没过` };
+        return { verdict: 'pass', reason: 'ok' };
+    };
+    const accept = toolOf(buildGoalToolDefinitions({
+        downgradeApproved: async () => true, ledger, reviewEvidence: fake,
+    }), 'goal_milestone');
+    for (let i = 1; i <= 5; i += 1) {
+        await accept.execute({
+            action: 'accept', milestoneId: 'm1', acceptanceId: 'a1',
+            evidence: `第${i}轮提交的证据-${i}`,
+        }, T36_EXEC);
+    }
+    // 第 5 轮之前有 4 条 reject → 最多取最近 3 条（第 2/3/4 轮），第 1 轮被丢。
+    const hist = seen[4].reviewHistory;
+    assert.equal(hist.length, RUBRIC_REVIEW_HISTORY_LIMIT, `最多取 ${RUBRIC_REVIEW_HISTORY_LIMIT} 轮（实际 ${hist.length}）`);
+    assert.ok(hist.every((one) => String(one.reason).includes('第')), '每条都有理由');
+    assert.ok(hist.some((one) => String(one.reason).includes('第2轮也没过')), '第二轮在历史里');
+    assert.ok(hist.some((one) => String(one.reason).includes('第4轮也没过')), '第四轮（最近一次）在历史里');
+    assert.equal(hist.some((one) => String(one.reason).includes('第1轮也没过')), false, '第一轮被最近的 3 条挤掉');
+});
+
+test('★★★ t36 历史解析兜底：reject 记录没有结构化 failedRubric 字段时从 reason 的【rubric …】标记解析', () => {
+    const history = [
+        { kind: 'reject', accept: { acceptance: 'a1', evidence: '旧证据A' }, reason: '【rubric 1,3】没证明：缺两个读数' },
+        { kind: 'reject', accept: { acceptance: 'a2', evidence: '别的条目的证据' }, reason: '【rubric 2】不是这条的' },
+        { kind: 'accept', accept: { acceptance: 'a1', evidence: '通过' }, reason: '通过' },
+    ];
+    const out = rubricReviewHistoryOf(history, { acceptanceId: 'a1' });
+    assert.equal(out.length, 1, '只取同一 acceptanceId 的 reject（不拿别的条目、不拿 accept）');
+    assert.deepEqual(out[0].failedRubric, [1, 3], '从【rubric 1,3】标记解析出序号');
+    assert.ok(out[0].reason.includes('缺两个读数'), '理由原文保留');
+    assert.equal(out[0].evidenceSummary, '旧证据A', '证据摘要来自 reject 记录的 accept.evidence');
+    // 结构化字段：**前向兼容**（现有 reject 记录不写 failedRubric 字段；若将来记录带了就优先用它）——
+    // 与 critic.js 里的注释口径一致，不算第二份真相。
+    const structured = rubricReviewHistoryOf([
+        { kind: 'reject', failedRubric: [2], accept: { acceptance: 'a1', evidence: 'e' }, reason: '结构化序号' },
+    ], { acceptanceId: 'a1' });
+    assert.deepEqual(structured[0].failedRubric, [2], '若记录带结构化 failedRubric 字段则优先用它（前向兼容）');
+    // 首轮 / 无匹配 ⇒ 空（不伪造）
+    assert.deepEqual(rubricReviewHistoryOf([], { acceptanceId: 'a1' }), []);
+    assert.deepEqual(rubricReviewHistoryOf([{ kind: 'declare' }], { acceptanceId: 'a1' }), []);
+});
+
+test('★★★ t39 O1：RUBRIC_HISTORY_EVIDENCE_MAX=240 —— ≥241 字的证据摘要截断到 240 + 「…」；≤240 不截断', () => {
+    assert.equal(RUBRIC_HISTORY_EVIDENCE_MAX, 240, '证据摘要上限常量是 240');
+    const long = 'A'.repeat(300);
+    const outLong = rubricReviewHistoryOf([
+        { kind: 'reject', accept: { acceptance: 'a1', evidence: long }, reason: '【rubric 1】太长' },
+    ], { acceptanceId: 'a1' });
+    const summary = outLong[0].evidenceSummary;
+    assert.equal(summary.length, RUBRIC_HISTORY_EVIDENCE_MAX + 1, '摘要 = 240 字 + 省略号（241 字符）');
+    assert.equal(summary, `${'A'.repeat(240)}…`, '截断到前 240 字符并加「…」');
+    assert.equal(summary.endsWith('…'), true, '结尾带省略号');
+    // 边界：正好 240 不截断；241 截成 240+…
+    const exact = rubricReviewHistoryOf([
+        { kind: 'reject', accept: { acceptance: 'a1', evidence: 'B'.repeat(240) }, reason: '【rubric 1】刚好' },
+    ], { acceptanceId: 'a1' });
+    assert.equal(exact[0].evidenceSummary, 'B'.repeat(240), '正好 240 字不截断（无省略号）');
+    const over = rubricReviewHistoryOf([
+        { kind: 'reject', accept: { acceptance: 'a1', evidence: 'C'.repeat(241) }, reason: '【rubric 1】超一字' },
+    ], { acceptanceId: 'a1' });
+    assert.equal(over[0].evidenceSummary, `${'C'.repeat(240)}…`, '241 字 ⇒ 240 + 「…」');
+});
+
+test('★★★ t39 O2：历史节文案不名不副实 —— 用「当时的证据（记录里存的那份）」，不称旧记录为「当时提交的证据摘要」', () => {
+    const prompt = buildRubricReviewPrompt({
+        claim: '点导出能出文件', rubric: ['判据一'],
+        submittedEvidence: '本次提交的证据',
+        reviewHistory: [{
+            failedRubric: [1], reason: '【rubric 1】旧记录（当时这个字段存的是 checkSummary||claim）',
+            evidenceSummary: '旧记录里存的 checkSummary 或 claim',
+        }],
+    });
+    assert.ok(prompt.includes('当时的证据（记录里存的那份；新记录为提交的证据原文，旧记录可能为当时的检查摘要/验收文字）：'),
+        '★ 历史节用「当时的证据（记录里存的那份）」标签（对新旧记录都准确）');
+    assert.ok(prompt.includes('旧记录里存的 checkSummary 或 claim'), '旧记录里存的那份文字照样给评审员看');
+    assert.equal(prompt.includes('当时提交的证据摘要'), false, '★ 不再把旧记录的证据称作「当时提交的证据摘要」');
+    // 新记录仍称「提交的证据」（这一节讲的是本次提交的原文）。
+    assert.ok(prompt.includes('提交的证据（调用方这次随验收提交的 evidence 原文'), '本次提交的证据一节照旧叫「提交的证据」');
 });

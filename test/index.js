@@ -55,6 +55,13 @@ import './goal-query.test.mjs';
 // ★★★ task-A-3：goal_todo（goal_owe + goal_settle + goal_settle_queue 三合一）—— 7 条行为级用例。
 import './note-tool.test.mjs';
 import './goal-lifecycle.test.mjs';
+// ★★★ 0.5.3（第二块）：**完成要用户确认 / 恢复免确认**的判别力用例（10 条，含一条真变异的反证）。
+//   ★ 新增用例必须在本垫片里引用，否则验收命令 `node --test plugins/dsh-goal-contract/test/` 跑不到它。
+import './goal-confirm-gate.test.mjs';
+// ★★★ 0.5.3 真机修复（t23）：goal_lifecycle 每条输出路径的嵌套枚举值 ⊆ output.schema 声明（restart 的 resynced）。
+import './goal-lifecycle-output-enum.test.mjs';
+// ★★★ 0.5.3 真机修复（t24）：同步按钮状态以账本权威读侧为唯一来源（restart 后不许再显示「已完成」；待确认单独一态）。
+import './sync-button-restart-state.test.mjs';
 import './goal-item.test.mjs';
 import './goal-contract.test.mjs';
 import './rules.test.mjs';
@@ -189,7 +196,7 @@ import './rename-backoff.test.mjs';
 //   永远拿不到许可，用户说了「可以降」也过不去。同一个病已复发三次，所以守卫是**遍历键名**比对的。
 import './downgrade-gate.test.mjs';
 import './debt-dedupe.test.mjs';
-import './auto-check.test.mjs';
+// ★★★ t35：老判定（legacy）已下架 ⇒ `auto-check.test.mjs`（自动核对 = 老引擎的判据之一）随老引擎一起删。
 import './no-legacy-tool-names.test.mjs';
 
 
@@ -412,6 +419,8 @@ import './lane-guard-robust.test.mjs';
 import './projection.test.mjs';
 
 import './idle-guard.test.mjs';
+// ★★★ t35：老判定（legacy）复辟必红（老引擎导出/活代码/模块都不许再回来；留下的产品能力不许被误删）。
+import './idle-guard-legacy-retired.test.mjs';
 
 // ★★ 2026-12-04：自建提问卡（goal_ask / 待答清单 / 答案 steer 回填）+ 架构优化这一批新增的 6 份用例。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
@@ -421,7 +430,7 @@ import './goal-ask.test.mjs';
 import './goal-ask-void-settle.test.mjs';
 import './answer-steer.test.mjs';
 import './projection-pending.test.mjs';
-import './idle-guard-pending.test.mjs';
+// ★★★ t35：老判定（legacy）已下架 ⇒ `idle-guard-pending.test.mjs`（老引擎的「挂起待答问题」结构判据）随老引擎一起删。
 import './panel-pending.test.mjs';
 // ★★ task-139：一行三段（同步按钮 ｜ 进度条 ｜ 铃铛）＋ 右侧抽屉这版新界面的验收断言 —— 7 条用例，
 //   含「组件身份必须稳定」那道防「拖垮宿主」的闸。
@@ -545,8 +554,14 @@ import './sentinel-accept-precheck.test.mjs';
 import './sentinel-idle-v2.test.mjs';
 import './sentinel-runtime.test.mjs';
 import './sentinel-injection-gate.test.mjs';
+// ★★★ t34：老判定（legacy）下架 —— 旧配置自动迁到新判定（幂等 + 不读坏 + 判别力）。
+//   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './sentinel-legacy-migration.test.mjs';
 import './sentinel-wiring.test.mjs';
-// 面板（t56）：勾不上诊断区 + 检测器开关 + 偏差单展示。
+// ★★★ t37（中-4 判别力）：`completionPending` 必须按**全量账本**算（不受回包 200 条裁剪影响）。
+//   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './completion-pending-full-ledger.test.mjs';
+// 面板（t56）：勾不上诊断区 + 偏差单展示（t34：检测器开关那张卡已随老判定下架删掉）。
 //   ★ 为什么单列一行：t56 新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
 import './sentinel-panel.test.mjs';
 // 离线回放（t30）
@@ -587,6 +602,11 @@ import './state-payload-limit.test.mjs';
 import './ledger-read-cache.test.mjs';
 import './projection-visible-watermark.test.mjs';
 import './client-fetch-dedupe.test.mjs';
+import './system-prompt-goals-milestones.test.mjs';
+// ★★ 2026-12-15（t10）：空转判定第 1 层「等待态」接上**子代理运行状态**
+//   （子代理还在跑 ⇒ 一直算等待、不判空转）+ 读取层的失败兜底。
+//   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
+import './idle-subagent-waiting.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

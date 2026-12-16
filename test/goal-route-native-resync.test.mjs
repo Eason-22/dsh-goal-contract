@@ -6,8 +6,8 @@
  * 「✓ 已完成」，而且原生侧的自动续轮**已经停了**，目标从此再也不会自己往下走（两边彻底分叉）。
  *
  * ★★ v5（0.5.0）/ P3-1 的归位（施工总纲 §4.5 归位表）：
- *   · 老 `goal_route(action:"reopen")` → **`goal_lifecycle(action:"amend")` 改那条的措辞**
- *   · 老 `goal_route(action:"add")`    → **`goal_milestone(action:"add")`**
+ *   · 老 `旧路由闸(action:"reopen")` → **`goal_lifecycle(action:"amend")` 改那条的措辞**
+ *   · 老 `旧路由闸(action:"add")`    → **`goal_milestone(action:"add")`**
  *   ⇒ 原来钉「reopen 与 add 各留一条」的两个用例，改成钉**留痕契约本身**
  *     （成功 / 降级 / 留痕失败三条），走的是**现在唯一会触发重同步的那一路**：
  *     `goal_lifecycle(action:"amend")` 把 phase 从 complete 拉回 active。
@@ -19,7 +19,7 @@
  *   ③ 留痕失败**不许**拖垮这次操作（工具仍 ok:true，只 warn 一条）。
  *
  * ⚠ **一处已报队长的 src 缺口**（本单只动测试，不改 src）：
- *   `goal_milestone(action:"add")`（老 `goal_route(action:"add")` 的归位）**目前不做原生重同步**
+ *   `goal_milestone(action:"add")`（老 `旧路由闸(action:"add")` 的归位）**目前不做原生重同步**
  *   —— 新增里程碑会把看板 phase 拉回 active，但原生目标仍停在 complete。
  *   这两件事在 0.4.0 是等价的（reopen / add 都 resync）。已写进本单 output 报给队长。
  *
@@ -93,7 +93,7 @@ test('★ task-18 用例①：amend（老 reopen 的归位）把 phase 从 compl
   assert.equal(resyncs.length, 1, '★★ 必须**恰好**留一条 native-resync（成功与降级都记）');
   assert.equal(resyncs[0].from, 'complete', '★ from = 重同步前原生目标的 phase');
   assert.equal(resyncs[0].to, 'active', '★ to = 重同步后（原生目标回到进行中，自动续轮恢复）');
-  // ★ v5：动作标签 = `goal`（老名字 goal_route / goal_contract 全下线）。
+  // ★ v5：动作标签 = `goal`（老名字 旧路由闸 / goal_contract 全下线）。
   assert.match(
     String(resyncs[0]?.reason ?? ''),
     /\bgoal_lifecycle\b/u,

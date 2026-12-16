@@ -46,7 +46,7 @@ const TOOLS_JS = path.join(ROOT, 'src', 'tools.js');
 
 /** 施工总纲 §4 的那张表：4 个工具，各自带哪几个动作。 */
 const EXPECTED_SURFACE = Object.freeze({
-    goal_lifecycle: ['declare', 'amend', 'complete', 'status'],
+    goal_lifecycle: ['declare', 'amend', 'complete', 'restart', 'status'],
     goal_milestone: ['add', 'accept', 'waive', 'list'],
     goal_note: ['add', 'list', 'settle'],
     goal_ask: ['ask', 'void'],
@@ -144,7 +144,7 @@ test('名单层：三张名单逐字等于那 4 个新名', () => {
     }
 });
 
-test('动作层：4 个工具 × 各自的动作 = 13 个，逐个对得上', () => {
+test('动作层：4 个工具 × 各自的动作 = 14 个，逐个对得上', () => {
     const byName = new Map(defs().map((one) => [one.name, one]));
     let total = 0;
     for (const [name, actions] of Object.entries(EXPECTED_SURFACE)) {
@@ -156,7 +156,7 @@ test('动作层：4 个工具 × 各自的动作 = 13 个，逐个对得上', ()
             `${name} 的动作必须逐字等于 ${actions.join(' / ')}`);
         total += declared.length;
     }
-    assert.equal(total, 13, `对外一共 13 个动作（实际 ${total}）`);
+    assert.equal(total, 14, `对外一共 14 个动作（实际 ${total}）`);
 });
 
 test('注册层：真机只注册这 4 个，老名字零注册', () => {

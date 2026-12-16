@@ -106,18 +106,25 @@ test('★ 空转拦截：stop 时账本里多一条 idle-interrupted，前端 co
 
 test('★ 空转拦截：**只有 stop 才写记录**，提示阶段（hint / escalate）不写', () => {
   const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  const hintAt = src.indexOf("if (policy.action === 'hint' || policy.action === 'escalate')");
-  const stopAt = src.indexOf("if (policy.action !== 'stop') return;");
-  assert.ok(hintAt > 0, '★ 找到提示阶段那一段');
-  assert.ok(stopAt > hintAt, '★ 找到拦截阶段那一段');
-  assert.equal(
-    src.slice(hintAt, stopAt).includes('writeIdleInterruptAnomaly'),
-    false,
-    '★★ 提示阶段不许写记录（那是给模型的提醒，不是给用户看的拦截）',
-  );
+  // ★★★ t34：老判定（legacy）已下架 ⇒ 老路径那段「提示 / 拦截」整块没了；
+  //   现在写这条记录的**唯一**地方是新判定的 stop 动作（handleSentinelIdleStop）。
+  const stopAt = src.indexOf('const handleSentinelIdleStop = async (payload, sessionId, decision) => {');
+  assert.ok(stopAt > 0, '★ 找到拦截动作那一段');
   const stopBlock = src.slice(stopAt, stopAt + 2400);
   assert.equal(stopBlock.includes('writeIdleInterruptAnomaly'), true, '★★ 拦截阶段要写记录');
   assert.equal(stopBlock.includes('IDLE_INTERRUPT_CHECK_ID'), true, '★ check id 固定');
+  // ★ 提示阶段只产文案（在运行层），**不许**写这条记录（那是给用户看的拦截）。
+  assert.equal(
+    src.slice(0, stopAt).includes('void writeIdleInterruptAnomaly({'),
+    false,
+    '★★ 提示阶段不许写记录（那是给模型的提醒，不是给用户看的拦截）',
+  );
+  // ★ 全文件只许有一处「写这条记录」的调用点。
+  assert.equal(
+    src.split('void writeIdleInterruptAnomaly({').length - 1,
+    1,
+    '★★ 写「空转拦截记录」的地方只许有拦截那一个',
+  );
 });
 
 // ── ② 子代理被打断 ⇒ 通知主代理（不弹前端） ───────────────────────────────

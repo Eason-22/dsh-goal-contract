@@ -2,13 +2,13 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.5.2
+Current version: 0.5.3
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
 Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, fails repeatedly, repeats itself, or gets stuck.
 
-★ Since 0.5.0 the plugin gives the AI **4 tools and 13 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
+★ Since 0.5.0 the plugin gives the AI **4 tools and 14 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
 
 > ⚠ This plugin is an **interrogator + bookkeeper**, not a security boundary.
 > The model can only propose; the contract and its amendments are decided by you.
@@ -39,11 +39,21 @@ Loops and consecutive tool failures are **hard blocks**: they really stop you �
 
 Several rounds on the same problem with no progress: it stops and reports the way you configured, or researches first and then reports. Running out of rounds is only a **soft hint** — one reminder, no block.
 
-There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". When the unfinished milestones left either all need your decision or are all done — and the last round is still waiting for you (or there are pending questions you haven't answered) — it judges "idle" and **parks the goal** until you come back, instead of burning tokens for nothing. Three consecutive rounds with no new progress at all (no new milestone ticked, no new pending question, no new write) counts as idle too.
+There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". It judges idleness from **four deterministic layers** — waiting (a subagent is still running), terminal (everything is done — that is wrapping up, not idleness), evidence-based repetition (the same action over and over, the same error over and over, talking to yourself, ping-ponging between two actions) and a multi-window burn rate (too many rounds with no progress). It also watches the **message lifecycle**: if your message was not handled this round, you get one reminder. When the guard judges "idle" it **parks the goal** until you come back, instead of burning tokens for nothing.
 
-★ The guard judges in **two layers**: first **structurally** (milestone progress + pending questions + the last round's text); when the structure points to idle, the model gets the last word. When the structure says "there's still work", it also runs a **window judgment over the last 3 rounds** (the three rounds say the same core thing, and the last two produced no forward progress). If the model is unavailable, times out, or returns something that isn't JSON, it is judged "**not idle**" every time (better to miss than to stop wrongly — a wrong stop kills a session that is still working).
+★ The guard is **four deterministic layers** (cheapest first, the first hit wins, **no model, no guessing**): layer 1 **waiting** (only the host's own "a subagent is still running" signal), layer 2 **terminal** (every milestone is done — that is "wrapping up", **not** idleness), layer 3 **evidence-based repetition** (same action → same observation 4 times / same action → same error 3 times / 3 rounds of talking to yourself / 6 switches between two actions), layer 4 **multi-window burn rate** (the share of no-progress rounds in the long window is over the threshold **and** the most recent round still shows no progress). On top of that there is a **message lifecycle** check: if the user's message was **not handled** this round (not answered, no successful tool, no question asked), one reminder is produced.
+
+★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: it is delivered on the **2nd consecutive idle round** (with the default level that is the 4th round, riding along with the 2nd normal hint in one single injection).
 
 ★ **Rhythm**: with the default level, the 3rd consecutive idle round gets **one hint**, the 4th gets **a second hint**, and the 5th **parks the goal** until you are back; after a block it can block **at most once every 8 rounds**. The level is configurable on the panel's "Settings" page (see "The 'Idle intercept' row on the panel" at the end of the "Configuration options" section).
+
+★ One more thing is **fixed**: on the **2nd consecutive idle round** the model always gets one prompt telling it to **post an ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer) — measured with the **same ruler as the normal hints above** (with the default level that is the 4th round, and it rides along with the 2nd normal hint in one single injection). It does **not** depend on the level (all four levels get it) and it is given **once per streak** — when the streak breaks, the next streak gets it again.
+
+★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: it is delivered on the **2nd consecutive idle round** (with the default level that is the 4th round, riding along with the 2nd normal hint in one single injection).
+
+★ Known edge: the "hint on round 3, block on round 4" level has only **one** normal hint — in the common case the fixed ask-card prompt rides along with that **first** normal hint; it is only **not delivered when it happens to land on the block round** (the normal hint was already used up and that round is the block).
+
+★ One more: the **waiting state has exactly one source — the host's live sub-agent running status**. While **sub-agents are still running** the guard stays in the **waiting** state — it never judges idle, never hints and never blocks (you dispatched work, the members are on it, so the guard keeps quiet until you are back). With no sub-agent running (including when the status cannot be read or errors out) it goes back to the normal judgement in the same round — no time window and no waiting budget. ★ This applies to the **main session only** — a team member's own session still judges idle as usual and is never suppressed by a sibling's running state.
 
 ### 4. You won't come back to "an idea nobody wrote down"
 
@@ -170,7 +180,7 @@ That row sits **above** the host's native goal banner (the plugin row at y=708�
 
 The readings in this section come from `docs/measurements/2026-12-06-hosted-web-task146-batch.md` and `docs/measurements/2026-12-06-hosted-web-task149-drawer-width-height.md` (the real host was the WSL hosted web instance; the desktop DSH was not verified in that round).
 
-## 4 tools · 13 actions
+## 4 tools · 14 actions
 
 These tools are for the AI to use; you normally don't call them by hand — what you say makes it call them.
 
@@ -178,9 +188,10 @@ These tools are for the AI to use; you normally don't call them by hand — what
 
 | Tool | Owns | Action | What it does |
 | --- | --- | --- | --- |
-| `goal_lifecycle` | Objective + plan (4 actions) | `declare` | Lay down the contract for the first time (objective + milestones + acceptance items) |
+| `goal_lifecycle` | Objective + plan (5 actions) | `declare` | Lay down the contract for the first time (objective + milestones + acceptance items) |
 | | | `amend` | Revise the contract (**reason required**; changing scope or acceptance needs your approval) |
-| | | `complete` | Close out (open notes block it unless you pass `force`) |
+| | | `complete` | **Request** close-out (open notes block it unless you pass `force`) — **it closes for real only after you confirm**, see "Closing needs your confirmation" below |
+| | | `restart` | Restart a goal that was already closed (**needs no approval from you**; every milestone you already checked stays checked) |
 | | | `status` | Read-only: how far it got |
 | `goal_milestone` | Milestones + acceptance items (4 actions) | `add` | Add a milestone |
 | | | `accept` | Tick an acceptance item (**when `checks` are declared the host runs them, so no separate evidence is needed**; only items without checks require re-runnable evidence) |
@@ -192,7 +203,30 @@ These tools are for the AI to use; you normally don't call them by hand — what
 | `goal_ask` | Questions (2 actions) | `ask` | **Ask without blocking**: hang it on the pending list and keep working |
 | | | `void` | Withdraw a question that no longer needs an answer |
 
-**4 tools / 13 actions in total** (4 + 4 + 3 + 2 = 13). One more action is a breach; these four names are the **only** tool names this plugin registers.
+**4 tools / 14 actions in total** (5 + 4 + 3 + 2 = 14). One more action is a breach; these four names are the **only** tool names this plugin registers.
+
+### Closing needs your confirmation (since 0.5.3)
+
+**Whether a goal is done is your call** — a `complete` call from the model only *requests* closure:
+
+- After the request the goal is **still in progress**, marked as waiting for your confirmation, and **automatic continuation pauses** (it stops spinning empty rounds and stops burning tokens); there is **no** completion record in the ledger yet.
+- Once you confirm (the model hangs the confirmation card on you, and calls `complete` again after you answer), it closes for real: the state becomes complete, the native goal closes too, and the ledger writes a completion record (including when you confirmed).
+- If you say it is not done yet, the goal **stays in progress**, automatic continuation resumes, and the model keeps working.
+
+**Restarting needs no confirmation from you**: to pick up a closed goal again, the model calls `goal_lifecycle` (`action:"restart"`) and the goal goes back to in progress — that path has **no approval card and no question card**, and **not one checked milestone or acceptance item is lost** (the ledger is append-only, a restart changes no check), and the native goal is reactivated as well.
+
+> ⚠ The exceptions: **closing** a goal needs your confirmation, and so do **changing scope / acceptance / waiving acceptance** (unchanged rule); **adding a milestone** still needs nothing from you.
+
+**A few details worth knowing** (so you are not puzzled when you audit the ledger later):
+
+- **When the channel is unavailable, the goal waits for you (fail-closed)**: in the rare case where the host has no completion-confirmation channel wired up (or asking fails), closing does **not** fall through to an outright close — it is treated the same as "you have not answered yet": only a completion request is recorded, the goal stays in progress, automatic continuation pauses, no completion record is written and the native goal is not closed, and the receipt says plainly that the channel is unavailable. Once the channel works and you give the go-ahead, calling `complete` again closes the goal for real (the completion record carries the `userApproved` credential).
+- **Across a restart: chat answers are cleared, card answers persist**:
+  - A confirmation or a "not done yet" said **in chat** lives in **this process's memory** and is **cleared by a restart** ⇒ it does **not** count, you have to **say it again** (the model hangs the confirmation card again).
+  - An answer you give by **clicking the card** is recorded **on disk** (with the click time) ⇒ it **survives a restart**; that timestamp is what the "the answer must be later than this request / the latest decline" check relies on (an old clicked card never closes a new goal).
+- **Confirming again after a "not done yet"**: after you clicked "not done yet" or said so in chat, your **next** confirmation counts right away — click "确认收尾" on the **new confirmation card the model hangs again**, or say "完成了 / 确认收尾 / 可以收尾 / 收工吧" in chat; you do not have to repeat it twice. The model is told to hang a fresh card (copied verbatim) before asking you again. Whichever is newer wins between the card and chat (a "not done yet" said in chat after clicking the card still blocks closing).
+- **Questions do not count as confirmation (same ruler for chat and card)**: questions and rhetorical questions such as "做完了吗 / 做完了没 / 做完了吧 / 可以收尾了吧" — whether said in chat or written in the confirmation card's **remark** — do **not** count as confirmation. Only an explicit go-ahead to close does.
+- **A go-ahead must be the whole sentence**: "完成了" / "完成了。" / "确认收尾" / "可以收尾了" / "收尾吧" count; reporting something else such as "完成了 README", "做完了这个文件" or "完成了这个任务" (the agreement word followed by other content) does **not** count as confirmation, and the goal is not closed. **No need to repeat yourself**: such a natural affirmative with an object is treated as reporting something else — the model asks again (hangs the confirmation card again), and you just **click "确认收尾" on the card** to close (the credential time is the moment you clicked).
+- **The confirmation card is recognised only when copied verbatim**: it must contain the sentence "要不要现在收尾" word for word (the receipt tells the model to copy the card and its two options exactly, and spells out the two option labels: "确认收尾" and "还没完"). A rewritten card, or your "确认" on some other approval card (for example a scope-change card asking "确认完成这次修改吗？"), does **not** count as closing confirmation — the plugin returns a diagnostic telling the model to copy the card again. When clicking a card option, either the short label or the whole card line (including the plugin's own explanation after "——") is recognised; but your own hedge typed on the card such as "确认收尾 —— 但还有活没干完" does **not** count as confirmation (whatever you write after "——" yourself still takes part in the verdict).
 
 ### What an acceptance item looks like
 
@@ -273,7 +307,7 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 | Extraction model (routing / cards) | **Empty** | Falls back to heuristics when unset; everything still works |
 | Native goal sync | **Off** | Kept inside this plugin's own panel; the host's official goal is untouched |
 | Idle intercept | **On** (fail-open) | Unreadable config still counts as on; only you can turn it off |
-| Detector | **active** (new verdicts) | Can be switched back to the legacy verdicts |
+| Detector | **the new verdicts** (the only ones) | The legacy verdicts were retired in 0.5.3 — there is no second tier to pick |
 | Per-class injection switches | Per the v5 disposition table | Kept classes default to `true`; removed classes are not in the table at all |
 
 ## What you see when a check can't be ticked
@@ -290,25 +324,16 @@ When an acceptance is rejected, the panel's "what to do next" column gives every
 - Categories and next steps come from the **same source as the server** (11 categories × 3 actions = 33 identical entries).
 - At declaration time you also get a **falsifiable preflight**: a criterion that bundles several things, one written as an implementation detail, or one that cannot be proven is called out on the spot with a concrete rewrite — **advice only, it never blocks you**.
 
-## The "Detector" switch in settings
+## The detector (one set of verdicts)
 
-Settings has a **"检测器" (Detector) card**, alongside the reviewer / extraction model / round control cards:
+Settings **no longer has** the "检测器" (Detector) card — since 0.5.3 the legacy verdicts are retired, so there is no tier left to switch to:
 
-- it shows the current mode — **新判定** (new) or **老判定** (legacy) — with a one-line explanation;
-- one button switches between them (written to disk **before** it takes effect, and it survives a restart);
-- **only you can turn it off** — there is no automatic switch or auto-disable anywhere in the code;
-- when a switch fails it says why (cross-origin / illegal mode / write failure / unreachable) and says "this switch did not take effect" rather than pretending to have succeeded.
+- **one set of verdicts** (the new ones): message handling and idleness are judged by it, and it is the only source of reminders and intercepts;
+- the whole legacy engine (model judging / structural judging / semantic window / code-level evidence) is **gone** — there is no entry point left that could bring it back;
+- an old configuration left on your machine (the `sentinel/config.json` that still carries a `mode` field) is **migrated automatically**: the `mode` field is dropped on read and everything else is kept as-is (idempotent, never corrupts the file);
+- **round control / auto-continue / idle intercept are still yours alone** to turn off — the model has no switch (that sentence is still at the bottom of the settings page).
 
-## Falling back to the old detection
-
-The new rules are the default, but **falling back is available whenever you want it, and reversible**:
-
-1. Settings → the "检测器" card → click `切到老判定`;
-2. it takes effect immediately and **survives a restart** (the mode is written to the plugin's own state directory);
-3. while in legacy mode the new detector **only records an audit trail and injects nothing** — the old prompts behave as before;
-4. click `切到新判定` whenever you want the new behaviour back.
-
-In both modes **at most one source injects at a time** — the new and old reminders never both land in the same turn.
+★ The **rhythm** (how many reminders, which round intercepts) is still **your** choice: the "强制打断" group in the settings page offers four tiers, the default being "remind on rounds 3/4, intercept on round 5".
 
 ## Deviation records (the official exit when the criterion itself is wrong)
 
@@ -366,10 +391,11 @@ You can check it on a real machine: after creating or changing a goal, the `maxG
 
 ### The "Idle intercept" row on the panel
 
-In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it).
+In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it; in round 2 there is always a fixed prompt that asks the model to post an ask card).
 
 - **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
-- **Dropdown on the right**: four round-based levels — "Hint on rounds 2/3, block on round 4", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the semantic window is always the last 3 rounds).
+- **Dropdown on the right**: four round-based levels — "**Hint on round 3, block on round 4**", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the verdict comes from the four deterministic layers).
+- **The fixed round-2 prompt**: whatever level you pick, the **2nd round without progress** always gets one prompt telling the model to post an **ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer), to do the other things that do not need your decision first, and to stop and wait rather than marking the goal as done. It is given **once per streak of rounds without progress** — any progress resets the streak and the next streak gets it again. Round 2 does **not** run the normal hints of the four levels above (those start at the level's own round: the default level starts at round 3, and so does the "hint on round 3" level).
 
 ### Forced interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
 
@@ -399,7 +425,7 @@ The two groups' **config keys, panel location and default models never overwrite
 | **Automatic goal-card extraction** | Strict JSON: only `quote` / `hint` / `near` / `conf` are accepted | No — which acceptance item it hangs on is decided by fixed rules in code | **No card, no queue entry**; the previous card is kept |
 | **"Did this answer a pending question?"** | Strict JSON: one verdict per pending question | No — code writes the settlement according to its verdict | **Nothing is withdrawn**; the model is merely prompted to withdraw it itself |
 | **Round control · semantic judgement of the soft hint** | Strict JSON: one "does this count as not meeting the goal" per utterance | No — a keyword list and the model are two channels; the model only supplies the signal | Degrades to **keyword mode** |
-| **Idle-sentinel verdict** | Strict JSON | No — the structural check goes first, and if the model says "not idle" the model is obeyed | fail-open: the round is let through as **"not idle"** |
+| **Idle-sentinel verdict** | — (no model involved: the four layers are deterministic) | No | fail-open: a layer that cannot be judged lets the round through as **"not idle"** |
 
 **What the model has to do** (these four apply to extraction only):
 

@@ -55,6 +55,10 @@ const ALLOWED_SERVICES = new Set([
     'tools', 'events', 'loader', 'sessions',
     // —— 官方宿主服务（2026-12-05 方案 B 新增 3 项，每项都有证据登记）——
     'sessionProjections', 'sessionQuery', 'sessionPersistence',
+    // —— 2026-12-15（t17）：系统提示段挂载用的官方宿主服务（证据见 SERVICE_EVIDENCE.systemPrompt）——
+    'systemPrompt',
+    // —— 2026-12-15（t10）：子代理树服务（「子代理还在跑」⇒ 空转判定第 1 层判等待）——
+    'subagents',
 ]);
 
 /**
@@ -80,6 +84,31 @@ const SERVICE_EVIDENCE = Object.freeze({
     // ============================================================
     // 方案 B 新增的 3 项：官方宿主服务（每一项都带起始版本 + 证据行）
     // ============================================================
+
+    // ============================================================
+    // 2026-12-15（t10）：子代理树服务
+    //   —— 用来判「这个会话名下还有没有子代理在跑」（在跑 ⇒ 不判空转）。
+    // ============================================================
+
+    subagents: {
+        provider: '@deepseek-ai/dsh-subagent',
+        kind: '官方宿主服务',
+        since: '0.3.0-rc.2',
+        apiSince: '0.3.0-rc.2',
+        evidence: [
+            '@deepseek-ai/dsh-subagent src/index.ts:213  super(ctx, \'subagents\');',
+            '@deepseek-ai/dsh-subagent src/index.ts:307  rootOf(caller: Agent): Agent {',
+            '@deepseek-ai/dsh-subagent src/index.ts:465  listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]> {',
+            '@deepseek-ai/dsh-tool-subagent-control src/list-agents.ts:23  return agents.get(id)?.status === \'running\' ? \'running\' : \'inactive\'',
+            '@deepseek-ai/dsh-tool-subagent-control src/list-agents.ts:98  const entries = await ctx.subagents.listDescendants(root.id, exec.signal)',
+        ],
+        usedIn: 'src/index.js:5853',
+        note: '子代理树服务（宿主归档里的 @deepseek-ai/dsh-subagent 0.3.0-rc.2）：'
+            + 'rootOf(agent) 取所在树的根、listDescendants(root.id, signal) 递归列出整棵树的条目'
+            + '（含 diagnostic 行 = 读不到的分支）。'
+            + '「成员还在跑」用的是 agents 服务的**实时 status**（官方 list_agents 同一把尺子：status === \'running\'）。'
+            + '★ 我们只用它判「这一轮要不要算等待」，不改任何子代理的调度。',
+    },
 
     sessionProjections: {
         provider: '@deepseek-ai/dsh-session-projection',
@@ -134,6 +163,21 @@ const SERVICE_EVIDENCE = Object.freeze({
             + '我们用的 open(id, access) 句柄 API 在**后端包** @deepseek-ai/dsh-session-persistence-jsonl 里，'
             + '首次出现于 0.1.3-alpha.2（0.1.2-rc.1 里没有）。宿主默认组合挂了 jsonl 后端'
             + '（dsh-base/cordis.patch.yml:138-139）。',
+    },
+
+    // ★★ 2026-12-15（t17）：系统提示段「Goals and milestones」挂载用的官方宿主服务。
+    systemPrompt: {
+        provider: '@deepseek-ai/dsh-system-prompt',
+        kind: '官方宿主服务',
+        since: '0.2.2-rc.5',
+        evidence: [
+            '@deepseek-ai/dsh-system-prompt src/index.ts:485 section(section: PromptSection): () => void（返回 disposer）',
+            '@deepseek-ai/dsh-system-prompt src/index.ts:669 text 可以是函数/字符串，assemble() 每次重新求值',
+            '@deepseek-ai/dsh-system-prompt src/index.ts:53 PromptSection = { name, order, text, interpolate }',
+        ],
+        usedIn: 'src/tools.js:12874',
+        note: '官方宿主服务：DSH 系统提示段（每轮 assemble 都在场）。我们用它挂「Goals and milestones」这一段'
+            + '（registerGoalSystemPromptSection；宿主没有该服务时只 warn，不连累工具）。',
     },
 
     // ============================================================

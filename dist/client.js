@@ -1,4 +1,4 @@
-/* source-sha256: 15b4fc4d2688ddae */
+/* source-sha256: 2b4874c9797c0807 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -118,8 +118,8 @@ window.__ModuleLoader__.load({
      * ★★ 2026-12-05（T59）：这张表**必须有界** —— 从前**只 set 不 delete**，
      *   会话开得多了、每条都留着一份账本数组 ⇒ 客户端（常驻的浏览器脚本）
      *   长期驻留内存的苗头。
-     *   ⇒ 淘汰口径**照抄本仓已有写法**（`src/index.js` 的 `pendingCompanionRecord` /
-     *   `idleNoProgressRecord`）：**命中刷新插入顺序 + 超上限淘汰最久没动的那条**。
+     *   ⇒ 淘汰口径**照抄本仓已有写法**（`src/index.js` 的 `pendingCompanionRecord`）：
+     *     **命中刷新插入顺序 + 超上限淘汰最久没动的那条**。
      */
     const goalProjectionLiveBySession = new Map();
 
@@ -1033,18 +1033,36 @@ window.__ModuleLoader__.load({
     .gb-dock-row-v2 [data-role="pending-drawer"]{grid-column:1 / -1;grid-row:3;align-self:end;justify-self:end;z-index:20;contain:inline-size;width:var(--dsh-chat-content-width,100%);max-width:100%;max-height:var(--dsh-conversation-viewport-height,320px);animation:gbPendingDrawerIn 350ms cubic-bezier(0.16,1,0.3,1) both}
     .gb-dock-row-v2 [data-role="pending-bell"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
     .gb-dock-row-v2 [data-role="pending-drawer-close"]:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:2px}
-    /* ★★★ task-177：首次引导卡搬到了**输入框上方那一行**（用户拍板：新用户不会主动去开「目标追踪」面板）。
-         ★ 它**独占一行**：跨全部三列（grid-column:1 / -1）+ 坐在**第二行** ⇒ 不挤进
-           「同步按钮 ｜ 进度条 ｜ 铃铛」那三段里（三段的宽度与布局一个字都没动）。
+    /* ★★★ task-177 + D-20261214-7572：告警条与首次引导卡共用**输入框上方那一行**的**第二行**。
+         ★ 这一格（goal-dock-stack）**独占一行**：跨全部三列（grid-column:1 / -1）+ 坐在**第二行**
+           ⇒ 不挤进「同步按钮 ｜ 进度条 ｜ 铃铛」那三段里（三段的宽度与布局一个字都没动）。
          ★ 第二行本来就是空的（grid-template-rows: auto auto 0px 的第二行）⇒ 白捡一行。
+         ★ 里面**上下叠**（flex 列 + gap:8px）：告警条在上、首次引导卡在下。
+         ★ min-width:0 ⇒ 告警条那段长文本**不许**把三列的宽度撑开
+           （以前它在「进度条」那一格（1fr、min-width:120px）里 ⇒ 长文本把那一格撑成一条竖缝、
+             满高，正文被挤到看不见、「知道了」也点不到 —— D-20261214-7572 的病根）。
          ★ 零定位：只用 grid 摆放，没有 fixed / absolute / sticky；也不把内容渲染到面板之外。 */
-    .gb-dock-row-v2 [data-role="onboarding-card"]{grid-column:1 / -1;grid-row:2;justify-self:stretch;align-self:start;margin:0 0 8px 0}
+    .gb-dock-row-v2 [data-role="goal-dock-stack"]{grid-column:1 / -1;grid-row:2;display:flex;flex-direction:column;gap:8px;min-width:0;justify-self:stretch;align-self:start}
+    /* ★ 引导卡自己**不再写 grid 定位**（占行是外层那一格的活）⇒ 它只是那一格里的一个普通块。
+       ★ 满宽：外层 goal-dock-stack 是 **flex 列** ⇒ flex 容器默认 align-items:normal(=stretch)
+         ⇒ 交叉轴（列容器的横向）**本来就自动拉满** ⇒ 引导卡不写宽度也是满宽；
+         width:100% 是**显式兜底**（不依赖 stretch 那条隐式行为）。
+       ★ ★★ 搬进 flex 列之前那版为什么是错的：它把**网格项**用的定位整条搬了过来 ——
+         grid-column / grid-row / justify-self 在 flex 子项上全是**死代码**
+         （flex 子项不吃 grid 定位、也不吃 justify-self）；
+         而 align-self:start 原本是「网格里不拉高」，到了 flex 列里改口成「横向不拉满」
+         ⇒ 卡片不再被拉满那一条。⇒ 现在：grid 定位全删、align-self 也不写。
+       ★ margin:0 —— 这一格里的间距**统一由外层 goal-dock-stack 的 gap:8px 提供**
+         （卡片自带 margin 会与 gap 叠成 16px、并在底下多出 8px 死空间）。 */
+    .gb-dock-row-v2 [data-role="onboarding-card"]{width:100%;margin:0}
     @keyframes gbPendingDrawerIn{from{opacity:0;transform:translateX(100%)}to{opacity:1;transform:none}}
     /* ★ 窄屏（<34rem）时进度条原本要占第二行（整行铺开）；现在第二行留给引导卡 ⇒ 进度条挪到**第四行**
          （隐式行，高度自适应）⇒ 两块不打架。没有引导卡时第二行是空的（0 高）⇒ 视觉与从前一致。 */
     @media (max-width:34rem){.gb-dock-row-v2 [data-role="goal-dock-row-progress"]{grid-column:1 / -1;grid-row:4}}
     @media (prefers-reduced-motion:reduce){.gb-dock-row-v2 [data-role="pending-drawer"]{animation-duration:1ms}}
-    .gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0 0 8px 0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
+    /* ★ 告警条：现在只出现在 goal-dock-stack 那一格里（与首次引导卡同一格、独占一行）。
+       ★ 下边距交给那一格的 gap:8px ⇒ 不许再自带 margin（否则两处间距叠成 16px）。 */
+    .gb-interrupt-banner{display:flex;align-items:flex-start;gap:10px;box-sizing:border-box;width:100%;margin:0;padding:10px 12px;border:1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);border-left:4px solid var(--dsw-alias-state-error-primary);border-radius:8px;background:color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-error);text-align:left}
     .gb-interrupt-banner-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
     .gb-interrupt-banner-title{font-size:13px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-error)}
     .gb-interrupt-banner-body{font-size:12px;line-height:18px;color:var(--dsw-alias-label-error);word-break:break-word}
@@ -3784,6 +3802,14 @@ window.__ModuleLoader__.load({
                 });
                 continue;
             }
+            // ★★★ 0.5.3（第二块）：**恢复**（kind='restart'）⇒ 这个目标又开工了 ⇒
+            //   它**不再算「已完成」**（那一区只留还关着的目标 —— 恢复了还挂在「已完成」里是错的）。
+            if (kind === 'restart') {
+                group.completed = false;
+                group.completedAtText = '';
+                group.reason = '';
+                continue;
+            }
             group.items.push({
                 text: typeof entry.reason === 'string' ? entry.reason.trim() : '',
                 done: false,
@@ -4930,6 +4956,45 @@ window.__ModuleLoader__.load({
     // ── 看板目标状态（进行中 / 已完成 / 已暂停） ─────────────────────────────────
 
     /**
+     * ★★★ 0.5.3（第二块）：面板上那句「**等你确认完成**」。
+     *
+     * ★ 为什么要有：0.5.3 起模型调 complete 只是**申请完成** ⇒ 目标状态**仍是「进行中」**，
+     *   但它在**等你点头**（自动续跑已经暂停了）。面板只显示「进行中」的话，
+     *   用户看到的与实际发生的**对不上**（看着还在跑，其实停着等他）⇒ 要有一句人话。
+     *
+     * ★ 判据（**读账本里那一条**，不另算一套）：最新一条 `complete-requested`
+     *   的 `request.status === 'pending'` ⇒ 还在等（返回提示语）；
+     *   否则（declined / 没有申请）⇒ 空串（不显示）。
+     *   ★ 权威是**账本条目本身**（面板只是读者）—— 与 ledger.js 的 completionRequestOf 同一把尺。
+     */
+    const COMPLETION_PENDING_HINT = '等你确认完成';
+
+    /**
+     * 这个目标**是不是在等你确认完成**（面板上要显示的那句人话；没有就返回空串）。
+     *
+     * @param {any[]} entries 账本条目（时间正序）。
+     * @returns {string} 提示语或空串。
+     */
+    function completionPendingHintOf(entries) {
+        const list = Array.isArray(entries) ? entries : [];
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+            const entry = list[i];
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+            const kind = String(entry.kind ?? '');
+            // ★★★ 0.5.3 第三轮（· F-B）：**与权威读侧 ledger.js 的 completionRequestOf 同一把尺** ——
+            //   遇到 `complete`（已确认完成）或 `restart`（已恢复）⇒ **立刻不显示**
+            //   （再往前翻到更早那条 pending 就会在「已完成 / 已恢复」的目标上挂着「等你确认完成」）。
+            if (kind === 'complete' || kind === 'restart') return '';
+            if (kind !== 'complete-requested') continue;
+            const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
+                ? entry.request
+                : null;
+            return String(request?.status ?? '') === 'pending' ? COMPLETION_PENDING_HINT : '';
+        }
+        return '';
+    }
+
+    /**
      * 目标状态的**唯一真相**：状态 → 中文文案 + 宿主配色变量。
      *
      * ★ 为什么用 CSS 变量而不是硬编码颜色：宿主有明暗两套主题，
@@ -5136,11 +5201,22 @@ window.__ModuleLoader__.load({
             aria: '本会话的目标已经完成（原生目标也收尾了），不需要再同步',
             localeKey: 'sync.finished',
         },
+        // ★★★ 0.5.3 真机修复（t24）：**申请完成、等你确认**（账本里有一条待你点头的完成申请）。
+        //   这时目标仍是「进行中」、自动续跑暂停：既不是「已完成」（你还没点确认），也不是「推进中」
+        //   （它停着等你）⇒ 单独一态。文案与面板那句「等你确认完成」是同一个词（同一个口径）。
+        awaiting: {
+            state: 'awaiting',
+            icon: 'sync',
+            text: '等你确认完成',
+            aria: '目标在等你确认完成：你点了确认才会真的结案；等你确认期间自动续跑已暂停',
+            localeKey: 'sync.awaiting',
+        },
         paused: {
             state: 'paused',
             icon: 'warn',
             text: '同步已暂停',
-            aria: 'DSH 原生目标被暂停或阻塞了，同步没结束，恢复目标后会继续',
+            // ★ t24：暂停也可能来自**账本侧**（等你拍板的 pause）—— 不只原生目标暂停/阻塞。
+            aria: '目标已暂停（等你拍板，或原生目标被暂停/阻塞了），同步没结束，恢复目标后会继续',
             localeKey: 'sync.paused',
         },
     };
@@ -5260,18 +5336,25 @@ window.__ModuleLoader__.load({
      *   **服务端给的错误码**）。
      *   给了 → tooltip 与 aria-label 都要说清**为什么读不到**（不再只有一句「宿主没有 goals 服务」），
      *   并且**带上服务端错误码**（403 也有好几种原因，光有状态码没法定位）。
-     * @param {any} [sync] 同步现场（{ outcome, nativeGoal }）：
+     * @param {any} [sync] 同步现场（{ outcome, nativeGoal, entries, contractCompleted, contractPending }）：
      *   `outcome` = 这次同步的真实结果（写路由回的，或状态里带的 lastSync）；
-     *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）。
-     *   `contractCompleted` = **契约是不是全做完了**（调用方按「契约 + 账本」自己归约，
-     *   口径见 {@link formatContractCompletion}，与服务端 ledger.goalCompletion 的 ② 一致）：
-     *   true ⇒ 按「已完成」显示，**不许**再写「已同步 · 推进中」
-     *   （2026-11-24 真机：7 条验收 / 18 个里程碑全做完，按钮还写「推进中」）。
-     *   ★ 这个参数**可以不传**（面板那处就不传）：不传 = 不知道原生目标还在不在，
+     *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）；
+     *   `entries` = 账本条目（状态载荷里的 `entries`）—— 用来认「申请完成、等你确认」
+     *   （pending 的完成申请；读法与面板那句「等你确认完成」同一把尺 completionPendingHintOf，
+     *   与 ledger.completionRequestOf 同口径：遇 complete / restart 立刻不算 pending）。
+     *   `contractCompleted` = **契约侧的验收是不是全勾完了**（{@link formatContractCompletion}）。
+     *   ★★★ 0.5.3 真机修复（t24）：**它不再单独算「已完成」** —— 0.5.3 起完成要用户确认：
+     *   验收全勾完只是「活干完了」，还要模型申请完成、你点确认（账本写 complete）。
+     *   ⇒ 只有 `nativeSync.goalState`（服务端按全量账本 reduceGoalState 归约）是 `complete` 时
+     *   按钮才写「已完成」；`contractCompleted` 仅在**账本状态未知**（老调用方没传 goalState）时兜底。
+     *   `contractPending` = 账本说 complete、可当前契约还有没勾完的验收（收尾后又追加了里程碑）⇒
+     *   不算完成（task-16 的「phase 是历史、契约是现在」防线保留）。
+     *   ★ 这个参数**可以不传**（老调用方）：不传 = 不知道原生目标还在不在，
      *     只能按开关判定，**绝不会被误判成「同步丢了」**；
      *     传了才按 `hasOwnProperty('nativeGoal')` 作数：键在且值是对象 = 原生目标在，
-     *     键在但值为 null = 原生目标没了 → 第四态「同步丢了」。
+     *     键在但值为 null = 原生目标没了 → 「同步丢了」。
      * @returns {{available: boolean, enabled: boolean, failed: boolean, problem: boolean, state: string, icon: string, text: string, tooltip: string, ariaLabel: string}}
+     *   state ∈ loading | unavailable | no-goal | idle | done | awaiting | paused | lost | synced。
      */
     function formatSyncButtonState(nativeSync, failed = false, translate = null, loadFailure = null, sync = null, hasGoal = null) {
         const source = isPlainObject(nativeSync) ? nativeSync : null;
@@ -5327,36 +5410,70 @@ window.__ModuleLoader__.load({
             || (source && source.goalState !== undefined ? source.goalState : '')
             || '',
         ).trim().toLowerCase();
-        // ★★ 2026-11-25（用户报障）：「新建的 0/3 目标还显示已完成」。
-        //   **phase 是历史，契约是现在。** 用户 goal_amend 换成一套全新验收条之后，
-        //   账本里最后一条 phase 事件仍然是上一版目标写的 'complete' ⇒ goalDone 一直为真。
-        //   所以在**读 phase 之前**就先算出「当前契约还有没做完的」，用它压住 phase：
-        //   · phase 说完成、契约还有没勾完的 ⇒ 这个 phase 属于上一版目标，不采信；
-        //   · 契约真的全做完 ⇒ contractPending 必为 false，一行都不受影响
-        //     （task-16 修好的「全做完就显示已完成」原样保留）。
-        //   ★ 压在这里（goalDone 本身）而不是只压 finished：`running`、`finished`、
-        //     tooltip 全都依赖 goalDone —— 只压 finished 会出现「显示已同步、其实在推进」。
+        // ★★★ 0.5.3 真机修复（t24）· **一个决定一条路**：按钮的「目标走到哪一步」= **账本权威读侧**。
+        //
+        // ★ 真机报障（2026-12-16）：用户点确认 → 目标「已完成」→ 模型调 restart ⇒ 账本里
+        //   `restart` state=active、已打勾的验收 13/13 一条不丢；可进度条左侧这个按钮
+        //   还挂着绿色「✓ 已完成」。
+        //   ★ 根因：`finished = goalDone || nativeDone || contractCompleted` —— 后两项都在
+        //     **绕过账本**猜「完成了」：
+        //       · contractCompleted（「所有验收条都勾完了」）—— restart 后勾选一条不丢 ⇒ 它恒为 true
+        //         ⇒ 不管账本写 active，按钮都说已完成；**申请完成、等你确认**那会儿（账本还是
+        //         active、自动续跑暂停）同样被它说成已完成；
+        //       · nativeDone（原生目标 phase=complete）—— 原生侧收尾了、账本却还是 active
+        //         （比如 restart 时没重同步成 / 别处把原生目标结了）⇒ 同样按「已完成」显示。
+        //   ⇒ 现在：
+        //     · **已完成 ⇔ 账本归约状态是 complete**（`nativeSync.goalState` 由服务端按全量账本
+        //       `reduceGoalState` 算出 —— restart / amend / declined 之后它就是 active；
+        //       见 ledger.js 的 `reduceGoalState` / `waitingHumanOf` / `completionRequestOf`）；
+        //     · 原生目标 / 「验收全勾完」**都不能再把 active 改写成已完成** ——
+        //       0.5.3 起真正完成要用户确认（账本写 complete），那之前的任何状态都还是「进行中」；
+        //     · 账本状态**未知**（调用方没传 goalState）⇒ **不判「已完成」**（t32 中-3：删掉「退回旧口径看
+        //       nativeDone / contractCompleted」的静默双轨兜底 —— 漏传 goalState 只会保守地不显示完成，
+        //       不会再冒称已完成；由 synced/lost 等其它态表达）。
+        //   ★ contractPending：账本说 complete、可契约里还有没勾完的验收（收尾后又追加了里程碑）——
+        //     此时不算「已完成」（task-16 那道「phase 是历史、契约是现在」的防线保留）。
         const contractPending = syncInfo !== null && syncInfo.contractPending === true;
-        const goalDone = !contractPending
-            && (goalStateRaw === 'complete' || goalStateRaw === 'completed');
+        const ledgerComplete = goalStateRaw === 'complete' || goalStateRaw === 'completed';
+        const ledgerPaused = goalStateRaw === 'paused';
+        const ledgerKnown = ledgerComplete || ledgerPaused || goalStateRaw === 'active';
+        const goalDone = !contractPending && ledgerComplete;
         const nativeStateRaw = nativeGoalPresent
             ? String(syncInfo.nativeGoal.state ?? syncInfo.nativeGoal.status ?? '').trim().toLowerCase()
             : '';
         const nativeDone = nativeStateRaw === 'complete' || nativeStateRaw === 'completed';
         const nativePaused = nativeStateRaw === 'paused' || nativeStateRaw === 'blocked';
-        // ★★ task-16（2026-11-24 用户报障）：**契约全做完**也算完成。
-        //   为什么必须加这一条（原来只看 phase，所以真机一直写「推进中」）：
-        //     · 原生目标的 phase 只有宿主能改，而本插件的闸**不许**模型自行把原生目标
-        //       标成完成（rules.js 的 nativeGoalSetsComplete → 拒绝）⇒ 它永远是 'active'；
-        //     · 账本 phase 也只有 goal_complete 落地才会变 'complete'
-        //       （reduceGoalState 只认 declare / amend / complete / pause 四种条目）。
-        //   于是「7 条验收 / 18 个里程碑全勾完」时两个 phase 都还是 'active'，
-        //   按钮一路写「已同步 · 推进中」——活干完了还说在推进。
-        //   ★ 判据与**服务端 ledger.goalCompletion 的 ②**一致（所有验收条都勾完了就算完成），
-        //   由调用方按「契约 + 账本」自己归约（见 formatContractCompletion），不另发明一套。
-        const contractCompleted = syncInfo !== null && syncInfo.contractCompleted === true;
-        // ★ contractPending 已在读 phase 之前算好（见上面 goalDone 那里）。
-        const finished = goalDone || nativeDone || contractCompleted;
+        // ★★ task-16 的「契约全做完」与 2026-11-23 的「原生目标收尾」都**不再是「已完成」的判据**：
+        //   · 账本状态已知 ⇒ **只认账本**（上面 ledgerComplete）；
+        //   · 账本状态未知（调用方没传 goalState）⇒ **不判已完成**（t32 中-3：去掉了
+        //     「看 nativeDone / contractCompleted 旧口径」的兜底 —— 之前它是静默双轨，漏传就回到 t24 判错的老路）。
+        const finished = ledgerKnown && goalDone;
+        // ★★★ t24：**申请完成、等你确认**（pending_confirmation）—— 账本里有一条待你点头的完成申请。
+        //   这时目标是「进行中」+ 自动续跑暂停（账本 waitingHumanOf.waiting=true）：
+        //   既不是已完成（还没点确认），也不是推进中（停着等你）⇒ 单独一态「等你确认完成」。
+        //   ★ 读法与面板那句「等你确认完成」**同一份**：completionPendingHintOf(entries)
+        //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 complete / restart 立刻不算 pending）。
+        //   ★ entries 由调用方从状态载荷带进来（`state.entries` / 横幅取数那份）——
+        //     页面刷新后照样从账本重放，不依赖任何内存态。
+        // ★★★ t32 中-4：**服务端全量权威标志优先** —— `completionPending` 由服务端按**全量账本**算好下发
+        //   （buildStatePayload 的 completionPending，来自 allEntries；不受回包只留最近 200 条的裁剪影响）。
+        //   只有老服务端没带这个布尔标志时，才退回扫调用方给的 entries（同一把尺 completionPendingHintOf）。
+        const completionEntries = syncInfo !== null && Array.isArray(syncInfo.entries) ? syncInfo.entries : null;
+        const completionPendingFlag = syncInfo !== null && typeof syncInfo.completionPending === 'boolean'
+            ? syncInfo.completionPending
+            : null;
+        const awaitingConfirmation = !finished && (completionPendingFlag !== null
+            ? completionPendingFlag
+            : (completionEntries !== null && completionPendingHintOf(completionEntries) !== ''));
+        // ★★★ t24：**原生目标已收尾、账本却说目标还在进行中**（错位：restart 没重同步成 / 别处把原生目标结了）。
+        //   这时同步那条线其实已经走不动了（原生目标不会再往前推）—— 不能再说「已同步」，更不是「已完成」；
+        //   如实报「同步丢了」（提示里本来就写着「可能被标成完成」—— 点两下重新同步把它补回来）。
+        // ★★★ R10-F3：**账本状态未知时不许报「同步丢了」** ——
+        //   「错位」这个说法**建立在「账本说还在跑」**上；账本状态只是**不知道**（调用方没传 goalState /
+        //   取数失败）⇒ 那是「不知道」，不是「指控丢了」⇒ 这一支要求账本状态**已知**。
+        //   未知时走保守口径（synced / 其它态），不许冒称故障。
+        const nativeGoalSpent = enabled && syncKnown && ledgerKnown && nativeDone && !finished;
+        const syncBroken = nativeGoalLost || nativeGoalSpent;
         // ★★ 2026-11-24（用户报障）：「已同步」之后目标**一次都没跑过**，界面却写「推进中」。
         //   真机读数：nativeGoal = { phase: 'active', activation: 'armed', roundsStarted: 0 }
         //   —— `resume()` 只是把引信重新装好（解除暂停），**不会打出第一轮**；
@@ -5386,12 +5503,12 @@ window.__ModuleLoader__.load({
         //   `hasGoal === false` = 确知没有目标/里程碑 ⇒ 按钮写「未创建目标」（不许假装能同步）。
         //   `hasGoal === null`  = **还不知道**（还没取到数 / 取数失败）⇒ 保持老口径，不乱说话。
         const noGoal = hasGoal === false;
-        // ★★★ 2026-11-26（用户报障「本会话从未开启原生目标同步，按钮却写『同步丢了』」）：
-        //   **判定顺序**必须是「开关没开 → 未开启态」在前：
-        //     · 开关没开 ⇒ 「未开启」态（没目标 → 'no-goal'；有/不知道 → 'idle'「点此开启同步」），
-        //       **绝不许落进「同步丢了」**（那是莫须有的指控：用户从没开过同步）；
-        //     · 开关开着 ⇒ 才轮到「已完成 / 已暂停 / 同步丢了 / 已同步」那一串，
-        //       而「同步丢了」还额外要求「原生目标**确实**不在」（见 nativeGoalLost）。
+        // ★★★ 0.5.3 真机修复（t24）：**判定顺序**（开关开着时）——
+        //   已完成（账本说 complete）→ 等你确认完成（有 pending 的完成申请 / 账本挂起等你）→
+        //   已暂停（等你拍板 / 原生暂停）→ 同步丢了（原生不在了 / 原生完成但账本说还在跑）→ 已同步。
+        //   · 「等你确认完成」必须排在「已完成」之前不可能同时成立（finished 要求账本 complete，
+        //     awaitingConfirmation 要求 completionPendingHintOf 非空 —— 后者见 complete/restart 立刻为空）；
+        //   · 已暂停：账本 paused（等你拍板那条 pause）或原生 paused/blocked。
         const state = (!sourceReady && !broken)
             ? 'loading'
             : (problem
@@ -5402,12 +5519,18 @@ window.__ModuleLoader__.load({
                         ? (noGoal ? 'no-goal' : 'idle')
                         : (finished
                             ? 'done'
-                            : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced'))))));
+                            : (awaitingConfirmation
+                                ? 'awaiting'
+                                : ((ledgerPaused || nativePaused)
+                                    ? 'paused'
+                                    : (syncBroken ? 'lost' : 'synced')))))));
         const preset = SYNC_BUTTON_STATES[state];
         // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
         // ★★ 2026-11-24：「已同步」有两层意思，必须分开说 ——
         //   跑过轮次 → 「已同步 · 推进中」；一轮没跑 → 「已同步 · 待启动」。
         //   后者是**如实描述**：目标挂上去了、连上了，但机器还没动。
+        // ★★★ t24：restart 之后账本 active、勾选全在，可原生目标还没重新跑起来（roundsStarted=0 /
+        //   nativeNotStarted）⇒ 文案是「已同步 · 待启动」—— 不是「已完成」，也不是「推进中」。
         const text = problem
             ? problem.text
             : (state === 'synced' && running
@@ -5418,8 +5541,8 @@ window.__ModuleLoader__.load({
         // ★ 取数失败的诊断（读不到状态 → 原因必须**看得见**）。
         const detail = isPlainObject(loadFailure) ? formatLoadFailureDetails(loadFailure) : null;
         const failureReason = detail ? detail.reason : '';
-        // ★ 目标已完成 / 已暂停：tooltip 用该状态自己的说明，不许落回「同步丢了」那套话术。
-        const tooltip = (state === 'done' || state === 'paused' || state === 'no-goal') ? preset.aria : (problem
+        // ★ 目标已完成 / 等你确认 / 已暂停 / 未创建目标：tooltip 用该状态自己的说明，不许落回「同步丢了」那套话术。
+        const tooltip = (state === 'done' || state === 'awaiting' || state === 'paused' || state === 'no-goal') ? preset.aria : (problem
             ? problem.tooltip
             : (failureReason !== ''
                 ? `没读到宿主的目标状态：${failureReason} · ${detail.sessionText} · ${detail.requestText}`
@@ -5429,7 +5552,7 @@ window.__ModuleLoader__.load({
                     : (!available
                         ? '宿主没有 goals 服务，这个会话没法把目标同步到 DSH 原生目标；关掉只停止后续同步，不会删除已建好的原生目标'
                         : (enabled
-                            ? (nativeGoalLost
+                            ? (syncBroken
                                 ? '开关还开着，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉）。点一下会先关掉同步开关，再点一下才会重新同步、把原生目标补回来：关掉只停止后续同步，不会删除已建好的原生目标'
                                 : '本会话的目标已同步到 DSH 原生目标（替换+联动一起生效）。再点一次可关闭：关掉只停止后续同步，不会删除已建好的原生目标')
                             : '点一下，本会话的目标才会同步到 DSH 原生目标（默认不同步）。关闭只停止后续同步，不会删除已建好的原生目标')))));
@@ -6014,6 +6137,9 @@ window.__ModuleLoader__.load({
             const [contract, setContract] = useState(null);
             // ★ 账本条目（里程碑「已完成」靠它判定）—— 与主面板同一份数据。
             const [ledgerEntries, setLedgerEntries] = useState([]);
+            // ★★★ t32 中-4：服务端按**全量账本**算的「申请完成、等你确认」权威标志（不受 entries 裁剪影响）。
+            //   布尔 = 服务端给了权威值；null = 老服务端没这个字段 ⇒ 才退回扫 entries。
+            const [completionPending, setCompletionPending] = useState(null);
             // ★ 投影不可用（拿不到 `session.projections`）⇒ 界面显示「数据源不可用」。
             //   降级时**只 warn 一次**（模块级布尔量当闸），不刷屏、不重试。
             const [projectionUnavailable, setProjectionUnavailable] = useState(false);
@@ -6040,6 +6166,7 @@ window.__ModuleLoader__.load({
                 // ★ 契约 + 账本条目：进度条按**面板同一口径**算里程碑完成度。
                 setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
                 setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
+                setCompletionPending(typeof result.data?.completionPending === 'boolean' ? result.data.completionPending : null);
                 // ★ 修订号变大 = **本会话**目标被调整过 → 弹浮窗（就在这条横幅旁边）。
                 //   按 sessionId 各记各的：别的会话改目标，本会话不该弹。
                 //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
@@ -6146,6 +6273,7 @@ window.__ModuleLoader__.load({
                     //     盖下去会把刚取到的契约/账本打成空 ⇒ 界面显示成「没有目标」。
                     if (isPlainObject(view?.contract)) setContract(view.contract);
                     if (Array.isArray(view?.entries)) setLedgerEntries(view.entries);
+                    if (typeof view?.completionPending === 'boolean') setCompletionPending(view.completionPending);
                     // ★★ 2026-11-22：里程碑证据被退回 → 弹一条**非阻断**浮窗（5 秒自动关）。
                     //   用户原话：「不要卡死，他也不要来烦我，我这边只要有浮窗提醒我有变化就可以了」。
                     //   ★ 首次只记基线、不弹（否则一进会话就弹历史记录）；
@@ -6206,9 +6334,18 @@ window.__ModuleLoader__.load({
             //   所以「刚同步成功」时它还是 null —— 那是**过期读数**，不是「原生目标没了」。
             //   判定器（formatSyncButtonState）已经把「这次同步刚成功」算进「原生目标还活着」，
             //   所以这里**不需要**把 nativeGoal 假装成对象（那会伪造状态字段）。
+            // ★★★ 0.5.3 真机修复（t24）：把**账本条目**也递给判定器 —— 它据此认出
+            //   「申请完成、等你确认」（pending 的完成申请，自动续跑暂停），与面板那句
+            //   「等你确认完成」同一把尺（completionPendingHintOf）。账本状态 goalState 本来就由
+            //   服务端按**全量账本**归约后下发（nativeSync.goalState），「已完成 ⇔ 账本 complete」。
+            //   ★ 对「目标已同步」那几态（synced）**照旧用这里的契约完成度 / 原生状态**：
+            //     contractCompleted 只在**账本状态未知**时才算「已完成」的兜底（老调用方）。
             const view = formatSyncButtonState(nativeSync, failed, translate, loadFailure, {
                 outcome: syncOutcome,
                 nativeGoal,
+                entries: ledgerEntries,
+                // ★★★ t32 中-4：服务端全量权威标志（有它就不扫可能被裁剪的 entries）。
+                ...(typeof completionPending === 'boolean' ? { completionPending } : {}),
                 contractCompleted: contractCompletion.completed,
                 // ★★ 2026-11-25（用户报障）：**当前契约还有没做完的验收**。
                 //   用来压住「历史 phase 说完成」那种过判 —— 用户 goal_amend 换了一整套新
@@ -8645,12 +8782,26 @@ window.__ModuleLoader__.load({
         const Fragment = React.Fragment ?? null;
         const Bell = createPendingQuestionsEntry(React, translate, ctx);
         const Onboarding = createOnboardingDockEntry(React);
+        // ★★★ 2026-12-14（D-20261214-7572）：告警条**必须**和首次引导卡并排放在**同一格**里。
+        //   以前它在 createGoalDockEntry 里（那个组件被当成 Middle 放进「进度条」那一格）⇒
+        //   长文本把那一格撑成一条竖缝、满高，正文被挤到看不见、「知道了」也点不到。
+        //   ⇒ 现在和引导卡一样，走 display:contents 包装成为网格直接子项，
+        //     再包进这一个 `goal-dock-stack`（grid-column:1/-1 + grid-row:2 ⇒ 独占一行）。
+        const Banner = createInterruptBanner(React, ctx);
+
+        /** 告警条 + 首次引导卡：**同一格里上下叠**（都是满宽，各自是普通块）。 */
+        function DockStack(props) {
+            const safeProps = (props && typeof props === 'object') ? props : {};
+            return h('div', { 'data-role': 'goal-dock-stack' },
+                h(Banner, { ...safeProps, key: 'banner' }),
+                h(Onboarding, { ...safeProps, key: 'onboarding' }));
+        }
 
         function PendingQuestionsBellColumn(props) {
             const safeProps = (props && typeof props === 'object') ? props : {};
             const children = [
                 h(Bell, { ...safeProps, key: 'bell' }),
-                h(Onboarding, { ...safeProps, key: 'onboarding' }),
+                h(DockStack, { ...safeProps, key: 'stack' }),
             ];
             if (Fragment) return h(Fragment, null, ...children);
             return children;
@@ -8692,8 +8843,9 @@ window.__ModuleLoader__.load({
                     children = {
                         SyncButton: createGoalSyncButton(React, translate, ctx),
                         Middle: createGoalDockEntry(React, ctx),
-                        // ★ task-177：这一段现在是「铃铛 + 首次引导卡」（见 createBellColumnEntry）。
-                        //   引导卡**独占一行**（跨全部三列、坐第二行）⇒ 不挤进那三段里。
+                        // ★ task-177 + D-20261214-7572：这一段现在是「铃铛 + 告警条/引导卡那一格」
+                        //   （见 createBellColumnEntry）。那一格**独占一行**（跨全部三列、坐第二行）
+                        //   ⇒ 告警条与引导卡都不挤进「同步按钮 ｜ 进度条」那三段里。
                         Bell: createBellColumnEntry(React, translate, ctx),
                     };
                 } catch {
@@ -8730,7 +8882,11 @@ window.__ModuleLoader__.load({
 
     function createGoalDockEntry(React, ctx = null) {
         const h = React.createElement;
-        const Banner = createInterruptBanner(React, ctx);
+        // ★★★ 2026-12-14（D-20261214-7572）：**告警条不再在这里渲染**。
+        //   这个组件是「进度条」那一格的内容（被当成 Middle 放进 data-role=goal-dock-row-progress），
+        //   以前把告警条也放进来 ⇒ 告警条和进度条挤在同一格（1fr、min-width:120px）里，
+        //   长文本把那一格撑成一条竖缝、满高，正文被挤到看不见、「知道了」按钮也点不到。
+        //   ⇒ 现在它搬去 createBellColumnEntry 的 DockStack：与首次引导卡同一格、独占一行。
         const Progress = createGoalProgressEntry(React, ctx);
         // ★★ task-176：铃铛**首次出现**时给的一句说明（**只出现一次**）。
         //   ★ 放在**中间这一列**（宽）而不是铃铛那一列（窄）⇒ 长句不会挤扁那一行。
@@ -8739,7 +8895,6 @@ window.__ModuleLoader__.load({
         return function GoalDockEntry(props) {
             const safeProps = (props && typeof props === 'object') ? props : {};
             const children = [
-                h(Banner, { ...safeProps, key: 'interrupt-banner' }),
                 h(Progress, { ...safeProps, key: 'goal-progress' }),
                 h(BellHint, { ...safeProps, key: 'pending-bell-hint' }),
             ];
@@ -11203,7 +11358,10 @@ window.__ModuleLoader__.load({
      * ★ stops = 这一档**拦不拦**：界面靠它让徽章/小字说实话（「会停」↔「只提醒，不停下」）。
      */
     const IDLE_RHYTHM_OPTIONS = Object.freeze([
-        Object.freeze({ id: 'r2-hint2-stop4', label: '第2/3轮提示，第4轮拦截', stops: true }),
+        // ★★ 2026-12-15 用户拍板：第一个档位改成「第3轮提示，第4轮拦截」
+        //   （服务端那一份在 src/idle-guard.js 的 IDLE_RHYTHM_PROFILES —— 那是唯一出处；
+        //   两份必须**逐字相同**，test/lane-settings-cards.test.mjs 有一条断言钉着）。
+        Object.freeze({ id: 'r3-hint1-stop4', label: '第3轮提示，第4轮拦截', stops: true }),
         Object.freeze({ id: 'r3-hint2-stop5', label: '第3/4轮提示，第5轮拦截', stops: true }),
         Object.freeze({ id: 'r4-hint2-stop6', label: '第4/5轮提示，第6轮拦截', stops: true }),
         Object.freeze({ id: 'r3-hint-every-no-stop', label: '第3轮起每轮提示，不拦截', stops: false }),
@@ -11844,7 +12002,7 @@ window.__ModuleLoader__.load({
                     key: 'idle',
                     rowRole: 'stuck-interrupt-idle-row',
                     label: '空转拦截',
-                    desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。',
+                    desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。',
                     dimmed: !interruptEnabled,
                     checkbox: h('input', {
                         'data-role': 'stuck-interrupt-idle-enabled',
@@ -12176,8 +12334,7 @@ window.__ModuleLoader__.load({
         const GoalTabs = createGoalTabs(React);
         // ★ 轮次控制卡片（**独立组件**：输入框状态挂在自己身上，主面板不多挂一个）。
         const StuckCard = createStuckCardSection(React);
-        // ★★ t56：设置页「检测器」卡（**独立组件**：自己的钩子自己挂，不占主面板的钩子位）。
-        const SentinelModeCard = createSentinelModeCard(React);
+        // ★★ t56/t34：设置页「检测器」卡（可切新旧判定的那张）**已删** —— 老判定下架，没有可切的档位。
         // ★★ t56：正式偏差单那块（**独立组件**：展开状态挂在自己身上）。
         const DeviationList = createDeviationList(React);
         // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：抽取模型卡 —— **独立组件**
@@ -14036,12 +14193,21 @@ window.__ModuleLoader__.load({
                 const syncNativeGoalKnown = state
                     && Object.prototype.hasOwnProperty.call(state, 'nativeGoal')
                     && (state.nativeGoal === null || isPlainObject(state.nativeGoal));
+                // ★★★ 0.5.3 真机修复（t24）：面板的徽标与按钮**用同一个判定器、同一份输入**——
+                //   把账本条目（state.entries）也递进去，判定器据此认出「申请完成、等你确认」；
+                //   「已完成」只认账本归约状态（nativeSync.goalState）。面板与输入框左侧那颗按钮
+                //   从此不会一个说「已完成」一个说「进行中」。
                 const sync = formatSyncButtonState(
                     state?.nativeSync,
                     false,
                     null,
                     null,
-                    syncNativeGoalKnown ? { nativeGoal: state.nativeGoal } : null,
+                    {
+                        ...(syncNativeGoalKnown ? { nativeGoal: state.nativeGoal } : {}),
+                        ...(Array.isArray(state?.entries) ? { entries: state.entries } : {}),
+                        // ★★★ t32 中-4：服务端全量权威标志（有它就不扫可能被裁剪的 entries）。
+                        ...(typeof state?.completionPending === 'boolean' ? { completionPending: state.completionPending } : {}),
+                    },
                 );
 
                 // ★★ 2026-11-24：取数失败**不再抢整页**（老式的「失败卡」整块撤了 ——
@@ -14098,23 +14264,35 @@ window.__ModuleLoader__.load({
                 //   输入框左侧的同步按钮上本来就是警告三角（图形那一半），
                 //   这里保留的是**文字**那一半（已同步 / 未同步 / 同步丢了 / 无法同步）。
                 //   2026-11-24 起它挪到「契约详情」页顶部（不再占主视图的一行）。
+                // ★★★ 0.5.3 真机修复（t24）：面板这枚徽标的**文案与配色**也改成跟按钮同一套状态值
+                //   （以前只认 synced / lost / unavailable 三种，其余全写成「未同步」——
+                //    于是「已完成 / 等你确认完成 / 同步已暂停」在面板上全被说成「未同步」，
+                //    而且 done 还是绿色成功色 ⇒ 与输入框左侧按钮两套说法）。
+                const syncBadgeText = sync.state === 'synced'
+                    ? '已同步'
+                    : (sync.state === 'done'
+                        ? '已完成'
+                        : (sync.state === 'awaiting'
+                            ? '等你确认完成'
+                            : (sync.state === 'paused'
+                                ? '同步已暂停'
+                                : (sync.state === 'lost'
+                                    ? '同步丢了'
+                                    : (sync.state === 'unavailable' ? '无法同步' : '未同步')))));
+                const syncBadgeWarn = sync.state === 'lost' || sync.state === 'awaiting' || sync.state === 'paused';
                 const syncBadge = h('span', {
                     key: 'sync',
                     style: {
                         ...badgeStyle,
-                        // ★ 第四态「同步丢了」走**警告色** —— 不许再是绿的「已同步」
+                        // ★ 第四态「同步丢了」/ 等你确认 / 已暂停 走**警告色** —— 不许再是绿的「已同步」
                         //   （按钮那处早就是警告三角了，面板这处不能两套说法）。
-                        color: sync.state === 'lost'
+                        color: syncBadgeWarn
                             ? 'var(--dsw-alias-state-warn-primary)'
                             : (sync.enabled
                                 ? 'var(--dsw-alias-state-success-primary)'
                                 : 'var(--dsw-alias-label-tertiary)'),
                     },
-                }, sync.state === 'synced'
-                    ? '已同步'
-                    : (sync.state === 'lost'
-                        ? '同步丢了'
-                        : (sync.state === 'unavailable' ? '无法同步' : '未同步')));
+                }, syncBadgeText);
                 // ★ 会话级同步开关：这一段**始终**显示（哪怕还没建过原生目标），
                 //   并写清「关掉只停止后续同步，不删除已建好的原生目标」。
                 const syncNote = h('div', { 'data-role': 'sync-note', style: noteStyle },
@@ -14447,6 +14625,13 @@ window.__ModuleLoader__.load({
                             ? 'var(--dsw-alias-state-error-primary)'
                             : 'var(--dsw-alias-state-success-primary)'));
                 const dashboardStatusText = goalStatus.text;
+                // ★★★ 0.5.3（第二块）：**「等你确认完成」**那一句（模型申请了收尾、等你点头）。
+                //   ★ 判据读账本里最新那条完成申请（面板只是读者，权威在账本条目上）。
+                //   ★★★ t32 中-4：优先用服务端按**全量账本**下发的 completionPending 权威标志
+                //     （entries 只留最近 200 条时也不会漏掉「停着等你」）；老服务端没带才退回扫 entries。
+                const dashboardCompletionHint = typeof state?.completionPending === 'boolean'
+                    ? (state.completionPending ? COMPLETION_PENDING_HINT : '')
+                    : completionPendingHintOf(Array.isArray(state?.entries) ? state.entries : []);
                 // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
                 //   ★ 已结案的验收**不在待办里**（formatAcceptanceCounts 已把它们剔出去）。
                 // ★★ UI-3（2026-11-26，用户报障：「验收条在卡片里正确显示了一遍，卡片外又整段
@@ -14945,7 +15130,25 @@ window.__ModuleLoader__.load({
                                     background: dashboardStatusColor,
                                 },
                             }),
-                            h('span', { 'data-role': 'panel-dashboard-status-text' }, dashboardStatusText)),
+                            h('span', { 'data-role': 'panel-dashboard-status-text' }, dashboardStatusText),
+                            // ★★★ 0.5.3（第二块）：「**等你确认完成**」——状态还是「进行中」，
+                            //   但模型在**等你点头**（自动续跑已暂停）⇒ 面板要有一句人话，
+                            //   不然用户看到的与实际发生的对不上。
+                            ...(dashboardCompletionHint === ''
+                                ? []
+                                : [h('span', {
+                                    'data-role': 'panel-dashboard-completion-hint',
+                                    title: '模型已申请收尾，等你确认后才真的完成（自动续跑已暂停）',
+                                    style: {
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        flex: '0 0 auto',
+                                        fontSize: '12px',
+                                        lineHeight: '18px',
+                                        color: 'var(--dsw-alias-state-warn-primary)',
+                                    },
+                                }, dashboardCompletionHint)])),
                         // 进度（3/5 条）。
                         h('span', {
                             'data-role': 'panel-dashboard-progress',
@@ -15347,12 +15550,11 @@ window.__ModuleLoader__.load({
                     //     （三个检测器都在那儿）；「安全闸」卡整张删掉（设计稿里没有它）。
                     //   ★ 「轮次控制」卡带钩子 → 元素**留在原地**（不挪进 settingsOpen 的条件分支）。
                     h(StuckCard, { stuck: state?.stuck ?? null }),
-                    // ★★ t56：设置页**第四张卡「检测器」**——
-                    //   **只有用户能关**（没有自动切换路径）：读一次当前模式（GET 那条路由），
-                    //   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
-                    h(SentinelModeCard, { sessionId: state?.sessionId ?? '' }),
+                    // ★★★ t34：设置页**第四张卡「检测器」（可切新旧判定的那张）已删** ——
+                    //   老判定下架 ⇒ 没有可切的档位。
+                    //   ★ 「只有用户能关」那句口径**没丢**：在设置页底部（`SETTINGS_DETECTOR_NOTE`）。
                     // ★★ v5（0.5.0）/ t37：设置页**新增两张全宽卡**（插话开关 / 安全拦截）。
-                    //   ★ 位置：现有三张卡（抽取模型 / 轮次控制 / 检测器）**之后** ——
+                    //   ★ 位置：现有两张卡（抽取模型 / 轮次控制）**之后** ——
                     //     样稿（docs/ui-preview/v5-preview.html）就是「现有设置在前、新开关在后」。
                     //   ★ 这两张卡**各有自己的「保存」**：保存只写这张卡里的那几类
                     //     （走现有那条按类开关的写回通道：POST injection-toggles）。
@@ -15368,8 +15570,9 @@ window.__ModuleLoader__.load({
                         })
                         : null,
                     // ★★ t45（t40 审查 F3）：设置页**底部**补上样稿里那一句（≤80 字，不是噪音）——
-                    //   「检测器只有你能关，模型侧没有开关」。检测器卡里也有一句（同一件事，
-                    //   样稿就是两处都有）⇒ 用户滚到底也能看到同一句口径。
+                    //   「检测器只有你能关，模型侧没有开关」。
+                    //   ★★ t41：原来还写着「检测器卡里也有一句」—— 那张卡随老判定下架删掉了
+                    //   （设置里已没有可切的判定档位）⇒ 现在这句**只在页面底部**出现。
                     settingsOpen
                         ? h('div', {
                             'data-role': 'settings-detector-note',
@@ -15656,7 +15859,7 @@ window.__ModuleLoader__.load({
         return true;
     }
 
-    /* ══════════════ t56：勾不上诊断 + 检测器开关 + 偏差单展示 ══════════════ */
+    /* ══════════════ t56：勾不上诊断 + 偏差单展示（检测器开关那张卡已随老判定下架删掉 · t41） ══════════════ */
 
     /**
      * 分类 → 面板上的**中文徽标**（人看的那一层）。
@@ -15962,194 +16165,10 @@ window.__ModuleLoader__.load({
                     }, `${step.tool} ｜ ${step.params}`)))))));
     }
 
-    /* ── 检测器开关（设置页那张卡） ─────────────────────────────────── */
-
-    /** 检测模式路由（相对路径，与服务端 src/state-route.js 一致；**不带前导斜杠**）。 */
-    const SENTINEL_MODE_ROUTE = 'api/dsh-goal-contract/sentinel';
-
-    /** 两档模式的中文名。 */
-    const SENTINEL_MODE_LABELS = Object.freeze({ active: '新判定', legacy: '老判定' });
-
-    /** 两档模式的口径说明（卡上给用户看的那一句）。 */
-    const SENTINEL_MODE_HINTS = Object.freeze({
-        active: '新判定：消息处理与空转按新规则判；勾不上会给出诊断与三个下一步。',
-        legacy: '老判定：回到旧规则（消息处理与空转的旧口径），只保留老提示。',
-    });
-
-    /**
-     * 模式 → 给用户看的说法（读不到 / 不认识的值一律当 `active`）。
-     *
-     * @param {any} mode 服务端给的模式。
-     * @returns {{mode: string, label: string, hint: string}} 说法。
-     */
-    function describeSentinelMode(mode) {
-        const key = String(mode ?? '').trim().toLowerCase();
-        const normalized = key === 'legacy' ? 'legacy' : 'active';
-        return {
-            mode: normalized,
-            label: SENTINEL_MODE_LABELS[normalized],
-            hint: SENTINEL_MODE_HINTS[normalized],
-        };
-    }
-
-    /**
-     * 切模式的请求初始化（**POST + JSON**，与服务端那条路由一致）。
-     *
-     * @param {any} mode 要切的模式（`active` / `legacy`）。
-     * @param {string} [sessionId] 会话 id（有就带上，服务端好发投影事件）。
-     * @returns {{method: string, headers: object, body: string}} 请求初始化。
-     */
-    function buildSentinelModeRequestInit(mode, sessionId = '') {
-        const target = String(mode ?? '').trim().toLowerCase() === 'legacy' ? 'legacy' : 'active';
-        const session = String(sessionId ?? '').trim();
-        return {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(session === '' ? { mode: target } : { mode: target, sessionId: session }),
-        };
-    }
-
-    /** 服务端失败码 → 中文原因（面板上要显示的那一句）。 */
-    const SENTINEL_ERROR_REASONS = Object.freeze({
-        'method-not-allowed': '服务端不接受这个请求方式（这次没切）',
-        'cross-origin': '这次切换被拦下了（不是同一个页面发出来的）',
-        'invalid-json': '发给服务端的内容格式不对（这次没切）',
-        'mode-rejected': '只接受「新判定 / 老判定」两档',
-        'sentinel-config-write-failed': '检测模式写不进去（状态目录不可写）—— 这次切换没有生效',
-        'sentinel-unavailable': '服务端现在读不到检测模式',
-        network: '连不上服务端（这次没切）',
-    });
-
-    /**
-     * 失败码 → 中文原因（认不出来就说「这次没切」，**不猜**）。
-     *
-     * @param {any} code 服务端给的 `error`。
-     * @param {string} [fallback] 服务端自己给的中文原因（有就优先用它）。
-     * @returns {string} 中文原因。
-     */
-    function describeSentinelError(code, fallback = '') {
-        const reason = String(fallback ?? '').trim();
-        if (reason !== '') return reason;
-        const key = String(code ?? '').trim();
-        return SENTINEL_ERROR_REASONS[key] ?? '这次没切（服务端没给出原因）';
-    }
-
-    /**
-     * 设置页「检测器」那张卡（**独立组件**：自己的钩子自己挂）。
-     *
-     * ★ **只有用户能关**：卡上没有任何自动切换 —— 读一次当前模式（GET），
-     *   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
-     *
-     * @param {any} React 假/真 React。
-     * @returns {any} 组件。
-     */
-    function createSentinelModeCard(React) {
-        const h = React.createElement;
-        const { useEffect, useState } = React;
-        function SentinelModeCard(props) {
-            const sessionId = String(props?.sessionId ?? '');
-            const [mode, setMode] = useState('active');
-            const [known, setKnown] = useState(false);
-            const [busy, setBusy] = useState(false);
-            const [error, setError] = useState('');
-            useEffect(() => {
-                let cancelled = false;
-                (async () => {
-                    try {
-                        const response = await fetch(SENTINEL_MODE_ROUTE, { method: 'GET' });
-                        if (!response || response.ok !== true) return;
-                        const payload = await response.json();
-                        if (cancelled) return;
-                        const described = describeSentinelMode(payload?.sentinel?.mode);
-                        setMode(described.mode);
-                        setKnown(true);
-                    } catch {
-         // degrade: ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
-                        // ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
-                    }
-                })();
-                return () => { cancelled = true; };
-            }, []);
-            const switchTo = async (next) => {
-                if (busy) return;
-                setBusy(true);
-                setError('');
-                try {
-                    const response = await fetch(SENTINEL_MODE_ROUTE, buildSentinelModeRequestInit(next, sessionId));
-                    const payload = response && typeof response.json === 'function' ? await response.json() : null;
-                    if (!response || response.ok !== true) {
-                        setError(describeSentinelError(payload?.error, payload?.reason));
-                        return;
-                    }
-                    const described = describeSentinelMode(payload?.sentinel?.mode);
-                    setMode(described.mode);
-                    setKnown(true);
-                } catch {
-         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    setError(describeSentinelError('network'));
-                } finally {
-                    setBusy(false);
-                }
-            };
-            const described = describeSentinelMode(mode);
-            return h('div', {
-                'data-role': 'sentinel-card',
-                className: 'gb-card',
-                style: {
-                    boxSizing: 'border-box',
-                    border: '1px solid var(--dsw-alias-border-l2)',
-                    borderRadius: '10px',
-                    background: 'var(--dsw-alias-bg-module-platform)',
-                    padding: '12px 14px',
-                    minWidth: '0',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                },
-            },
-                h('h3', { 'data-role': 'sentinel-card-title', style: { margin: '0', fontSize: '13px' } }, '检测器'),
-                h('div', { 'data-role': 'sentinel-card-mode', style: { color: 'var(--dsw-alias-label-primary)' } },
-                    `当前模式：${described.label}${known ? '' : '（还没读到，按新判定处理）'}`),
-                h('div', {
-                    'data-role': 'sentinel-card-hint',
-                    style: { color: 'var(--dsw-alias-label-secondary)' },
-                }, described.hint),
-                h('div', { 'data-role': 'sentinel-card-actions', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-                    h('button', {
-                        'data-role': 'sentinel-card-switch',
-                        'data-mode': described.mode === 'active' ? 'legacy' : 'active',
-                        type: 'button',
-                        disabled: busy,
-                        onClick: () => switchTo(described.mode === 'active' ? 'legacy' : 'active'),
-                        style: {
-                            border: '1px solid var(--dsw-alias-border-l2)',
-                            borderRadius: '8px',
-                            padding: '4px 10px',
-                            background: 'var(--dsw-alias-bg-module-platform)',
-                            color: 'var(--dsw-alias-label-primary)',
-                            cursor: busy ? 'default' : 'pointer',
-                        },
-                    }, described.mode === 'active' ? '切到老判定' : '切到新判定')),
-                // ★★ v5（0.5.0）/ t37：检测器这张卡**只说明「只有你能关」**——
-                //   轮次控制 / 自动续跑 / 空转拦截是**用户**的开关，**模型侧没有开关**。
-                //   ★ 这里**不许**出现任何勾选框（模型能拨的开关一个都不许有）。
-                h('div', {
-                    'data-role': 'sentinel-card-note',
-                    style: {
-                        fontSize: '12px',
-                        lineHeight: '18px',
-                        color: 'var(--dsw-alias-label-tertiary)',
-                    },
-                }, '轮次控制 / 自动续跑 / 空转拦截：只有你能关，模型侧没有开关。'),
-                error === ''
-                    ? null
-                    : h('div', {
-                        'data-role': 'sentinel-card-error',
-                        style: { color: 'var(--dsw-alias-state-error-primary)' },
-                    }, error));
-        }
-        return SentinelModeCard;
-    }
+    // ★★★ t34：老判定（legacy）已下架 ⇒ 设置页那张「检测器」卡（切「新判定 / 老判定」）**整张删掉**。
+    //   现在只有一套判定，没有可切的东西 ⇒ 留着那张卡只会让人以为「还能切回去」。
+    //   ★ 「检测器只有你能关，模型侧没有开关」那句口径**没丢** —— 移到设置页底部
+    //   （`SETTINGS_DETECTOR_NOTE`，见下面那张卡区）。
 
     /* ── v5（0.5.0）/ t37：设置页的两张开关卡（插话开关 / 安全拦截） ───────────────── */
 
@@ -16299,9 +16318,10 @@ window.__ModuleLoader__.load({
     /**
      * 设置页**底部**那一句（与样稿逐字一致）：检测器只有用户能关，模型侧没有开关。
      *
-     * ★ 为什么页面底部也有一句（检测器卡里已经有一句）：样稿
-     *   （docs/ui-preview/v5-preview.html）**两处都有**（卡内一句 + 页面底部一句）
-     *   ⇒ 这里照抄样稿，用户滚到底也能看到同一句。
+     * ★ 为什么页面底部有这一句：设置页里跟「判定/拦截」有关的**开关都在「轮次控制」那张卡**
+     *   （空转拦截、轮次上限、自动续跑）⇒ 这一句是给整页一个总口径。
+     *   ★★ t41：原来这里写着「检测器卡里已经有一句」—— 那张可切判定档位的卡随老判定下架删掉了
+     *   ⇒ 现在这句**只在页面底部**出现（不删：它说的是**仍然在用**的能力）。
      * ★ **≤80 字**（总纲 §5.3 的既定口径）⇒ 不是噪音。
      *
      * @type {string}

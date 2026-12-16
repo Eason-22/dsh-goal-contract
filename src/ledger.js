@@ -155,6 +155,25 @@ export const LEDGER_KINDS = Object.freeze(['declare', 'amend', 'ack', 'milestone
 export const LEDGER_STATE_KINDS = Object.freeze(['complete', 'pause']);
 
 /**
+ * 账本条目的**完成申请 / 恢复**类型（0.5.3 第二块新增；与状态事件分开列）。
+ *
+ * ★ 为什么单独一个数组（不并进 {@link LEDGER_STATE_KINDS}）：
+ *   状态事件是「**已经**发生的状态变化」（完成 / 暂停）；
+ *   这两条是「**流程**的两步」——「申请完成（还没确认）」与「恢复（重新激活）」。
+ *   分开列，读侧就能一眼分清「目标真的完成了」与「只是在等用户点头」。
+ *
+ * - `complete-requested`：模型**申请**完成（用户还没确认）⇒ 状态仍是「进行中」。
+ * - `restart`：已完成的目标被**重新激活**为「进行中」（恢复**不需要**用户确认）。
+ *
+ * ★ 两条都**不改契约**（contractOfEntries 只认 declare / amend）——
+ *   契约四段一个字都不动，动的只是「这个目标现在处于什么状态」。
+ */
+export const LEDGER_LIFECYCLE_KINDS = Object.freeze(['complete-requested', 'restart']);
+
+/** `complete-requested` 的**申请状态**取值（写在条目的 `request.status` 里）。 */
+export const COMPLETION_REQUEST_STATUSES = Object.freeze(['pending', 'declined']);
+
+/**
  * 账本条目的**验收勾选**类型（`accept`）。
  *
  * ★ 为什么是账本条目、而不是另存一份状态文件：
@@ -1040,6 +1059,14 @@ export const LEDGER_ALL_KINDS = Object.freeze([
     //     在模块求值阶段展开会踩 TDZ（`Cannot access before initialization`，实测踩过）。
     //     唯一真相仍是常量本身（枚举 schema、测试都引用它），这里只是同一份取值。
     'round',
+    // ★★★ 0.5.3（第二块）：**完成申请 / 恢复**这两条生命周期留痕。
+    //   · `complete-requested` —— 模型调用 goal_lifecycle(action:"complete") 但**用户还没确认**：
+    //     目标状态**保持「进行中」**，只是标成「等你确认完成」并暂停自动续跑。
+    //     ★ 它**不是完成**：不写完成记录、不结原生目标（否则「没确认就完成」＝失败当成功）。
+    //   · `restart` —— 已完成的目标被**重新激活**为「进行中」（恢复**不需要**用户确认）。
+    //   ★ 两条都**不参与**契约归约（contractOfEntries 只认 declare / amend），
+    //     所以老账本语义一个字不变。
+    ...LEDGER_LIFECYCLE_KINDS,
 ]);
 
 
@@ -1104,7 +1131,9 @@ export function isGoalState(value) {
  *   - `declare` / `amend` → `active`（**重新开工** = 回到进行中）；
  *   - `complete` → `complete`；
  *   - `pause` → `paused`；
- *   - `ack` / `milestone` → **不改状态**（记一笔进展 ≠ 目标变了）。
+ *   - `ack` / `milestone` → **不改状态**（记一笔进展 ≠ 目标变了）；
+ *   - `restart` → `active`（**恢复**一个已完成的目标 = 重新激活；0.5.3 起免用户确认）；
+ *   - `complete-requested` → **不改状态**（用户还没点头 ⇒ 目标仍是「进行中」）。
  *
  * ★ 脏数据口径（白名单外的值一律丢弃，**不许炸**）：
  *   - 未知 kind → 跳过（不改状态）；
@@ -1136,6 +1165,12 @@ export function reduceGoalState(entries) {
         if (kind === 'declare' || kind === 'amend') next = 'active';
         else if (kind === 'complete') next = 'complete';
         else if (kind === 'pause') next = 'paused';
+        // ★★★ 0.5.3（第二块）：**恢复**（kind='restart'）⇒ 状态回到「进行中」。
+        //   ★ 用户原话（2026-12-15）：「目标的恢复不需要用户确认」——
+        //     所以恢复是一条**状态事件**（重新激活），不是契约变更。
+        //   ★ `complete-requested`（申请完成）**不参与**这里的归约 ——
+        //     用户还没点头时目标**仍是「进行中」**（只是标成「等你确认完成」）。
+        else if (kind === 'restart') next = 'active';
         if (next === null) continue;
         // ★ 走到这里说明见到了一条「能定义目标」的条目（declare/amend/complete/pause）。
         //   只认 declare/amend 为「建过目标」：complete/pause 理论上不会先于 declare 出现，
@@ -1191,6 +1226,8 @@ export function waitingHumanReasonOf(entry) {
  * 读侧：这个目标**现在还在等你拍板**吗？
  *
  * ★ 口径（**从后往前扫，先遇到谁算谁** —— 这个顺序是行为的一部分）：
+ *   - 先遇到 `complete-requested`（且申请仍是 pending）
+ *     ⇒ **在等你确认完成**（waiting:true；0.5.3 新增 —— 自动续跑因此暂停）；
  *   - 先遇到 `declare` / `amend` / `accept` / `complete` 中任意一条
  *     ⇒ 有人重新开工或已经收尾 ⇒ **不算还在等你拍板**（waiting:false）；
  *   - 先遇到带 {@link WAITING_HUMAN_MARK} 的 pause ⇒ **正在等你拍板**（waiting:true）；
@@ -1208,8 +1245,38 @@ export function waitingHumanOf(entries) {
             const entry = list[i];
             if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
             const kind = String(entry.kind ?? '');
+            // ★★★ 0.5.3（第二块）：**「等你确认完成」也是一种「等你拍板」** ——
+            //   模型申请完成（用户还没点头）⇒ 目标停在这里、**自动续跑暂停**（不烧 token），
+            //   跟「二审说这条得你来定」走的是**同一条**停机机制（同一个 WAITING_HUMAN_MARK 家族）。
+            //
+            // ★★★ **遇到第一条 complete-requested 就按它的 request.status 决定，并立刻停止扫描**
+            //   （0.5.3 第二轮修复）：`declined`（用户说还没完）⇒ **waiting:false + 立刻 return**。
+            //   ★ 以前这里对非 pending 一律 `continue` ⇒ 扫描会**继续往前找**，
+            //     于是「先申请（pending）→ 用户说还没完（declined）」这条真实序列里，
+            //     会翻到**更早那条 pending** ⇒ 判成「还在等你」⇒ **用户拒绝了目标却还停着**
+            //     （自动续跑不恢复 = 目标卡死）。现在按**最新那一条**说话。
+            if (kind === 'complete-requested') {
+                const request = entry.request && typeof entry.request === 'object' ? entry.request : null;
+                if (String(request?.status ?? '') === 'pending') {
+                    const rawAt = entry.at;
+                    const stamp = typeof rawAt === 'number'
+                        ? rawAt
+                        : (typeof rawAt === 'string' && rawAt.trim() !== '' ? Number(rawAt) : NaN);
+                    return {
+                        at: Number.isFinite(stamp) ? stamp : null,
+                        reason: String(entry.reason ?? '').trim(),
+                        waiting: true,
+                    };
+                }
+                // ★ 不是 pending（declined / 脏数据）⇒ 不等了，**立刻 return**（不再往前找）。
+                return { at: null, reason: '', waiting: false };
+            }
             // ★ 先遇到「后来者」就是后来者说了算 —— 直接判「不用等了」。
             if (kind === 'declare' || kind === 'amend' || kind === 'accept' || kind === 'complete') {
+                return { at: null, reason: '', waiting: false };
+            }
+            // ★★★ 0.5.3：**恢复**（restart）= 重新开工 ⇒ 也不再等（跟 declare / amend 同一口径）。
+            if (kind === 'restart') {
                 return { at: null, reason: '', waiting: false };
             }
             if (kind !== 'pause') continue;
@@ -1231,6 +1298,62 @@ export function waitingHumanOf(entries) {
     } catch {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         return { at: null, reason: '', waiting: false };
+    }
+}
+
+/**
+ * 读侧：这个目标**现在还在等用户确认完成**吗？（0.5.3 新增）
+ *
+ * ★ 口径（**从后往前扫，先遇到谁算谁** —— 与 {@link waitingHumanOf} 同一把尺）：
+ *   - 先遇到 `complete` ⇒ 已经真的完成了 ⇒ 没有待确认的申请；
+ *   - 先遇到 `restart` ⇒ 目标被恢复了 ⇒ 之前的申请作废；
+ *   - 先遇到 `complete-requested` ⇒ 看它的 `request.status`：
+ *     `pending` ⇒ **还在等**（自动续跑暂停中）；`declined` ⇒ 用户说还没完 ⇒ 不等了。
+ *   - 一条都没有 ⇒ 从来没申请过完成。
+ *
+ * ★ 纯函数：不读写盘、不调模型、不改入参、**绝不抛错**。
+ *
+ * @param {any[]} entries 账本条目（时间正序）。
+ * @returns {{pending: boolean, status: string, at: number, reason: string, by: string, requestReason: string, requestSummary: string}}
+ */
+export function completionRequestOf(entries) {
+    const empty = {
+        pending: false,
+        status: '',
+        at: 0,
+        reason: '',
+        by: '',
+        requestReason: '',
+        requestSummary: '',
+    };
+    try {
+        const list = Array.isArray(entries) ? entries : [];
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+            const entry = list[i];
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+            const kind = String(entry.kind ?? '');
+            if (kind === 'complete') return { ...empty, status: 'confirmed' };
+            if (kind === 'restart') return { ...empty, status: 'restarted' };
+            if (kind !== 'complete-requested') continue;
+            const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
+                ? entry.request
+                : {};
+            const status = String(request.status ?? 'pending');
+            const stamp = Number(entry.at);
+            return {
+                pending: status === 'pending',
+                status,
+                at: Number.isFinite(stamp) ? stamp : 0,
+                reason: String(entry.reason ?? '').trim(),
+                by: String(entry.by ?? '').trim(),
+                requestReason: String(request.reason ?? '').trim(),
+                requestSummary: String(request.summary ?? '').trim(),
+            };
+        }
+        return empty;
+    } catch {
+        // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+        return empty;
     }
 }
 
@@ -3272,6 +3395,12 @@ function readJsonlEntries(file) {
  *   中途崩了 / 写坏了 ⇒ 只留一个临时目录（下次启动会重试迁移），**绝不会**留半截账本
  *   （半截账本会让下一次启动误判成「已迁移」，那比迁移失败更危险）。
  *
+ * ★★ t35（低-7）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：分片目录 `ledger/` 一旦存在 ⇒ 调用方**根本不会调**这一段
+ *     （调用方只在「目录不在、整本 `ledger.json` 在」时才调）⇒ **新机器永远走不到**；
+ *   · **何时可删**：等所有还在用单文件账本的机器都迁完（`ledger/` 已建好），
+ *     这一段连同单文件读的兼容分支一起删；**老的 `ledger.json` 不要删**（它是冻结快照）。
+ *
  * @param {{file: string, dir: string, logger?: any}} options
  *   file=整本账本 JSON 的路径；dir=分片目录（迁移成功后它才第一次出现）。
  * @returns {{goals: number, sampled: number}} 迁移统计（目标数、抽样核对数）。
@@ -3591,7 +3720,8 @@ function safeTable(domain, name) {
  *   currentRevision: (goalId: string) => Promise<number>,
  *   lastVisibleAt: (goalId: string) => number,
  *   state: (goalId: string) => Promise<{state: string, at: number|null, reason: string, by: string}>,
- *   contractsSnapshot: () => Promise<Map<string, Contract>>,
+ *   contractsSnapshot: () => Promise<Map<string, Contract>|null>,
+ *   contractsSnapshotSync: () => Map<string, Contract>|null,
  * }}
  */
 export function createLedger(port, { logger = console } = {}) {
@@ -3923,15 +4053,19 @@ export function createLedger(port, { logger = console } = {}) {
          *   - 没有契约（null）或**空契约**（四段都空）都不进快照 ——
          *     空契约等于「还没声明」，进了快照反而会让守卫以为「有契约但很空」。
          *
-         * 端口不支持枚举时（domain-table 形态返回 null）→ 返回**空 Map**，不抛错。
+         * 端口不支持枚举时（domain-table 形态返回 null）→ 返回 **null**
+         *   （=「这个账本枚举不了」，**不是**「账本里没有契约」），不抛错。
+         *   ★ 与同步那条**同一个口径**（见 {@link ledger.contractsSnapshotSync}）。
          *
-         * @returns {Promise<Map<string, Contract>>}
+         * @returns {Promise<Map<string, Contract>|null>} null = 不可枚举（不是「没有契约」）。
          */
         async contractsSnapshot() {
             const snapshot = new Map();
-            if (typeof port.listGoalIds !== 'function') return snapshot;
+            if (typeof port.listGoalIds !== 'function') return null;
             const ids = await port.listGoalIds();
-            if (!Array.isArray(ids) || ids.length === 0) return snapshot;
+            // null = 端口明说「不支持枚举」（domain-table 形态）⇒ 与「真的没有」不可区分 ⇒ null。
+            if (!Array.isArray(ids)) return null;
+            if (ids.length === 0) return snapshot;
             for (const rawId of ids) {
                 const id = goalIdOf(rawId);
                 const contract = await ledger.read(id);
@@ -3956,15 +4090,26 @@ export function createLedger(port, { logger = console } = {}) {
          *   - 别的会话的条目（goalId 不匹配）由 ownedEntries 挡掉，不串；
          *   - 没有契约（null）或**空契约**（四段都空）都不进快照。
          *
-         * 端口不支持同步枚举时（domain-table 形态返回 null）→ 返回**空 Map**，不抛错。
+         * ★★★ t31（F1）：**「枚举不了」与「真的没有」必须能分开** ——
+         *   端口的 `snapshotSync()` 返回 null（domain-table 形态：域里的表只有 get/put，
+         *   列不出所有键）⇒ 这个账本**枚举不了**。以前这里一律返回**空 Map**，
+         *   调用方（目标变更闸）分不出「枚举不了」与「账本里确实没有契约」
+         *   ⇒ 把它当成「首次 declare」⇒ 放行了一次本该被拒的重复 declare。
+         *   现在按**账本已有的约定**（`listGoalIds()` 与 `port.snapshotSync()` 都用 null
+         *   表示「这个端口不支持枚举」）返回 **null**；
+         *   **空 Map 继续表示「枚举到了，确实没有契约」** —— 两者的区别由调用方必须自己认。
+         *   （调用方三处：src/index.js 的 knownSessionIds / 挂载预热 / 目标变更闸。）
          *
-         * @returns {Map<string, Contract>}
+         * @returns {Map<string, Contract>|null} null = 这个账本**不可枚举**（不是「没有契约」）。
          */
         contractsSnapshotSync() {
-            const snapshot = new Map();
-            if (typeof port.snapshotSync !== 'function') return snapshot;
+            // 端口压根没有同步枚举能力 ⇒ 与「枚举了但列不出键」同义 ⇒ null。
+            if (typeof port.snapshotSync !== 'function') return null;
             const raw = port.snapshotSync();
-            if (!raw || typeof raw !== 'object') return snapshot;
+            // null = 端口明说「不支持枚举」（domain-table 形态）⇒ 与「没有契约」不可区分 ⇒ null。
+            if (raw === null || raw === undefined) return null;
+            if (typeof raw !== 'object') return null;
+            const snapshot = new Map();
             for (const [rawId, entries] of Object.entries(raw)) {
                 const id = goalIdOf(rawId);
                 const contract = contractOfEntries(id, entries);
@@ -4323,6 +4468,12 @@ export const LEDGER_KIND_EXTRA_FIELDS = Object.freeze({
     //     （以前一律 `{...value}` 展开 → 数组被摊成带数字键的对象），所以这里登记完
     //     读回来仍是数组。
     'acceptance-replaced': Object.freeze(['lostCount', 'lostTitles', 'lostItems', 'droppedCount', 'droppedTitles', 'voided', 'voidedItems']),
+    // ★★★ 0.5.3（第二块）：**完成申请**的载荷（kind='complete-requested'）。
+    //   `request` = { status: 'pending' | 'declined', reason, summary, at, by }
+    //   —— status='pending' 表示「还在等用户点头」（目标停在这里，自动续跑暂停）；
+    //      status='declined' 表示「用户说还没完」（目标继续进行中，自动续跑恢复）。
+    //   ★ 不登记就会被归一化丢掉（写入端带了 request 读回来是 undefined —— 本文件 471 行记的同型坑）。
+    'complete-requested': Object.freeze(['request']),
 });
 
 /** 契约的稳定文本（只取 objective + 验收段，**不含时间戳/修订号/随机量**）。 */

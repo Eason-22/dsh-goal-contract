@@ -30,14 +30,25 @@ const GOAL = 's-phase';
 const EXEC = { agent: { session: { id: GOAL } } };
 const REASON = '把目标收尾，顺便验证 phase 留痕';
 
-const makeTools = (ledger) => buildGoalToolDefinitions({
+const makeTools = (ledger) => {
+  // ★★★ t32（高-1）：没接确认通道时 complete 只申请完成（fail-closed）⇒ 造一个「先申请、用户点头后才完成」的通道；
+  //   需要「已完成」前置的用例调用 complete 两次（第一次申请，第二次已确认）。
+  let __confirmN = 0;
+  return buildGoalToolDefinitions({
     downgradeApproved: async () => true,
-  ledger,
-  syncNativeGoal: async () => '原生目标已同步',
-  approvalLookup: () => null,
-  onApprovalMissing: () => {},
-  notifyContractChanged: () => {},
-});
+    ledger,
+    syncNativeGoal: async () => '原生目标已同步',
+    approvalLookup: () => null,
+    onApprovalMissing: () => {},
+    notifyContractChanged: () => {},
+    confirmCompletion: async () => {
+      __confirmN += 1;
+      return __confirmN === 1
+        ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+        : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+    },
+  });
+};
 
 const phasesOf = async (ledger) => (await ledger.history(GOAL)).filter((entry) => entry.kind === 'phase');
 
@@ -95,7 +106,8 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   assert.equal(String(bornPhases[0].to ?? ''), 'active', '★ 诞生后是 active');
   assert.match(String(bornPhases[0].reason), /无 → active/u, '★ 理由写「无 → active」，不许留空白箭头');
 
-  const done = await complete.execute({ action: 'complete', reason: REASON }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);   // 第一次：申请完成（还没人答复）
+  const done = await complete.execute({ action: 'complete', reason: REASON }, EXEC);   // 第二次：用户确认 ⇒ 真的完成
   assert.equal(done.ok, true, `标完成必须成功（实际：${done.message}）`);
 
   const phases = await phasesOf(ledger);
@@ -117,6 +129,7 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   const amend = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '诞生一条 + 完成时记一条');
 
@@ -141,6 +154,7 @@ test('★★ 反证：complete 之后又 complete（状态没变）不许再记�
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
   await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: '再确认一次已完成' }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '★★ phase 没变就不许加记录（诞生 1 + 首次完成 1）');

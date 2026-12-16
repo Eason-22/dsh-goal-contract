@@ -140,10 +140,19 @@ test('★ 引导卡搬到输入框上方那一行：面板里不再渲染它、d
     assert.equal(typeof column.type, 'function', '★ 那一段里是一个组件');
     const columnOut = column.type(column.props);
     const columnKids = Array.isArray(columnOut.children) ? columnOut.children : [];
-    const entryElement = columnKids.find(
+    // ★★ D-20261214-7572：告警条与引导卡现在共**同一格**（data-role=goal-dock-stack）⇒
+    //   那一格是那一行网格里**独占一行**（跨全部三列、坐第二行）的那一块。
+    const stackElement = columnKids.find(
+        (one) => typeof one.type === 'function' && one.type.name === 'DockStack',
+    );
+    assert.ok(stackElement, '★ 那一段里挂着「告警条 + 引导卡」那一格（独占一行的那块）');
+    dockHarness.reset();
+    const stackOut = stackElement.type(stackElement.props);
+    const stackKids = Array.isArray(stackOut.children) ? stackOut.children : [];
+    const entryElement = stackKids.find(
         (one) => typeof one.type === 'function' && one.type.name === 'OnboardingDockEntry',
     );
-    assert.ok(entryElement, '★ 那一段里挂着引导入口（独占一行的那块）');
+    assert.ok(entryElement, '★ 那一格里有引导入口（与告警条共用的那一格）');
     dockHarness.reset();
     const entryOut = entryElement.type(entryElement.props);
     const entryKids = Array.isArray(entryOut.children) ? entryOut.children : [];
@@ -165,11 +174,25 @@ test('★ 引导卡搬到输入框上方那一行：面板里不再渲染它、d
 
 test('★ 引导卡在 dock 行里**独占一行**（跨全部三列、坐第二行），不挤进那三段里', () => {
     const css = GOAL_CONTRACT_CSS;
-    const start = css.indexOf('.gb-dock-row-v2 [data-role="onboarding-card"]{');
-    assert.ok(start >= 0, '★ 样式表里有引导卡那条规则（它得自己占一行）');
-    const block = css.slice(start, css.indexOf('}', start));
-    assert.match(block, /grid-column:\s*1 \/ -1/, '★ 引导卡跨全部三列（不占任何一列）');
-    assert.match(block, /grid-row:\s*2/, '★ 引导卡坐在第二行（那一行本来就是空的）');
+    // ★★ D-20261214-7572：占行的那一格现在是 **goal-dock-stack**（告警条与引导卡共用它）
+    //   ⇒ 引导卡**自己**不再写 grid 定位（它只是那一格里的一个普通块、满宽）。
+    const stackStart = css.indexOf('.gb-dock-row-v2 [data-role="goal-dock-stack"]{');
+    assert.ok(stackStart >= 0, '★ 样式表里有 goal-dock-stack 那条规则（它得自己占一行）');
+    const stackBlock = css.slice(stackStart, css.indexOf('}', stackStart));
+    assert.match(stackBlock, /grid-column:\s*1 \/ -1/, '★ 那一格跨全部三列（不占任何一列）');
+    assert.match(stackBlock, /grid-row:\s*2/, '★ 那一格坐在第二行（那一行本来就是空的）');
+
+    // ── 引导卡自己：不再写 grid 定位（那是**网格项**的写法，搬到 flex 子项上就是死代码），
+    //    但**满宽**：外层是 flex 列 ⇒ flex 容器默认 align-items:stretch ⇒ 交叉轴本来就拉满，
+    //    width:100% 是显式兜底。──
+    const cardStart = css.indexOf('.gb-dock-row-v2 [data-role="onboarding-card"]{');
+    assert.ok(cardStart >= 0, '★ 样式表里有引导卡那条规则');
+    const cardBlock = css.slice(cardStart, css.indexOf('}', cardStart));
+    assert.doesNotMatch(cardBlock, /grid-column/, '★★ 引导卡自己不再写 grid 定位（占行是外层那一格的活）');
+    assert.doesNotMatch(cardBlock, /grid-row/, '★★ 引导卡自己不再写 grid 定位');
+    assert.match(cardBlock, /width:\s*100%/, '★★ 引导卡满宽（flex 默认 stretch 本来就拉满；这条是显式兜底）');
+    assert.match(cardBlock, /margin:\s*0/, '★★ 引导卡 margin:0（间距统一交给外层那一格的 gap:8px）');
+
     // ★ 三列定义与第三行（抽屉那行 0px）一个字没动。
     const gridStart = css.indexOf('.gb-dock-row-v2{');
     const gridBlock = css.slice(gridStart, css.indexOf('}', gridStart));

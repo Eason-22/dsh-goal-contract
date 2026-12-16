@@ -325,8 +325,8 @@ test('★ lane-settings-cards ⑥：「空转拦截」那一行与另外三项�
     assert.ok(texts.includes('空转拦截'), '★ 那一行显示的名字是「空转拦截」');
     assert.ok(!texts.includes('空转哨兵'), '★ 设置页里不再显示「空转哨兵」');
     assert.ok(
-        texts.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。'),
-        '★ 说明逐字（用户 2026-12-06 定稿）',
+        texts.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。'),
+        '★ 说明逐字（用户 2026-12-06 定稿 + 2026-12-15 末尾加的那一句）',
     );
     // ⑤ 名称下面**只有一行**说明（名称 + 说明 = 两段文字，没有第二行）。
     const column = idleRow.children[0].children[1];
@@ -343,7 +343,8 @@ test('★ lane-settings-cards ⑥：「空转拦截」那一行与另外三项�
     assert.deepEqual(
         optionTexts,
         [
-            '第2/3轮提示，第4轮拦截',
+            // ★★ 2026-12-15 用户拍板：第一个档位改成「第3轮提示，第4轮拦截」。
+            '第3轮提示，第4轮拦截',
             '第3/4轮提示，第5轮拦截',
             '第4/5轮提示，第6轮拦截',
             '第3轮起每轮提示，不拦截',
@@ -474,9 +475,11 @@ test('★ lane-settings-cards ⑨：空转拦截的勾选框**真生效**（写�
         await handler(req, res);
         return { statusCode: res.statusCode, payload: JSON.parse(body) };
     };
+    // ★ t41：`confirmation` 只剩 `'structural'`（结构判据确认）与 `'none'`（没确认）——
+    //   老引擎那个 `'model'` 值已随老引擎删除。
     const idleVerdict = {
         idle: true,
-        confirmation: 'model',
+        confirmation: 'structural',
         codeEvidence: { hasEvidence: true },
     };
     try {

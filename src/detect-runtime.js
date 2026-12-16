@@ -17,8 +17,8 @@
  *      **绝不能让宿主这一轮崩掉**（施工总纲 §6.3 原话）。
  *   ③ **注入权唯一**：本层**只产出注入文本**，注入动作由接线层（`src/index.js`）执行；
  *      并且通过**注入门**保证「同一时刻最多一个来源注入」（见下）。
- *   ④ **模式只读**：本层只**读** `mode`，**不自己改** —— 切换由 `src/index.js`
- *      与 HTTP 路由负责（用户可切回老检测）。
+ *   ④ **只有一种判定**：老判定（legacy）已下架（2026-12-16 用户拍板）——
+ *      本层**就是**唯一那套判定，**没有模式开关、没有第二档**。
  *   ⑤ **节奏用老口径**：注入节奏一律走**老** `decideIdleAction` + 用户现有的
  *      `idle-rhythm.json`（默认档 = 第 3/4 轮提示、第 5 轮拦截）。
  *      **不**用 `decideIdleV2Action` 再算一遍（否则提示会算两遍）。
@@ -26,19 +26,19 @@
  *   ⑥ **不落原文**：活动对象里只有指纹（`src/activity.js` 的硬约束），
  *      本层也**不**把原文写进审计（审计里只有指纹编成的稳定 token 与计数）。
  *
- * ── 两种模式（施工总纲 §5.2）───────────────────────────────────────────────
- *   · `active`（**用户拍板的默认**）：**新判定注入**；老检测器在本层注入时必须让路。
- *   · `legacy`（用户可切回的老口径）：**新判定只记录审计，不注入**；
- *      老检测器照旧由 `src/index.js` 注入。
- *   ⇒ 两种模式**同一时刻最多一个来源注入**（注入门保证）。
+ * ── 只有一种判定（老判定 legacy 已下架 · 2026-12-16 用户拍板）────────────────
+ *   · **新判定注入**；接线层（`src/index.js`）注入别的东西时必须让路。
+ *   · 老判定那一侧**已经整个删掉了**（引擎、设置开关、模式路由、界面入口都没了）——
+ *     现在**只剩这一套判定**。
+ *   ⇒ 同一时刻最多一个来源注入（注入门保证）。
  *
  * ── 注入门（同一时刻最多一个来源注入）────────────────────────────────────
  *   门按**会话**记一个「本回合的注入归属」（`sessionId` → `{source, turnId}`）。
  *   · 本层要注入时先 `claim('sentinel')`；
- *   · 接线层要注入**老**检测器的文本时，先问 `noteInjection(sessionId, 'legacy')`，
+ *   · 接线层要注入**别的**文本时，先问 `noteInjection(sessionId, source)`，
  *     返回 `false` 就**不许注入**（已经有人注入了）。
  *   · 归属按**回合**（turnId）算：换回合就换人 —— 上一回合是谁注入的不影响这一回合。
- *   ⇒ 无论「老检测器先注入」还是「新检测先注入」，都不会出现两条提醒同时插进会话。
+ *   ⇒ 不管谁先注入，都不会出现两条提醒同时插进会话。
  *
  *   ★★ **回合绑定规则**（t54 复审 F2 修 —— 这一层**自己**兜住，不靠接线兜）：
  *     归属一律按**运行层自己知道的当前回合**算；调用方说的回合号对不上就**拒绝**：
@@ -118,14 +118,12 @@
  *   ```json
  *   {"at":1730000000000,"sessionId":"...","turnNo":7,"kind":"message","layer":0,
  *    "verdict":"reminder","evidence":["body"],"action":"inject",
- *    "mode":"active","reason":"……"}
+ *    "reason":"……"}
  *   ```
  *   · `kind` —— `message`（消息生命周期判定）/ `idle`（空转判定）；**一次回合两行**。
  *   · `turnNo` —— 这一行的回合号（离线回放按回合对齐用；原来只能靠 `at` 猜）。
  *   · `action` —— `message` 行：`inject`（提醒被注入）/ `skip`（有提醒但注入门被占）/
  *     `none`（没有提醒）；`idle` 行：老节奏的动作（`continue`/`hint`/`escalate`/`stop`）。
- *   · `mode` —— `active` / `legacy`；`legacy` 下 `idle` 行的动作只代表「判定结论」，
- *     **不代表注入了**（判定与注入是两件事，别混）。
  *   · `evidence` —— 命中的证据键（`message` 行）/ 证据描述（`idle` 行）。
  *   ★ **「已注入」只写在真正注入的那一行**（t54 复审 F1）：一次回合**只注入一条**
  *     （消息提醒优先于空转提示），所以另一行必须写清「本回合注入的是另一条」——
@@ -140,10 +138,10 @@
  * ── 接线契约（`src/index.js` 照抄就能接上）────────────────────────────────
  *   ★ **真实接线长这样**（`src/index.js` 里就是这么接的，别照着旧例子写）：
  *     · **pre-step**（每个模型步）：先 `onUserMessage`（开回合 + 记用户原话），
- *       之后老检测器要注入时**先问门** `noteInjection(sessionId,'legacy')`；
+ *       之后别的来源要注入时**先问门** `noteInjection(sessionId, source)`；
  *     · **turn-stopping**（回合结束）：`onTurnEnd` 跑判定，产出一条待注入文本；
  *     · **pre-step 的下一步**：把上一回合判出来的文本注入进去。
- *   ⇒ 老检测器问门发生在 **pre-step**，而运行层的回合号是在 **pre-step** 开的
+ *   ⇒ 别的来源问门发生在 **pre-step**，而运行层的回合号是在 **pre-step** 开的
  *     ⇒ 门问得到回合号 ⇒ 归属绑得住（见下面「注入门」的硬前提）。
  *
  * ```js
@@ -151,7 +149,6 @@
  *
  * const runtime = createDetectRuntime({
  *     stateDir: resolveStateDir(''),   // ← 插件状态目录（~/.dsh/storages/dsh-goal-contract）
- *     mode: 'active',                 // ← 用户可切；本层只读，不自己改
  *     logger: ctx.logger,
  *     ledgerRead: () => readLedgerDelta(),  // ← 可选：只读的本回合账本增量
  * });
@@ -159,9 +156,9 @@
  * ctx.on('agent/pre-step', async (payload, next) => {
  *     const decision = await next();
  *     runtime.onUserMessage({ ...payload, decision });  // ← 用户消息 + 开回合
- *     // 老检测器要注入 ⇒ **先问门**，返回 false 就不许注入
- *     if (legacyText !== '' && runtime.noteInjection(sessionId, 'legacy')) {
- *         decision.messages.push(injectedSessionMessage(legacyText));
+ *     // 别的来源要注入 ⇒ **先问门**，返回 false 就不许注入
+ *     if (otherText !== '' && runtime.noteInjection(sessionId, 'waiting-human')) {
+ *         decision.messages.push(injectedSessionMessage(otherText));
  *     }
  *     return decision;
  * });
@@ -219,28 +216,29 @@ import {
     turnIdOfPayload,
 } from './activity.js';
 import { createMessageStateStore } from './message-state.js';
-import { createIdleV2State, detectIdleV2 } from './idle-v2.js';
+import { createIdleV2State, detectIdleV2, idleV2WindowAdvance, IDLE_V2_VERDICT_WAITING } from './idle-v2.js';
 // ★★ t12：stop 分支要用**老口径**的两个现成事实（不新造阈值）：
 //   · `IDLE_ACTION_STOP` —— 老节奏 `decideIdleAction` 的四种动作之一（'stop'）；
 //   · `IDLE_STOP_MESSAGE` —— 老路径**同一句**暂停提示（不另写一句文案）。
-import { decideIdleAction, IDLE_ACTION_STOP, IDLE_STOP_MESSAGE } from './idle-guard.js';
+// ★★ 2026-12-15：第 2 轮固定注入的 ask 卡提示 —— 文案与「该不该给」的判据都在 idle-guard.js
+//   （**唯一出处**；这里只负责把本模式的「连续无进展轮数」喂给它）。
+import {
+    decideIdleAction,
+    IDLE_ACTION_STOP,
+    IDLE_STOP_MESSAGE,
+    IDLE_ASK_CARD_ROUND,
+} from './idle-guard.js';
 
 // ════════════════════════════════════════════════════════════════════════════
 // 常量
 // ════════════════════════════════════════════════════════════════════════════
 
-/** 新检测默认接管（用户 2026-12-08 拍板）。 */
-export const DETECT_MODE_ACTIVE = 'active';
-/** 切回老检测：新判定只记录审计，不注入。 */
-export const DETECT_MODE_LEGACY = 'legacy';
 /** 状态子目录名（与 message-state.js 同一个约定）。 */
 export const DETECT_STATE_DIR_NAME = 'sentinel';
 /** 审计文件名。 */
 export const DETECT_AUDIT_FILE_NAME = 'audit.jsonl';
-/** 注入来源：本层（新检测）。 */
+/** 注入来源：本层（新判定）。 */
 export const INJECT_SOURCE_SENTINEL = 'sentinel';
-/** 注入来源：老检测器。 */
-export const INJECT_SOURCE_LEGACY = 'legacy';
 /** 审计 kind：消息生命周期。 */
 export const DETECT_KIND_MESSAGE = 'message';
 /** 审计 kind：空转判定。 */
@@ -251,6 +249,96 @@ export const DETECT_ACTION_NONE = 'none';
 export const DETECT_ACTION_INJECT = 'inject';
 /** 审计 action：有提醒但注入门被占（没注入）。 */
 export const DETECT_ACTION_SKIP = 'skip';
+/** 检测器配置文件名（放在 `<stateDir>/sentinel/` 下面）。 */
+export const DETECT_CONFIG_FILE_NAME = 'config.json';
+
+/**
+ * 检测器配置文件的完整路径（`<stateDir>/sentinel/config.json`）。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @returns {string} 路径（没有状态目录 ⇒ 空串）。
+ */
+export function detectConfigPath(stateDir) {
+    const dir = String(stateDir ?? '').trim();
+    if (dir === '') return '';
+    return path.join(dir, DETECT_STATE_DIR_NAME, DETECT_CONFIG_FILE_NAME);
+}
+
+/**
+ * ★★ t34：**老判定（legacy）已下架** ⇒ 旧配置文件自动迁到新判定。
+ *
+ * ★ 这份配置以前装的是「检测模式」（`active` / `legacy`）——
+ *   模式开关已删（用户 2026-12-16 拍板「A 下架老判定」）⇒ 那份配置里的 `mode`
+ *   **再没有对应的开关** ⇒ 留着它只会让下一个人以为「还能切回去」。
+ *   ⇒ 读到带 `mode` 的旧配置 ⇒ **就地重写、去掉 `mode`**（其余字段原样保留）。
+ *
+ * ★ 三条硬要求：
+ *   ① **幂等**：迁过一次之后再迁 ⇒ 不动文件（`migrated:false`）。
+ *   ② **不读坏**：文件不存在 / 坏 JSON / 不是对象 ⇒ **原样不动**，只如实回报原因。
+ *   ③ **不抛**：任何异常都降级成回报（不许把插件挂起来的过程弄崩）。
+ *
+ * @param {string} [stateDir] 插件状态目录。
+ * @param {{logger?: any}} [options] 可选 logger。
+ * @returns {{migrated: boolean, file: string, reason: string, removedMode: string}} 迁移结果。
+ */
+export function migrateDetectConfig(stateDir, { logger = console } = {}) {
+    const file = detectConfigPath(stateDir);
+    if (file === '') return { migrated: false, file: '', reason: 'no-state-dir', removedMode: '' };
+    let text = '';
+    try {
+        text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+        // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）。文件不存在是**正常**的（从没切过模式的老用户）。
+        if (error?.code !== 'ENOENT') {
+            logger?.warn?.(`[dsh-goal-contract] 检测器配置读不出来（保持原样）: ${error?.message ?? error}`);
+            return { migrated: false, file, reason: 'unreadable', removedMode: '' };
+        }
+        return { migrated: false, file, reason: 'absent', removedMode: '' };
+    }
+    let parsed = null;
+    try {
+        parsed = JSON.parse(text);
+    } catch (error) {
+        // degrade: 坏 JSON ⇒ **不动它**（坏文件不许被迁移顺手抹掉）。
+        logger?.warn?.(`[dsh-goal-contract] 检测器配置不是合法 JSON（保持原样）: ${error?.message ?? error}`);
+        return { migrated: false, file, reason: 'invalid-json', removedMode: '' };
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { migrated: false, file, reason: 'not-object', removedMode: '' };
+    }
+    if (!Object.prototype.hasOwnProperty.call(parsed, 'mode')) {
+        // ★ 幂等：没有 `mode` ⇒ 已经是新格式（或本来就没有这份配置）⇒ 什么都不做。
+        return { migrated: false, file, reason: 'already-migrated', removedMode: '' };
+    }
+    const removedMode = String(parsed.mode ?? '');
+    const next = { ...parsed };
+    delete next.mode;
+    const payload = JSON.stringify(next, null, 2);
+    const temporary = `${file}.tmp`;
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(temporary, payload, 'utf8');
+        fs.renameSync(temporary, file);
+    } catch (error) {
+        // degrade: 临时文件路线失败 ⇒ 退回直写（Windows 上 rename 到已存在的文件偶尔会失败）。
+        try {
+            fs.unlinkSync(temporary);
+        } catch {
+            // degrade: 临时文件删不掉不算事（直写那条路照样能走）。
+        }
+        try {
+            fs.writeFileSync(file, payload, 'utf8');
+        } catch (directError) {
+            // degrade: 写不进去 ⇒ 保持原样（老配置原封不动，用户下次还能看见它）。
+            logger?.warn?.(`[dsh-goal-contract] 检测器配置迁移写不进去（保持原样）: ${directError?.message ?? directError}`);
+            return { migrated: false, file, reason: 'write-failed', removedMode: '' };
+        }
+    }
+    logger?.info?.(
+        `[dsh-goal-contract] 检测器的旧配置已迁到现行判定（去掉 mode「${removedMode}」）: ${file}`,
+    );
+    return { migrated: true, file, reason: 'migrated', removedMode };
+}
 
 /**
  * 把指纹编成「只有字母」的稳定 token —— 给 `idle-v2` 当比较键用。
@@ -422,6 +510,50 @@ export function buildIdleV2Rounds(turns) {
 }
 
 /**
+ * 「连续没有推进的**回合**数」—— 末尾连续几个回合**整回合都没有推进**。
+ *
+ * ★ 口径（**回合级**）：
+ *   · 一个回合（一次用户回合 = 宿主的一次 turn）里**只要有任何一个**子轮推进了，
+ *     这回合就算「有推进」；
+ *   · 一个回合里**一个子轮都没推进** ⇒ 这回合算「没推进」；
+ *   · 数**末尾连续几个**这样的回合。
+ * ★ 为什么必须是回合级（2026-12-15 t5 修）：设置页写的是「第2轮」，
+ *   若数**子轮**（idle-v2 把一个回合拆成「每个工具调用一轮 + 一轮正文」），
+ *   同一个「第2轮」就跟设置页那句话对不上（一个回合里连着两次失败调用
+ *   就会数成 2 轮）⇒ 用户看到的「第2轮」和实际触发点对不上。
+ * ★ 推进标记的**口径**仍然用判定内核自己的（`idleV2WindowAdvance`：没有新里程碑、
+ *   没有新写入、没有新派活、没有新读数）—— 这里只把它**升到回合级**。
+ *
+ * @param {Array<object>} turns `collector.listTurns(sessionId)` 的结果（**按时间正序**）。
+ * @param {object} [options] 判定内核的选项（与 `detectIdleV2` 同一份）。
+ * @returns {number} 末尾连续「整回合都没推进」的回合数（0 = 上一回合有推进）。
+ */
+export function idleNoAdvanceTurnStreak(turns = [], options = {}) {
+    const list = Array.isArray(turns) ? turns : [];
+    if (list.length === 0) return 0;
+    // ① 逐子轮的推进标记（口径 = 内核的 `idleV2WindowAdvance`，整段一起算，
+    //    这样「新读数」那套跨回合的去重口径与内核完全一致）。
+    const allRounds = buildIdleV2Rounds(list);
+    const marks = idleV2WindowAdvance(allRounds, options);
+    // ② 把子轮按回合切开（`buildIdleV2Rounds` 是**逐回合**吐子轮的，
+    //    每个回合贡献的子轮数 = 单独跑一遍那个回合得到的条数）。
+    let index = 0;
+    const turnAdvance = list.map((turn) => {
+        const count = buildIdleV2Rounds([turn]).length;
+        const own = marks.slice(index, index + count);
+        index += count;
+        return own.some((one) => one?.advance === true);
+    });
+    // ③ 数末尾连续几个「整回合都没推进」的回合。
+    let streak = 0;
+    for (let i = turnAdvance.length - 1; i >= 0; i -= 1) {
+        if (turnAdvance[i] === true) break;
+        streak += 1;
+    }
+    return streak;
+}
+
+/**
  * 给一个 Promise 加**超时**（超时返回兜底值，不抛）。
  *
  * ★ 为什么需要它（t84 F4）：新检测器在回合收尾时要读老账本（算验收完成度、
@@ -519,7 +651,6 @@ function loadAuditModuleOnce(loader) {
  *
  * @param {{
  *   stateDir?: string,
- *   mode?: 'active'|'legacy',
  *   now?: () => number,
  *   logger?: any,
  *   ledgerRead?: (() => any)|null,
@@ -529,14 +660,13 @@ function loadAuditModuleOnce(loader) {
  *   maxTurns?: number,
  *   milestones?: (() => any)|null,
  *   ownTasks?: (() => any)|null,
- *   teamTasks?: (() => any)|null,
- *   teamCalls?: (() => any)|null,
  * }} [options] 配置。
+ *   ★★ 2026-12-16（t28）：不再有「团队任务 / 团队派活调用」的 provider ——
+ *   层1 等待态只认 context.runningSubagents（宿主子代理运行状态接口读到的 running 数）。
  * @returns {object} 运行层（见文件头的接线契约）。
  */
 export function createDetectRuntime({
     stateDir = '',
-    mode = DETECT_MODE_ACTIVE,
     now = Date.now,
     logger = console,
     ledgerRead = null,
@@ -547,14 +677,10 @@ export function createDetectRuntime({
     maxTurns = 12,
     milestones = null,
     ownTasks = null,
-    teamTasks = null,
-    teamCalls = null,
     logModuleLoader = null,
 } = {}) {
     const clock = typeof now === 'function' ? now : Date.now;
     const log = logger && typeof logger === 'object' ? logger : console;
-    /** ★ 模式**只读**：本层不提供任何改模式的接口（切换由 index.js / HTTP 路由负责）。 */
-    const runtimeMode = mode === DETECT_MODE_LEGACY ? DETECT_MODE_LEGACY : DETECT_MODE_ACTIVE;
     const rootDir = String(stateDir ?? '');
     const sentinelDir = path.join(rootDir, DETECT_STATE_DIR_NAME);
     const auditFile = path.join(sentinelDir, DETECT_AUDIT_FILE_NAME);
@@ -596,6 +722,15 @@ export function createDetectRuntime({
     /** @type {Map<string, object>} sessionId → idle-v2 的判定状态。 */
     const idleStates = new Map();    /** @type {Map<string, object>} sessionId → 老节奏（decideIdleAction）的策略状态。 */
     const policyStates = new Map();
+    /**
+     * sessionId → 「第 2 轮固定 ask 卡提示**本段给过了**」的标记。
+     *
+     * ★ 为什么不放策略状态里：策略状态在「不是空转」那一轮会被清零
+     *   （`decideIdleAction` 的既有语义：提示计数归零）⇒ 放不住「本段给过了」这个标记。
+     * ★ 「本段」= 一串**连续无推进**的轮次；中间一有推进 ⇒ 标记清掉 ⇒ 下一段重新给一次。
+     * @type {Map<string, boolean>}
+     */
+    const askCardGivenStates = new Map();
     /** @type {Map<string, {source: string, turnId: string, at: number}>} 注入门：会话 → 本回合的注入归属。 */
     const injectOwners = new Map();
     /**
@@ -743,7 +878,7 @@ export function createDetectRuntime({
      *   ⇒ 同一个回合里，两个来源不可能同时拿到注入权。
      *
      * @param {string} sessionId 会话 id。
-     * @param {string} source 来源（`sentinel` / `legacy`）。
+     * @param {string} source 来源（`sentinel` / 别的来源自己起的名字）。
      * @param {string} [turnId] 回合 id（不给就用当前回合）。
      * @returns {boolean} true = 允许注入；false = 已有别的来源注入过（或这次认领不可信）。
      */
@@ -800,18 +935,20 @@ export function createDetectRuntime({
      * 读一个可选的上下文提供器（失败按空处理）。
      *
      * @param {Function|null} provider 提供器。
+     * @param {string} [sessionId] 本回合的会话 id。
      * @returns {any} 读到的值（没有就 null）。
      */
-    function readProvider(provider) {
+    function readProvider(provider, sessionId = '') {
         if (typeof provider !== 'function') return null;
         try {
-            return provider() ?? null;
+            return provider(sessionId) ?? null;
         } catch (err) {
      // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('上下文读取失败（按空处理）：' + String(err?.message ?? err));
             return null;
         }
     }
+
 
     /**
      * 这一轮**会不会开新回合**？（用来判断上一轮是不是被用户打断了。）
@@ -886,7 +1023,6 @@ export function createDetectRuntime({
             turnId: '',
             turnNo: 0,
             at: 0,
-            mode: runtimeMode,
             injected: false,
             source: '',
             text: '',
@@ -1021,19 +1157,67 @@ export function createDetectRuntime({
                 const reminderText = String(settled?.reminder?.text ?? '');
 
                 // ② 四层空转（判定内核 B）—— 只取 verdict，节奏交给老 decideIdleAction
-                const rounds = buildIdleV2Rounds(collector.listTurns(sessionId));
+                const turns = collector.listTurns(sessionId);
+                const rounds = buildIdleV2Rounds(turns);
                 const idleState = idleStates.get(sessionId) ?? createIdleV2State();
+                // ★★ t10：这个会话名下**还有几个子代理正在跑**？
+                //   · 口径 = 宿主子代理树 + 每个成员的**实时 running 状态**（不认任何生态名）。
+                //   · 这一路是**异步**的（子代理树异步列出来）⇒ 由**接线层** await 之后
+                //     通过 context 传进来（onTurnEnd 本身是同步的）；读不到 ⇒ null ⇒ 不冒充等待。
+                const runningSubagentCount = Number(context?.runningSubagents);
                 const idleVerdict = detectIdleV2({
                     now: at,
                     rounds,
-                    milestones: readProvider(milestones),
-                    ownTasks: readProvider(ownTasks),
-                    teamTasks: readProvider(teamTasks),
-                    teamCalls: readProvider(teamCalls),
+                    milestones: readProvider(milestones, sessionId),
+                    ownTasks: readProvider(ownTasks, sessionId),
+                    // ★★ 2026-12-16（t28）：层1 等待态**唯一来源** = 宿主子代理运行状态接口读到的
+                    //   running 子代理数（接线层 await 后经 context 传进来；读不到 / 失败 ⇒ 0 ⇒ 不等待）。
+                    runningSubagents: Number.isFinite(Number(runningSubagentCount))
+                        ? Number(runningSubagentCount)
+                        : 0,
                     state: idleState,
                     options: idleOptions ?? undefined,
                 });
                 if (idleVerdict?.state) idleStates.set(sessionId, idleVerdict.state);
+
+                // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（加出来的一条，不改别的）。
+                //   「轮」的口径 = **连续没推进的回合数**（**回合级**：一个回合里一个子轮都没推进
+                //   才算这回合没推进）—— 与设置页「第2轮」这句话是同一件事。
+                //   见 {@link idleNoAdvanceTurnStreak}。
+                //   ★ **独立于档位**：不论用户选哪一档（含「不拦截」那一档）都给一次。
+                //   ★ 本段（这一串连续没推进的回合）只给一次；一有推进 ⇒ 标记清掉 ⇒ 下一段重新给。
+                const noProgressRounds = idleNoAdvanceTurnStreak(
+                    turns,
+                    idleOptions ?? undefined,
+                );
+                // ★★ t10：「本段给过了」这个标记的**清零**跟着**段**走 —— 而那条提示有**两条尺子**：
+                //   ① 「连续第 2 次判空转」（现有提示那把尺子 ⇒ 段 = 一串连续判空转的回合）；
+                //   ② 「连续没进展回合数 ≥ 2」（本层算的那把尺子 ⇒ 段 = 一串连续没推进的回合）。
+                //   ★ **两条尺子都断了**才清（否则会重复给 / 该清不清）：
+                //     · ① 断了 = 这一轮判的不是空转；
+                //     · ② 断了 = 连续没推进回合数 < 2（这一串已经断了或从没到过 2）。
+                //   ★ 只在①断了就清 ⇒ ②还活着 ⇒ 同一串里会重复给（这是 t5 之前的坑）。
+                let askCardGiven = askCardGivenStates.get(sessionId) === true;
+                const idleSegmentBroke = idleVerdict.idle !== true;
+                const noProgressSegmentBroke = noProgressRounds < IDLE_ASK_CARD_ROUND;
+                if (idleSegmentBroke && noProgressSegmentBroke) {
+                    askCardGivenStates.delete(sessionId);
+                    askCardGiven = false;
+                }
+                // ★★ t13（G-A）：**等待态（waiting）⇒ 那条固定提示一律不给、也不消耗额度**。
+                //   · 等待态自己的语义就是「不判空转、**不提示、不拦截**」（idle-v2 层1 的 reason 原文）。
+                //   · 以前等待期照样会算出那句 ask 卡提示并注入（还被记成「给过了」）
+                //     ⇒ 等真正空转起来时额度已经被吃掉 ⇒ 那句永远送不出去。
+                //   · 现在：等待期**不产、不注、不记** ⇒ 等待结束后的真正空转段仍能拿到那句。
+                const waitingVerdict = String(idleVerdict?.verdict ?? '') === IDLE_V2_VERDICT_WAITING;
+                if (waitingVerdict) {
+                    askCardGivenStates.delete(sessionId);
+                    askCardGiven = false;
+                }
+                // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示：
+                //   那一轮不是「模型自己在原地转」，而是**人**把它叫停的；
+                //   而且补记这一轮本来就可能带「用户那句话没处理」的提醒 ⇒ 不叠第二句。
+                const askCardAllowed = interrupted !== true;
 
                 // ③ 节奏：老 decideIdleAction + 用户现有 idle-rhythm.json（不传 rhythm 就是用用户的）
                 const policyInput = { verdict: idleVerdict, state: policyStates.get(sessionId) ?? null };
@@ -1043,11 +1227,35 @@ export function createDetectRuntime({
                 //   否则这个旋钮在默认模式（active）下就失灵了（同一个决定只留一条路：
                 //   「用户关掉拦截」在两种模式下必须是同一个意思）。
                 if (stopEnabled !== undefined) policyInput.stopEnabled = stopEnabled;
+                // ★★ 2026-12-15：把「第 2 轮固定 ask 卡提示」要用的两样喂给策略层
+                //   （连续无推进轮数 + 本段给没给过）—— **判据与文案都在 idle-guard.js**。
+                //   ★ 补记（用户打断）那一轮 ⇒ 传 0 ⇒ 策略层不给那条提示（见上面那段注释）。
+                policyInput.noProgressRounds = interrupted ? 0 : noProgressRounds;
+                policyInput.askCardGiven = askCardGiven;
+                // ★★ t13（G-A）：等待态 ⇒ 不给那条提示（连策略层那一层都不让它算）。
+                policyInput.askCardAllowed = askCardAllowed && !waitingVerdict;
                 const policy = decideIdleAction(policyInput);
                 if (policy?.state) policyStates.set(sessionId, policy.state);
-                const idleText = (policy?.action === 'hint' || policy?.action === 'escalate')
-                    ? String(policy.hintText ?? '')
-                    : '';
+                // ★★ 注入哪一条：**现有提示优先**（hint / escalate 的文案一个字都不许变），
+                //   这一轮没有别的可说时，才给那条固定的 ask 卡提示。
+                //   ★ 两句**不会在同一轮撞车**：四个档位的 detectFrom 都 ≥ 3
+                //     ⇒ 第 2 回合现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
+                // ★★ t10：到期判据 = **与现有提示同一把尺子**（连续第 2 次判空转 ⇒ 到期）
+                //   + 「连续没进展回合数 ≥ 2」那条并列条件（老路径用的就是它 ⇒ 不回归）。
+                // ★★ t13（G-A）：等待态 ⇒ 那句固定提示**不产也不注**（等其它层判）。
+                const askCardText = waitingVerdict ? '' : String(policy?.askCardText ?? '');
+                const isHintText = policy?.action === 'hint' || policy?.action === 'escalate';
+                // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
+                //   现有提示的原文**一字不改**（放前面），ask 卡提示**接在后面** ⇒ 两句都送达模型。
+                //   ★ 以前是「现有提示优先、ask 卡提示让路」⇒ 它会被顺延，甚至在拦截那一回合
+                //     被暂停提示顶掉（那句就被白白消耗掉了）⇒ 现在不消耗了。
+                //   ★ **拦截那一回合不带它**（暂停提示优先）⇒ 「给过了」的标记不会被吃掉
+                //     ⇒ 同一段的后续轮次仍能补上那句。
+                const idleText = isHintText
+                    ? (askCardText !== ''
+                        ? String(policy.hintText ?? '') + '\n' + askCardText
+                        : String(policy.hintText ?? ''))
+                    : (policy?.action === IDLE_ACTION_STOP ? '' : askCardText);
                 // ★★ t12：**stop 分支**（总纲 §8.4 的四个条件）。
                 //   判据**一个字都没新造**：还是老 `decideIdleAction` 那四个条件
                 //   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），
@@ -1061,7 +1269,7 @@ export function createDetectRuntime({
                 let injected = false;
                 let source = '';
                 let skipReason = '';
-                if (runtimeMode === DETECT_MODE_ACTIVE && wanted !== '') {
+                if (wanted !== '') {
                     if (claimInjection(sessionId, INJECT_SOURCE_SENTINEL, turnId)) {
                         injected = true;
                         source = INJECT_SOURCE_SENTINEL;
@@ -1070,8 +1278,6 @@ export function createDetectRuntime({
                             ? gateRefusal
                             : '注入门被占（已有别的来源注入）';
                     }
-                } else if (runtimeMode === DETECT_MODE_LEGACY && wanted !== '') {
-                    skipReason = 'legacy 模式：新判定只记录不注入';
                 }
                 // ★★ **两条路各自有没有真的注入**（t54 复审 F1）：
                 //   一次回合**只注入一条** ⇒ 「已注入」只能挂在**那一条**上。
@@ -1079,6 +1285,18 @@ export function createDetectRuntime({
                 //   审计分不出「这一回合到底是谁在提醒」（总纲 §9 影子模式差异清单靠它）。
                 const messageInjected = injected && reminderText !== '';
                 const idleInjected = injected && reminderText === '' && idleText !== '';
+
+                // ★★ t5/t8：「本段给过了」这个标记**只在真的注入时**才置位。
+                //   以前是「该给就记上」（不等注入）⇒ 那一轮如果槽位被占
+                //   （消息提醒先到），这条固定提示就**永远丢了**：
+                //   标记已经记了 ⇒ 同一段的后续轮次不会再给。
+                //   ⇒ 现在：**真的把那句注入出去了**才记；没注入就**不记**
+                //     ⇒ 同一段的后续轮次仍能补上那条固定提示。
+                //   ★ t8：现在那句可以**跟现有提示同一条**送出去（见上面 idleText 的拼法）⇒
+                //     「送出去了」的判据 = 注入文本里含那句原文。
+                if (askCardText !== '' && idleInjected && idleText.includes(askCardText)) {
+                    askCardGivenStates.set(sessionId, true);
+                }
 
                 // ⑤ 审计：一次回合两行（消息 + 空转）
                 const messageEvidence = [];
@@ -1102,7 +1320,6 @@ export function createDetectRuntime({
                     verdict: messageVerdict,
                     evidence: messageEvidence,
                     action: messageAction,
-                    mode: runtimeMode,
                     reason: messageReason(settled, skipReason, messageInjected, idleInjected, interrupted),
                     // ★ 补记的那一轮要标出来（t84 F3/F4）：离线对齐时一眼看出「这一行是补的」。
                     ...(interrupted ? { interrupted: true } : {}),
@@ -1116,7 +1333,6 @@ export function createDetectRuntime({
                     verdict: String(idleVerdict?.verdict ?? ''),
                     evidence: Array.isArray(idleVerdict?.evidence) ? idleVerdict.evidence : [],
                     action: String(policy?.action ?? DETECT_ACTION_NONE),
-                    mode: runtimeMode,
                     reason: idleReason(policy, idleVerdict, skipReason, idleInjected, messageInjected, idleText !== ''),
                     ...(interrupted ? { interrupted: true } : {}),
                 });
@@ -1126,7 +1342,6 @@ export function createDetectRuntime({
                     turnId,
                     turnNo,
                     at,
-                    mode: runtimeMode,
                     injected,
                     source,
                     text: injected ? wanted : '',
@@ -1144,7 +1359,13 @@ export function createDetectRuntime({
                     idle: {
                         verdict: idleVerdict,
                         action: policy?.action ?? DETECT_ACTION_NONE,
-                        hintText: idleText,
+                        // ★ `hintText` = **现有那三条提示**（第1次/第2次/升级）——
+                        //   语义与改之前逐字一致（这里只放策略层给的提示，不放固定那条）。
+                        hintText: (policy?.action === 'hint' || policy?.action === 'escalate')
+                            ? String(policy.hintText ?? '')
+                            : '',
+                        // ★★ 2026-12-15：那条**第 2 轮固定注入**的 ask 卡提示（单独一个字段）。
+                        askCardText: String(policy?.askCardText ?? ''),
                         // ★★ t12：**stop 分支的事实**（接线层据此 disarm 原生目标）。
                         //   · `stop`     —— 四个条件全中（判据见 `policy.conditions`）；
                         //   · `stopText` —— 老路径**同一句**暂停提示（不另写文案）；
@@ -1165,16 +1386,16 @@ export function createDetectRuntime({
         // ── 注入门（给接线层问）────────────────────────────────────────
 
         /**
-         * 接线层要注入**老**检测器的文本时，先问这一句。
+         * 接线层要注入**别的**来源的文本时，先问这一句。
          *
          * @param {string} sessionId 会话 id。
-         * @param {string} [source] 来源（默认 `legacy`）。
+         * @param {string} [source] 来源（不给就当本层自己：`sentinel`）。
          * @param {string} [turnId] 回合 id（不给就用当前回合）。
          * @returns {boolean} true = 允许注入；false = 本回合已有别的来源注入。
          */
-        noteInjection(sessionId, source = INJECT_SOURCE_LEGACY, turnId = '') {
+        noteInjection(sessionId, source = INJECT_SOURCE_SENTINEL, turnId = '') {
             try {
-                return claimInjection(sessionId, String(source ?? INJECT_SOURCE_LEGACY), turnId);
+                return claimInjection(sessionId, String(source ?? INJECT_SOURCE_SENTINEL), turnId);
             } catch (err) {
      // degrade: 读不到 ⇒ 这一格退成 false（降级）
                 warn('注入门问失败（按「不许注入」处理）：' + String(err?.message ?? err));
@@ -1198,11 +1419,6 @@ export function createDetectRuntime({
         },
 
         // ── 只读接口 ──────────────────────────────────────────────────
-
-        /** @returns {string} 当前模式（`active` / `legacy`）—— **只读**。 */
-        getMode() {
-            return runtimeMode;
-        },
 
         /** @returns {string} 审计文件绝对路径。 */
         auditPath() {

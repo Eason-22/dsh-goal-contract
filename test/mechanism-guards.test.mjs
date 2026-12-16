@@ -160,11 +160,6 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '可证伪预检的类别/示例文案：真机预检走 acceptancePrecheck 主入口，这两个只被测试直接读；清理归「旧死代码」单',
     },
     {
-        file: 'src/auto-check.js',
-        names: ['formatAutoCheckNotice'],
-        why: '自动检查提醒文案：真机提醒走 buildAutoCheckNotice 的封装，这个格式化函数只被测试直接调；清理归「旧死代码」单',
-    },
-    {
         file: 'src/client.js',
         names: [
             'EXEC_DOC_MISSING_TITLE', 'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
@@ -195,8 +190,9 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     },
     {
         file: 'src/idle-guard.js',
-        names: ['formatIdleBlindTable'],
-        why: '空转盲区表格渲染：真机注入走另一份文案，这个表格只被测试（与发布自查脚本）直接读；清理归「旧死代码」单',
+        names: ['idleAskCardText'],
+        why: '第2轮固定提示的正文取用器：生产路径（decideIdleAction）自己按两条尺子算，'
+            + '这个包装只被测试直接读；随节奏层一起留着（清理归「旧死代码」单）',
     },
     {
         file: 'src/index.js',
@@ -208,8 +204,14 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         names: [
             'memoryLedgerPort', 'readJsonFile', 'pruneRounds', 'ACK_STALENESS_THRESHOLD',
             'ackStaleness', 'ackFingerprintTrail',
+            // ★★ t41：老判定下架 ⇒ 「模型申报轮次 + 证据核对」那一族（roundEvidenceFromActions /
+            //   judgeRoundVerdict / roundStreak）**只剩测试在读**（生产侧最后一条接线是老路径的
+            //   `roundsFromActionLedger`，已随老引擎一起删）。
+            //   ⇒ 逐条登记「只被测试引用」；清理归「删老引擎 / 旧死代码」单（ledger.js 不在本单范围）。
+            'judgeRoundVerdict',
         ],
-        why: '账本工具函数（内存端口 / JSON 读 / 回执陈旧度辅助）：真机走文件端口与主读入口，这些只被测试在用；清理归「旧死代码」单',
+        why: '账本工具函数（内存端口 / JSON 读 / 回执陈旧度辅助）与「轮次证据核对」那一族：真机走文件端口与主读入口，'
+            + '老判定下线后这些只剩测试在用；清理归「旧死代码」单',
     },
     {
         file: 'src/message-state.js',
@@ -241,8 +243,11 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     },
     {
         file: 'src/upstream/alignment-state.js',
-        names: ['stateAt', 'EMPTY_ALIGNMENT_STATUS', 'foldLegacyTimeline', 'latestState'],
-        why: '上游对齐状态的旧聚合实现：真机不再调用，只有测试在用；清理归「旧死代码」单',
+        // ★★ t32（低-8）：零调用的旧折叠器 foldLegacyTimeline 已删。它的单步归约函数（applyBaseline/applyDrift/
+        //   applyDecision/applyManualCheck）原本只被它和测试调用 ⇒ 现在对生产代码零引用、只有测试与上游旧聚合
+        //   直接用；它们保留（上游对齐状态仍是既有模块），在此逐条登记「只被测试引用、不属于等待/完成判定」。
+        names: ['stateAt', 'EMPTY_ALIGNMENT_STATUS', 'latestState', 'applyBaseline', 'applyDrift', 'applyDecision', 'applyManualCheck'],
+        why: '上游对齐状态的旧聚合实现（foldLegacyTimeline 已删；这几个单步归约只被测试直接用）：真机不再调用；清理归「旧死代码」单',
     },
     {
         file: 'src/upstream/drift-card.js',

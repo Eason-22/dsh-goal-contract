@@ -21,9 +21,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-// ★★ t34：空转哨兵要判「工作区有没有被改动」⇒ 跑 git（**只读**命令；
-//   程序名与参数都是字面量 —— 与 src/debts.js 的 gitStatusPorcelain 同一套口径）。
-import { execFileSync } from 'node:child_process';
 // ★ 插件根目录要从 `import.meta.url` 推（src/index.js 的上一级就是插件根）——
 //   与 src/tools.js / src/state-route.js 里的 PLUGIN_ROOT **同一套算法**。
 import { fileURLToPath } from 'node:url';
@@ -44,12 +41,6 @@ reducePhaseTrail,
     reduceGoalCard,
     // ★★ 2026-12-03：读侧认「等你拍板」标记（二审判出 needs-human 时写进 pause.reason）。
     waitingHumanOf,
-    // ★★★ v5（0.5.0）/ P3-2（M1）：**轮次从动作账本自动归约** ——
-    //   这三个纯函数以前只有 tools.js 的老 round 动作在用（那个动作已下线）⇒ 死代码。
-    //   现在接到空转哨兵的活路径上（见 noProgressStreakFromActions）。
-    roundEvidenceFromActions,
-    judgeRoundVerdict,
-    roundStreak,
     // ★★ t99：账本分片**保留策略**（只保留最近 30 天）—— 启动时清一次。
     pruneLedgerShards,
 } from './ledger.js';
@@ -160,13 +151,35 @@ import {
     createDebtService,
     createNativeGoalSync,
     createNoteService,
+    // ★★★ 0.5.3（第二块）：**「确认完成」那张卡的题面**（唯一一份；模型照抄挂给用户）。
+    COMPLETION_CONFIRM_CARD_TEXT,
+    // ★★★ 0.5.3 第二轮修复：那张卡的**机器可读规格**（**从卡面派生** ⇒ 不会漂）。
+    COMPLETION_CONFIRM_QUESTION_MARK,
+    COMPLETION_CONFIRM_OPTION_APPROVE,
+    COMPLETION_CONFIRM_OPTION_REJECT,
+    // ★★★ 0.5.3 第七轮（· R6-A）：两个选项整行的「字 + 插件说明原文」—— 归一化只截**这两句已知说明**。
+    COMPLETION_CONFIRM_OPTION_SPECS,
+    // ★★★ 0.5.3 第三轮（· R2-F2 / F-A）：**「完成确认」的措辞清单**（唯一一份在 tools.js）。
+    //   ★ 肯定词表 / 「指向别的事」词表 / 中文疑问句尾词表 —— 那边是**唯一真相**，这里只 import。
+    COMPLETION_STRICT_APPROVE_MARKERS,
+    COMPLETION_QUESTION_TAIL_MARKERS,
+    // ★★★ 0.5.3 第四轮（· R3-F1）：命令式肯定词（也在 tools.js 那一份）。
+    //   ★ 第五轮（R4-F1 / R4-F2）：**卡路径的宽容归档（completionCardAnswerVerdict 等）已删** ——
+    //     卡与对话只走这一把尺：{@link completionReplyVerdict}。
+    COMPLETION_COMMAND_APPROVE_MARKERS,
     goalIdOf,
     isNativeGoalServiceAvailable,
     registerGoalTools,
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE, readIdleWindowRounds, decideIdleAction } from './idle-guard.js';
+// ★★★ t34/t35：老判定（legacy）已下架 ⇒ 这里只留**还在用**的那几样：
+//   `disarmNativeGoal`（等你拍板 / 新判定的空转拦截都要暂停原生目标）、
+//   `takeIdleNotice`（取「下一轮开头念的那句」）、`IDLE_STOP_MESSAGE`（空转暂停提示的原文）。
+//   ★ t35：老引擎那几样（`judgeIdleTurn` / `structuralIdleVerdict` / `readIdleWindowRounds`
+//   / `judgeIdleWindow` / `idleCodeEvidence` / `runIdleBlindSelfTest` …）**已经删掉**（src/idle-guard.js
+//   现在只剩节奏层 + 暂停动作）；判定只剩新判定那一条（src/detect-runtime.js）。
+import { disarmNativeGoal, takeIdleNotice, IDLE_STOP_MESSAGE } from './idle-guard.js';
 
 /**
  * 目标停在「等你拍板」时，下一轮开头要显示的那句话。
@@ -177,6 +190,16 @@ import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, 
  * ★ 用大白话写：这句话会直接出现在正文里，用户不是程序员。
  */
 export const WAITING_HUMAN_STOP_MESSAGE = '二审说这条得你来定，目标已经停在这里等你拍板，不再空跑。';
+
+/**
+ * 「等你拍板」那条提示的**注入来源名**（注入门用它认人）。
+ *
+ * ★★★ t34：老判定（legacy）已下架 ⇒ 注入来源只剩两个：
+ *   · `sentinel` —— 新判定自己的提醒（运行层认领）；
+ *   · 这个 —— 「等你拍板」那条独立提示（接线层认领）。
+ *   以前还有一个 `legacy`（老检测器那一侧）—— 那一路已下架，名字一起删。
+ */
+const INJECT_SOURCE_WAITING_HUMAN = 'waiting-human';
 
 /**
  * ★★★ t147（t145 审查 F2 / F10）：**生产路径的调试探针默认全关**。
@@ -199,8 +222,8 @@ export const GOAL_DEBUG_ENABLED = (() => {
     const raw = String(process.env.DSH_GOAL_DEBUG ?? '').trim().toLowerCase();
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
 })();
-import { collectOpenMilestones, runAutoCheck, applyAutoCheckToMilestones } from './auto-check.js';
-import { runEvidenceCommand } from './tools.js';
+// ★★★ t35：老判定已下架 ⇒ 自动核对（`auto-check.js`，老引擎的判据之一）**整个模块已删**
+//   （它只服务老引擎的判定；新判定那条路不用它）。
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -288,22 +311,21 @@ import {
 
 // ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
 //   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
-import { parseInterruptPatch, setLocksReader, setSentinelController, readSentinelMode } from './state-route.js';
+import { parseInterruptPatch, setLocksReader } from './state-route.js';
 // ★★★ t31（施工总纲 §5.2 / §6.3 / §7 / §8）：**新检测器的运行层**。
 //   `src/detect-runtime.js` 把三个纯判定内核（活动采集 / 消息生命周期 / 四层空转）
 //   接成一个可注入的检测器；本文件只做**接线**：把五类宿主事件喂进去、
-//   按模式决定谁注入、把它的提醒塞回上下文。
-//   ⇒ **边界**：检测器只产文本（注入动作在本文件），模式切换也在本文件
-//     （`detect-runtime.js` 的 mode 是只读的、没有 setMode —— 它不自己改模式）。
+//   把它的提醒塞回上下文。
+//   ⇒ **边界**：检测器只产文本（注入动作在本文件）。
+//   ★★ t34：老判定（legacy）已下架 ⇒ 运行层**没有模式**了（只有一套判定）。
 import {
     createDetectRuntime,
-    DETECT_MODE_ACTIVE,
-    DETECT_MODE_LEGACY,
     // ★★ t12：stop 分支要把「这是空转提醒」这一类标给注入出口（审计类名靠它分）。
     DETECT_KIND_IDLE,
-    INJECT_SOURCE_LEGACY,
     // ★★ t84（F4）：账本读的超时兜底（审计不许被账本读拖住）。
     withSentinelTimeout,
+    // ★★ t34：老配置自动迁到新判定（去掉 `mode` 那一档开关的残留）。
+    migrateDetectConfig,
 } from './detect-runtime.js';
 // ★★ 事件驱动（2026-12-02）：投影定义 + 状态发布器。
 //   客户端订阅 goalContract 投影（不轮询）；服务端在状态真变时往会话里写一条事件。
@@ -427,6 +449,10 @@ contractDowngradeReasons,
     CLASSIFY_ASKABLE,
     CLASSIFY_DANGER,
     classifyToolCallDetail,
+    // ★★★ 0.5.3（第二块）：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
+    //   ★ 词面判据是**纯函数**（rules.js）—— 这里只取「用户这一轮的原话」喂给它，不另写一套。
+    completionConfirmationVerdict,
+
 } from './rules.js';
 // ★★ v5（P1-2）：方案（Plan）的读侧助手 —— **纯函数叶子模块**（不 import 仓内任何文件 ⇒ 不会成环）。
 import { planWorkItemsOf } from './plan.js';
@@ -546,7 +572,7 @@ export const PROMISE_DECLARE_EVERY_TURN_REMINDER = '★ 用户说过「以后要
 const pendingCompanionState = new Map();
 /** 只留最近这些会话的状态（别让长跑的宿主把内存撑起来）。 */
 const PENDING_COMPANION_STATE_MAX = 200;
-/** 抽取模型那一问的硬超时（毫秒）—— 与 idle-guard 的 IDLE_JUDGE_TIMEOUT_MS 同一档。 */
+/** 抽取模型那一问的硬超时（毫秒）—— 20 秒这一档（老引擎那一档常量随老引擎一起删了）。 */
 export const PENDING_JUDGE_TIMEOUT_MS = 20000;
 /** 抽取模型那一问最多要几个 token（判据很短，够用）。 */
 const PENDING_JUDGE_MAX_TOKENS = 512;
@@ -962,6 +988,12 @@ export function readPendingSettle(stateDir, sessionId, options = {}) {
 /**
  * 从**老单文件**里取某个会话的桶（迁移兼容；老文件**不删**）。
  *
+ * ★★ t35（低-7）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：新分片目录里已经有这个会话的桶 ⇒ 这条老路**不再被读**
+ *     （新格式优先）；老文件**不存在** ⇒ 读不到，直接空桶。
+ *   · **何时可删**：等所有还在用老单文件的机器都迁完（分片里都有那份），
+ *     这一段连同老文件的读取一起删；**老文件不要删**（那是用户的结算记录）。
+ *
  * @param {string} stateDir 插件状态目录。
  * @param {string} sessionId 会话 id。
  * @param {{logger?: any}} [options] 日志出口。
@@ -1217,6 +1249,14 @@ export function mergePendingSettles(list, sessionId, stateDir, { logger = consol
             status: rec.status === PENDING_STATUS_VOIDED ? PENDING_STATUS_VOIDED : PENDING_STATUS_ANSWERED,
             answer: typeof rec.answer === 'string' ? rec.answer : null,
         });
+        // ★★★ 0.5.3 第三轮（· R2-F1）：**把「答复时刻」也带给读侧** ——
+        //   结算记录里本来就有 `at`（writePendingSettle 写的那一刻 = 用户点卡的回答时刻）。
+        //   `settlePendingQuestion` 只认 status/answer（那是投影层的公开形状），
+        //   所以这里在合并之后附上 `answeredAt`（读侧用得到；不改投影状态）。
+        const answeredAt = Number(rec.at);
+        if (Number.isFinite(answeredAt) && answeredAt > 0) {
+            next = next.map((item) => (item && item.callId === callId ? { ...item, answeredAt } : item));
+        }
     }
     return next;
 }
@@ -1671,7 +1711,7 @@ export async function handlePendingCompanion({
 export const CAPTURE_NOTICE_TEMPLATE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑=新增一条验收承诺 ⇒ **一律要用户批准**，不管带不带验收条目）',
+    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑**不用等批准**，直接加进清单）',
     '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_milestone(action:"accept") 标完成',
     '- 用户**改了口径或推翻了原计划** → goal_lifecycle(action:"amend") 修正验收；这种优先于「要新东西」——先改口径再加东西',
     '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_note(action:"add") 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
@@ -3158,7 +3198,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.2';
+export const PLUGIN_VERSION = '0.5.3';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -4180,6 +4220,12 @@ export function stateDirPath() {
 
 /**
  * 旧的状态目录：`~/.dsh/storages/dsh-goal-board`（**只读**）。
+ *
+ * ★★ t35（低-7，一次性迁移的老路径）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：新目录 `~/.dsh/storages/dsh-goal-contract` 一旦存在，
+ *     这条分支就**永远走不到**（见 {@link resolveReadStateDir} 的三条分支：显式 > 新 > 旧）；
+ *   · **何时可删**：等**所有**还在用旧目录的机器都迁完（新目录已建、旧目录不再被读），
+ *     这一段连同 {@link migrateLegacyStateDir} 一起删；老目录里的文件**不要删**（用户的账本在那儿）。
  * @returns {string}
  */
 export function legacyStateDirPath() {
@@ -4245,6 +4291,12 @@ export function resolveReadStateDir(stateDir, { logger = console } = {}) {
  *   （半份目录会让下一次启动以为「已经迁过了」，那才是真的丢数据）。
  *
  * ★ 只在「新目录还不存在、旧目录还在」时做一次；之后每次启动都跳过。
+ *
+ * ★★ t35（低-7）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：新目录存在 ⇒ 直接 `new-exists` 返回（这一步永远不再发生）；
+ *     旧目录不存在 ⇒ `no-legacy` 返回（**新装的机器永远走不到**）。
+ *   · **何时可删**：等**所有**还在用旧目录的机器都迁完（新目录已建好），
+ *     这一段连同 {@link legacyStateDirPath} 一起删；**老目录里的文件不要删**（用户的账本在那儿）。
  *
  * @param {{logger?: any}} [options]
  * @returns {{copied: boolean, reason: string, from: string, to: string}}
@@ -5533,299 +5585,90 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_milestone',
 ]);
 
-// ── ★★ t34：连续「无进展」轮数（洞二 / 洞三的接线层）────────────────────────────
-//
-// ★ 为什么计数放在**这一层**（src/index.js），而不是 src/idle-guard.js：
-//   idle-guard 只看得见「里程碑 + 待答问题 + 最后一句正文」，
-//   **看不见工具的写入结果** —— 计数放那儿会把「干了活但没打勾里程碑」的会话误停。
-//   这一层看得见工具调用（tools/result）、账本（里程碑）、投影（待答问题）。
-//
-// ★ 状态存哪：**模块级 Map，按 sessionId 分桶**（不同会话各自计数，互不干扰）。
-//   进程内跨轮保留（同一进程里一轮接一轮地长）；
-//   DSH 重启后从 0 重新开始（宁可少判一轮，也不误停）。
-//
-// ★ 三条口径（**同时不成立**才算「本轮无进展」）：
-//   ① 没有新打勾的里程碑   —— 「已打勾里程碑签名」与上一轮不同才算有进展；
-//   ② 没有新的 ask 挂起 —— 待答问题数增加 **或** 本轮真的调过 ask；
-//   ③ 没有新的工具写入结果 —— 写入型工具成功次数增加 **或** 工作区 git 指纹变了。
-//
-// ★ fail-open：统计拿不到数据 ⇒ 传 0（= 不启用新判据），绝不因为统计失败就误判空转。
-
-/** 每个会话的「无进展」状态（**按 sessionId 隔离**，不同会话互不干扰）。 */
-const idleNoProgressState = new Map();
-/** 只留最近这些会话的状态（别让长跑的宿主把内存撑起来）。 */
-const IDLE_NO_PROGRESS_STATE_MAX = 200;
-/** 「这次工具调用算不算写入」的工具名（**宁可多算，不可少算**）。 */
-const IDLE_WRITE_TOOL_NAMES = new Set([
-    'write', 'write_file', 'writefile', 'create_file', 'createfile', 'append_file',
-    'edit', 'edit_file', 'str_replace', 'apply_patch', 'patch', 'move', 'move_file',
-    'rename', 'mkdir', 'rm', 'rmdir', 'delete', 'delete_file', 'remove', 'remove_file',
-    'save', 'save_file', 'touch', 'chmod',
-    // shell / 终端类：认得出是只读就不算写入，认不出就算写入（见 idleShellLooksReadOnly）。
-    'bash', 'ops_bash', 'sh', 'shell', 'pwsh', 'powershell', 'terminal', 'terminal_open',
-    'exec', 'exec_command', 'run_command',
-    // 版本控制类（add / commit / checkout 都会改工作区）。
-    'git', 'git_commit', 'commit', 'checkout', 'merge', 'rebase',
-    // 代理调用：它能调任何工具（可能包含写入）⇒ 当写入算。
-    'dynamic_tools_invoke',
-]);
-
 /**
- * 取（必要时新建）这个会话的「无进展」状态。
+ * ★★ 2026-12-15（t10，用户拍板）：这个会话名下**还有几个子代理正在跑**？
  *
- * @param {string} sessionId 会话 id。
- * @returns {object|null} 状态记录；会话 id 取不到 ⇒ null。
+ * ★★ 2026-12-16（t28，用户纠正）：**这是等待态的唯一来源**。不再有「最近 N 分钟内有团队派活类调用
+ *   ⇒ 等待」的时间窗（也不再有等待预算），也不看团队任务状态 —— 只看这个接口读到的实时运行状态。
+ *   读不到 / 抛错 / 非树根会话 ⇒ `running: null` ⇒ 调用方按「不算等待」处理（fail-open）。
+ *
+ * ★ 口径 = **宿主提供的子代理运行状态**（一套覆盖所有团队协作形态，**不认任何生态名**）：
+ *   ① `ctx.subagents.rootOf(agent)` → 这个 agent 所在**子代理树**的根；
+ *   ② `ctx.subagents.listDescendants(root.id, signal)` → 整棵树的条目（**异步**）；
+ *   ③ 逐条看**实时** agent 状态：`ctx.agents.get(entry.id)?.status === 'running'`
+ *      （running = 正在干活 / 有回合在执行；inactive = 没有回合在执行）。
+ *      ★ **diagnostic 行**（读不到的分支）跳过。
+ *   ★ 树根**不算**（它就是本会话的主 agent）⇒ 主会话自己在跑不会把每一轮都算成等待。
+ * ★ 为什么不用「任务状态」：任务可能永远完不成（卡死的 pending 会永远等）⇒ 不能当等待的依据。
+ * ★ 读不到 / 抛错 ⇒ 返回 `running: null`（**不冒充等待**），并把原因带出去（`reason`）。
+ *
+ * ★★ t16（真机发现 H）：**只有树根会话（主会话 / 根 agent）才采用这个来源**。
+ *   · 病根：`rootOf(agent)` 对**成员会话**也返回**整个团队的树根**（主会话），
+ *     而 `listDescendants(root.id)` 会把**该成员的兄弟以及它自己**都列出来；
+ *     成员执行回合时**它自己**的 status 也是 'running' ⇒ 成员会话每次收尾都看到
+ *     「还有 N 个子代理正在跑」⇒ **永远 waiting** ⇒ 它自己的空转判定被完全压制
+ *     （真机读数：新成员会话 turn 1 判 waiting，第 1 次提示没给出去）。
+ *   ⇒ 加一道门：**当前 agent 就是这棵树的树根**（`rootOf(agent).id === agent.id`）
+ *     才采用；**非根会话（成员 / 子代理 / 派生会话）一律返回 null**（不采用该来源）
+ *     ⇒ 它们照原样走其它层判定（层3 证据式重复等），自己的空转提示不会被压制。
+ *
+ * @param {{ctx?: any, agent?: any, sessionId?: string, signal?: any}} input 宿主上下文 + 本回合的活 agent
+ *   （`sessionId` = 本回合的会话 id —— 宿主里 agent 的 id 就是它的 session id，
+ *   所以拿它当「当前会话是谁」的**可靠来源**；agent 对象没暴露 id 时用它兜底）。
+ * @returns {Promise<{running: number|null, entries: number, reason: string}>}
  */
-function idleNoProgressRecord(sessionId) {
-    const id = String(sessionId ?? '').trim();
-    if (id === '') return null;
-    const existing = idleNoProgressState.get(id);
-    if (existing) {
-        // 刷新插入顺序（Map 按插入序遍历）⇒ 淘汰时先淘汰最久没动的那个。
-        idleNoProgressState.delete(id);
-        idleNoProgressState.set(id, existing);
-        return existing;
-    }
-    const fresh = {
-        rounds: 0,          // 连续无进展轮数（上一轮的值）
-        doneSig: '',        // 上一轮「已打勾里程碑」的签名
-        pendingCount: 0,    // 上一轮待答问题数
-        askHits: 0,         // 累计 ask 成功调用次数
-        askHitsSeen: 0,     // 上一轮测量时的 askHits
-        writeHits: 0,       // 累计写入型工具成功次数
-        writeHitsSeen: 0,   // 上一轮测量时的 writeHits
-        gitSig: '',         // 上一轮工作区 git 指纹
-    };
-    idleNoProgressState.set(id, fresh);
-    while (idleNoProgressState.size > IDLE_NO_PROGRESS_STATE_MAX) {
-        const oldest = idleNoProgressState.keys().next();
-        if (oldest.done === true) break;
-        idleNoProgressState.delete(oldest.value);
-    }
-    return fresh;
-}
-
-/**
- * 「已打勾里程碑」的签名 —— 用来判「这一轮有没有新打勾的里程碑」。
- *
- * @param {Array<object>} milestones 里程碑数组。
- * @returns {string} 签名（空串 = 一个都没打勾）。
- */
-export function idleMilestoneDoneSignature(milestones) {
-    const list = Array.isArray(milestones) ? milestones : [];
-    const keys = [];
-    for (const one of list) {
-        if (!one || typeof one !== 'object') continue;
-        if (one.done !== true) continue;
-        const id = String(one.id ?? '').trim();
-        const title = String(one.title ?? '').trim();
-        keys.push(id !== '' ? id : title);
-    }
-    keys.sort();
-    return keys.join('|');
-}
-
-/**
- * 这条 shell 命令看起来是不是**只读**。
- *
- * ★ 口径：**认得出是只读 ⇒ 不算写入；认不出 ⇒ 当写入算**。
- *   方向很重要：多算写入 = 计数归零 = 不停（宁漏不误停）；
- *   少算写入 = 计数照涨 = 可能误停一个正在干活的会话。
- *
- * @param {string} command 命令原文。
- * @returns {boolean} true = 只读。
- */
-export function idleShellLooksReadOnly(command) {
-    const text = String(command ?? '').trim();
-    if (text === '') return false;
-    // ★ 有重定向 / 管道到文件 / 明确的改写动作 ⇒ 一律当写入。
-    if (/(>>|>|\|\s*tee\b|\btee\b|\brm\b|\bmv\b|\bcp\b|\bmkdir\b|\btouch\b|\bsed\s+-i\b|\bpatch\b|\bchmod\b|\bchown\b|\bgit\s+(add|commit|checkout|merge|rebase|apply|reset|stash|rm|mv|clean)\b|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bNew-Item\b|\bRemove-Item\b|\bCopy-Item\b|\bMove-Item\b)/i.test(text)) {
-        return false;
-    }
-    return /^\s*(git\s+(status|diff|log|show|branch|remote|rev-parse|ls-files|describe|blame)\b|ls\b|dir\b|cat\b|type\b|head\b|tail\b|grep\b|rg\b|find\b|fd\b|wc\b|pwd\b|cd\b|which\b|where\b|echo\b|node\s+--version\b|npm\s+(ls|view|outdated)\b)/i.test(text);
-}
-
-/**
- * 这次工具调用算不算「有写入结果」。
- *
- * @param {string} tool 工具名。
- * @param {any} execution 宿主给的执行信息（用来取命令原文）。
- * @returns {boolean}
- */
-export function idleToolCountsAsWrite(tool, execution) {
-    const name = String(tool ?? '').trim().toLowerCase();
-    if (name === '') return false;
-    // ★ 插件自己的工具（goal / milestone / note）**不算写入**：它们只动账本。
-    //   插件自己的工具（goal / milestone / note）都只动账本 ——
-    //   把它算成进展，计数永远归零，新判据在真机上就永远不触发。
-    if (name.startsWith('goal_')) return false;
-    if (!IDLE_WRITE_TOOL_NAMES.has(name)) return false;
-    if (/^(bash|ops_bash|sh|shell|pwsh|powershell|terminal|terminal_open|exec|exec_command|run_command)$/.test(name)) {
-        const args = toolCallArgs(execution);
-        const command = String(args?.command ?? args?.cmd ?? args?.script ?? '');
-        return !idleShellLooksReadOnly(command);
-    }
-    return true;
-}
-
-/**
- * 记一次工具活动（写入型工具成功调用 / ask 成功调用）—— 按会话累加。
- *
- * ★ 只在**成功**分支记（失败的工具调用什么都没改成，不算进展）。
- *
- * @param {string} sessionId 会话 id。
- * @param {string} tool 工具名。
- * @param {any} execution 宿主给的执行信息。
- */
-export function noteIdleToolActivity(sessionId, tool, execution) {
-    const rec = idleNoProgressRecord(sessionId);
-    if (!rec) return;
-    const name = String(tool ?? '').trim().toLowerCase();
-    if (name === GOAL_ASK_TOOL_NAME) {
-        rec.askHits += 1;
-        return;
-    }
-    if (idleToolCountsAsWrite(name, execution)) {
-        rec.writeHits += 1;
-    }
-}
-
-/**
- * 工作区的「有没有被改动」指纹（git 口径：未提交改动 + 最新提交）。
- *
- * ★ 只读命令，绝不碰用户的仓库（与 src/debts.js 的 gitStatusPorcelain 同一套口径）。
- * ★ 取不到（不是 git 仓库 / 没装 git / 超时）⇒ 返回空串 ⇒ 这条信号**不参与判定**
- *   （fail-open：宁可少一条信号，也绝不因为读不到就误判空转）。
- *
- * @param {string} workspaceRoot 工作区根目录。
- * @returns {string} 指纹（空串 = 取不到）。
- */
-export function idleWorkspaceGitSignature(workspaceRoot) {
-    const root = String(workspaceRoot ?? '').trim();
-    if (root === '') return '';
+export async function readRunningSubagents({ ctx, agent, sessionId = '', signal = null } = {}) {
+    const none = { running: null, entries: 0, reason: '' };
     try {
-        const status = execFileSync('git', ['status', '--porcelain'], {
-            cwd: root,
-            encoding: 'utf8',
-            timeout: 3000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        });
-        const head = execFileSync('git', ['log', '-1', '--format=%H'], {
-            cwd: root,
-            encoding: 'utf8',
-            timeout: 3000,
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        });
-        return String(status ?? '').trim() + '\n#head=' + String(head ?? '').trim();
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成空串（降级）
-        return '';
-    }
-}
-
-/**
- * 量一次「本轮有没有进展」，并把**连续无进展轮数**算出来。
- *
- * ★ 三条口径（**同时不成立**才算「本轮无进展」）：
- *   ① 没有新打勾的里程碑：doneSig 与上一轮不同 ⇒ 有进展；
- *   ② 没有新的 ask 挂起：待答问题数增加 **或** 本轮真的调过 ask ⇒ 有进展；
- *   ③ 没有新的工具写入结果：写入型工具成功次数增加 **或** 工作区 git 指纹变了 ⇒ 有进展。
- *   三条都不成立 ⇒ 连续无进展轮数 +1；任何一条成立 ⇒ 归零。
- *
- * ★ fail-open：任何异常 ⇒ rounds = 0（= 不启用新判据），绝不误判空转。
- *
- * @param {string} sessionId 会话 id。
- * @param {{milestones?: Array<object>, pendingCount?: number, workspaceRoot?: string}} input
- * @returns {{rounds: number, progressed: boolean, milestone: boolean, ask: boolean, write: boolean, note: string}}
- */
-export function measureIdleNoProgress(sessionId, { milestones = [], pendingCount = 0, workspaceRoot = '' } = {}) {
-    try {
-        const rec = idleNoProgressRecord(sessionId);
-        if (!rec) return { rounds: 0, progressed: false, milestone: false, ask: false, write: false, note: 'no-session' };
-        const doneSig = idleMilestoneDoneSignature(milestones);
-        const pending = Number.isFinite(Number(pendingCount)) ? Number(pendingCount) : 0;
-        const gitSig = idleWorkspaceGitSignature(workspaceRoot);
-        const milestoneProgress = doneSig !== rec.doneSig;
-        const askProgress = pending > rec.pendingCount || rec.askHits > rec.askHitsSeen;
-        const writeProgress = rec.writeHits > rec.writeHitsSeen || (gitSig !== '' && gitSig !== rec.gitSig);
-        const progressed = milestoneProgress || askProgress || writeProgress;
-        const rounds = progressed ? 0 : rec.rounds + 1;
-        // 存下这一轮的基线（下一轮拿它比）。
-        rec.rounds = rounds;
-        rec.doneSig = doneSig;
-        rec.pendingCount = pending;
-        rec.askHitsSeen = rec.askHits;
-        rec.writeHitsSeen = rec.writeHits;
-        if (gitSig !== '') rec.gitSig = gitSig;
-        return { rounds, progressed, milestone: milestoneProgress, ask: askProgress, write: writeProgress, note: '' };
-    } catch (error) {
-        // ★ fail-open：量不出来 ⇒ 传 0（= 不启用新判据），绝不误判空转。
-        return { rounds: 0, progressed: false, milestone: false, ask: false, write: false, note: 'error:' + String(error?.message ?? error).slice(0, 80) };
-    }
-}
-
-/**
- * ★★★ v5（0.5.0）/ P3-2（M1）：**每轮有没有进展 —— 从动作账本归约**。
- *
- * ★ 为什么要有它（t18 的 M1 归约）：
- *   老口径靠**模型上报轮次**（那个动作已随旧工具下线），
- *   于是「连续几轮没进展」只能退回到内存计数器（重启即清零、跨轮不可比）。
- *   现在改成**从 kind='action' 的账本条目自己算**：
- *   ① 每轮的动作条目按 turn 分组；
- *   ② 每组用 {@link roundEvidenceFromActions} 折算证据（写文件 / 改动命令 / 新文件 / 测试读数变化…）；
- *   ③ 没有模型申报 ⇒ 声明值由**证据自己决定**（有进展证据 = progressed，没有 = no-progress），
- *      再交给 {@link judgeRoundVerdict} 统一口径（将来模型也申报了，走同一条判定）；
- *   ④ 最后用 {@link roundStreak} 数出「末尾连续未进展」的轮数。
- *
- * ★ 只读账本条目、不写任何东西（纯函数）；拿不到条目就返回空数组（fail-open）。
- *
- * @param {Array<object>} entries 账本条目（时间正序）。
- * @returns {Array<object>} 每轮一条：{turn, outcome, effectiveOutcome, evidence, verdict}
- */
-export function roundsFromActionLedger(entries = []) {
-    const actions = (Array.isArray(entries) ? entries : [])
-        .filter((one) => one && typeof one === 'object' && one.kind === 'action');
-    const byTurn = new Map();
-    for (const one of actions) {
-        const turn = Number(one?.turn ?? 0);
-        if (!Number.isFinite(turn)) continue;
-        const list = byTurn.get(turn) ?? [];
-        list.push(one);
-        byTurn.set(turn, list);
-    }
-    return [...byTurn.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([turn, list]) => {
-            const evidence = roundEvidenceFromActions(list);
-            const positive = Number(evidence.writes || 0) + Number(evidence.edits || 0)
-                + Number(evidence.commandsChanged || 0) + Number(evidence.goalWrites || 0)
-                + Number(evidence.newFiles || 0) + Number(evidence.testReadings || 0);
-            const declared = positive > 0 ? 'progressed' : 'no-progress';
-            const verdict = judgeRoundVerdict({ declaredOutcome: declared, evidence });
+        if (!agent || typeof agent !== 'object') {
+            return { ...none, reason: '取不到活 agent ⇒ 不算等待' };
+        }
+        const subagents = serviceOf(ctx, 'subagents');
+        if (!subagents
+            || typeof subagents.rootOf !== 'function'
+            || typeof subagents.listDescendants !== 'function') {
+            return { ...none, reason: '宿主没有子代理服务 ⇒ 不算等待' };
+        }
+        const root = subagents.rootOf(agent);
+        const rootId = String(root?.id ?? root?.sessionId ?? '');
+        if (rootId === '') return { ...none, reason: '取不到子代理树根 ⇒ 不算等待' };
+        // ★★ t16（真机发现 H）：**只有树根会话才采用这个来源** ——
+        //   成员 / 子代理会话的树根是**主会话**，而后代列表里含**它自己和它的兄弟**；
+        //   它自己执行回合时 status 也是 'running' ⇒ 它会永远 waiting ⇒
+        //   自己的空转判定被完全压制（真机读数：新成员会话 turn 1 判 waiting、没给第 1 次提示）。
+        //   ⇒ 非根会话**一律不采用**（返回 null ⇒ 照原样走其它层判定）。
+        //   ★ agent 对象没暴露 id 时用**本回合的会话 id**兜底（宿主里 agent 的 id 就是 session id）。
+        const agentId = String(agent?.id ?? agent?.sessionId ?? agent?.session?.id ?? sessionId ?? '').trim();
+        if (agentId === '' || agentId !== rootId) {
             return {
-                turn,
-                intent: '',
-                outcome: declared,
-                effectiveOutcome: verdict.effectiveOutcome,
-                evidence: verdict.evidence,
-                verdict: verdict.verdict,
+                ...none,
+                reason: '当前会话不是子代理树的根（成员 / 子代理会话）⇒ 不采用「子代理在跑 ⇒ 等待」这条',
             };
-        });
-}
-
-/**
- * ★★★ v5 / P3-2（M1）：「连续未进展轮数」——**从动作账本**归约（活消费者的读数）。
- *
- * ★ 活消费者：index.js 的空转哨兵接线（pre-step 里量 noProgressRounds 那处）读它，
- *   把「模型不再上报 round」这件事补上 —— 计数从**账本里的动作**来，重启也读得回来。
- *
- * @param {Array<object>} entries 账本条目（时间正序）。
- * @returns {{streak:number, intent:string}}
- */
-export function noProgressStreakFromActions(entries = []) {
-    return roundStreak(roundsFromActionLedger(entries));
+        }
+        const listed = await subagents.listDescendants(rootId, signal);
+        const entries = Array.isArray(listed) ? listed : [];
+        const agentsService = serviceOf(ctx, 'agents');
+        let running = 0;
+        for (const entry of entries) {
+            const id = String(entry?.id ?? '').trim();
+            if (id === '') continue;                                   // ★ diagnostic 行（没有 id）跳过
+            if (entry?.kind === 'diagnostic' || entry?.diagnostic === true) continue;   // ★ diagnostic 行跳过
+            // ★★ t13（G-D）：**显式排除树根** —— 宿主文档说 listDescendants 列的是**后代**
+            //   （不含根），但我们**不把这条假设当保证**：万一某版本把根也列出来，
+            //   根就是本会话自己（它当然在跑）⇒ 会被算成「有子代理在跑」⇒ 主会话永远等待。
+            if (id === rootId) continue;                              // ★ 树根不算（防御）
+            const live = typeof agentsService?.get === 'function' ? agentsService.get(id) : null;
+            if (String(live?.status ?? '') === 'running') running += 1;
+        }
+        return { running, entries: entries.length, reason: '' };
+    } catch (error) {
+        // degrade: 读子代理状态失败 ⇒ 返回 null（**不冒充等待**），调用方按「不算等待」处理并写日志
+        return {
+            running: null,
+            entries: 0,
+            reason: '子代理状态读取失败（' + String(error?.message ?? error) + '）⇒ 不算等待',
+        };
+    }
 }
 
 // ── ★★ 2026-11-26：调整记录（`data/<目标id>/changelog.md`）落盘 ──────────────
@@ -7427,21 +7270,19 @@ export function apply(ctx, config = {}) {
     //
     // ★ 这一块只做三件事，判定一个字节都不在这里：
     //   ① 造一个运行层（`src/detect-runtime.js`），把五类宿主事件喂进去；
-    //   ② 按**模式**决定谁注入（active = 新检测注入；legacy = 老检测照旧、新检测只写审计）；
-    //   ③ 把它的提醒**塞回上下文**（注入动作在本文件，检测器只产文本）。
+    //   ② 把它的提醒**塞回上下文**（注入动作在本文件，检测器只产文本）。
     //
     // ★★ 三条边界（与总纲 §5.2 逐条对应）：
     //   · **注入权唯一**：同一模型步最多注入一条提醒。本文件用 `sentinelStepInjection`
-    //     记「这一步谁已经注入过」—— 新检测与老检测**谁先谁占**，后来的一律让路。
+    //     记「这一步谁已经注入过」—— 新检测与老路径**谁先谁占**，后来的一律让路。
     //     （`detect-runtime.js` 自己还有一个按回合的注入门，这里再按**模型步**锁一道：
     //      真机上「回合」与「模型步」不是一回事，只锁回合挡不住同一个回合里的两次 pre-step。）
     //   · **状态权唯一**：检测器的状态只写 `<stateDir>/sentinel/`，老账本一个字节都不碰。
     //   · **展示权划分**：本块**不注册面板、不改前端**（面板是 t10 的事）。
     //
-    // ★★ 默认 active 是**用户 2026-12-08 拍板**的（施工总纲 §9）。
-    //   「只有用户本人能关」⇒ 这里**没有任何自动切换**：`sentinelMode` 只在
-    //   ① apply 时从磁盘读一次、② HTTP 路由 POST 时改一次。
-    //   代码里搜不到任何「命中多少次就切 legacy」之类的逻辑 —— 那是红线。
+    // ★★ t34：**老判定（legacy）已下架**（用户 2026-12-16 拍板）——
+    //   运行层**没有模式**了：只有一套判定，注入权归它。
+    //   旧配置（`sentinel/config.json` 里带 `mode` 的那份）在挂载时**自动迁掉**（见下）。
 
     /**
      * 账本读的**上限**（毫秒）—— 新检测器在回合收尾时读老账本用。
@@ -7453,6 +7294,11 @@ export function apply(ctx, config = {}) {
      *     5000 足够覆盖「慢但没坏」的情况，又不会让每一轮都被拖住。
      */
     const SENTINEL_LEDGER_READ_TIMEOUT_MS = 5000;
+/**
+ * ★★ t10：读「子代理还在跑吗」的**超时**（毫秒）。
+ *   ★ 回合收尾不能被它拖住 ⇒ 超时按「读不到」处理（不冒充等待）。
+ */
+const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
 
     // ★★ t12：数据目录（`<插件根>/data/`）的**过期清理**（用户 2026-11-26 拍板的两档口径）——
     //   启动时清一次（节流：apply() 再被调用也不重扫）。
@@ -7478,18 +7324,19 @@ export function apply(ctx, config = {}) {
         },
     });
 
-    /**
-     * 当前检测模式（`active` / `legacy`）。
-     *
-     * ★ 初值从**磁盘**读（`<stateDir>/sentinel/config.json`；读不到 = active）。
-     * ★ 之后只在 HTTP 路由 POST 时被改（{@link applySentinelMode}）。
-     */
-    let sentinelMode = readSentinelMode(diagnosticDir, { logger });
+    // ★★ t34：老配置自动迁移（**幂等**、不读坏）。
+    //   以前这份配置装的是「检测模式」（`active` / `legacy`）—— 模式开关已下架 ⇒
+    //   读到带 `mode` 的旧文件就**就地重写、去掉 `mode`**（其余字段原样保留）。
+    //   ★ 失败只降级（迁移写不进去也不影响插件挂载）。
+    try {
+        migrateDetectConfig(diagnosticDir, { logger });
+    } catch (error) {
+        // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+        logger.debug?.(`[${name}] 检测器配置迁移失败（不影响挂载）: ${error?.message ?? error}`);
+    }
 
-    /** 运行层实例（按模式懒建；换模式就重建 —— 检测器的 mode 是只读的）。 */
+    /** 运行层实例（懒建；建好就一直用 —— 老判定已下架，没有「换模式要重建」这回事）。 */
     let sentinelRuntime = null;
-    /** 实例是按哪个模式建的（与 `sentinelMode` 不一致就重建）。 */
-    let sentinelRuntimeMode = '';
 
     /** 这一轮**要注入**的提醒（turn-stopping 判定 → 下一个 pre-step 注入；取走即删）。 */
     const sentinelNoticePending = new Map();
@@ -7538,23 +7385,16 @@ export function apply(ctx, config = {}) {
     let sentinelMilestones = null;
 
     /**
-     * 造（或换）运行层实例。
-     *
-     * ★ 为什么换模式要**重建**而不是改字段：`detect-runtime.js` 的 mode 是
-     *   **只读**的（它故意不提供 setMode —— 检测器不许自己改自己的检测口径）。
-     *   重建的代价是「窗口计数从头数」（换模式那一轮的空转窗口重新开始），
-     *   这个代价**如实写在这里**：换模式是人手动做的低频动作，远小于「检测器自己偷偷切模式」的风险。
+     * 造运行层实例（**懒建一次**：老判定已下架 ⇒ 没有「换模式要重建」这回事）。
      *
      * @returns {object} 运行层实例。
      */
     const getSentinelRuntime = () => {
       try {
-        if (sentinelRuntime !== null && sentinelRuntimeMode === sentinelMode) return sentinelRuntime;
-        sentinelRuntimeMode = sentinelMode;
+        if (sentinelRuntime !== null) return sentinelRuntime;
         sentinelRuntime = createDetectRuntime({
           // ★ 状态目录 = 插件现有状态目录下的 `sentinel/` 子目录（检测器自己再拼一层）。
           stateDir: diagnosticDir,
-          mode: sentinelMode,
           logger,
           // ★ 只读：本轮的账本增量（同步取上面那个中转变量；没有就走空）。
           ledgerRead: () => sentinelLedgerDelta,
@@ -7562,48 +7402,26 @@ export function apply(ctx, config = {}) {
           milestones: () => sentinelMilestones,
           // ★★ t12：**stop 开关**（配置项 `idle.stop`）—— 与老路径**同一个旋钮**。
           //   老路径把 `plain.idle.stop` 传给 `decideIdleAction`；新检测器也照传，
-          //   否则「关掉拦截」在默认模式（active）下就失灵了（一个决定只留一条路）。
+          //   否则「关掉拦截」就会失灵（一个决定只留一条路）。
           stopEnabled: plain?.idle?.stop !== false,
         });
         logger.info?.(
-          `[${name}] 新检测器已就绪（mode=${sentinelMode}，状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
+          `[${name}] 新检测器已就绪（状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
         );
         return sentinelRuntime;
       } catch (error) {
-     // degrade: ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
-        // ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
-        logger.warn?.(`[${name}] 新检测器创建失败（老检测器照旧）: ${error?.message ?? error}`);
+     // degrade: ★ fail-open：造不出来就当「没有新检测器」—— 老路径照旧，绝不把回合弄崩。
+        // ★ fail-open：造不出来就当「没有新检测器」—— 老路径照旧，绝不把回合弄崩。
+        logger.warn?.(`[${name}] 新检测器创建失败（老路径照旧）: ${error?.message ?? error}`);
         return null;
       }
-    };
-
-    /**
-     * 切检测模式（**只由 HTTP 路由调**；返回形状给路由回包用）。
-     *
-     * ★ 不做任何「自动切换」：这是全文件**唯一**改 `sentinelMode` 的地方。
-     *
-     * @param {string} next 目标模式（路由已校验过只能是 active / legacy）。
-     * @returns {{ok: boolean, mode: string, previous?: string}} 结果。
-     */
-    const applySentinelMode = (next) => {
-      const wanted = String(next ?? '').trim().toLowerCase();
-      if (wanted !== DETECT_MODE_ACTIVE && wanted !== DETECT_MODE_LEGACY) {
-        return { ok: false, mode: sentinelMode, error: 'mode-rejected' };
-      }
-      const previous = sentinelMode;
-      sentinelMode = wanted;
-      // ★ 换代：下次取用时按新模式重建（丢窗口计数是已知代价，见 getSentinelRuntime）。
-      sentinelRuntime = null;
-      sentinelRuntimeMode = '';
-      logger.info?.(`[${name}] 检测模式已切换：${previous} → ${wanted}（新检测器按新模式重建）`);
-      return { ok: true, mode: wanted, previous };
     };
 
     /**
      * 本模型步的注入权：问一句「这一步还能不能注入」。
      *
      * @param {string} sessionId 会话 id。
-     * @param {string} source 想注入的来源（`sentinel` / `legacy`）。
+     * @param {string} source 想注入的来源（`sentinel` / 别的来源自己起的名字）。
      * @returns {boolean} true = 允许注入。
      */
     const canInjectThisStep = (sessionId, source) => {
@@ -7624,27 +7442,27 @@ export function apply(ctx, config = {}) {
     };
 
     /**
-     * 老检测器要注入之前，**必须先问这一句**（施工总纲 §5.2「注入权唯一」）。
+     * 「等你拍板」那条提示要注入之前，**必须先问这一句**（施工总纲 §5.2「注入权唯一」）。
      *
      * ★ 两道锁都要过（缺一道就会双注入，真机上已经见过）：
      *   ① **步级锁**（{@link canInjectThisStep}）：同一个 pre-step 里新检测已经注入过了 ⇒ 让路；
-     *   ② **回合级门**（运行层的 `noteInjection(sessionId,'legacy')`）：
+     *   ② **回合级门**（运行层的 `noteInjection(sessionId, source)`）：
      *      本回合已经由 `sentinel` 认领过注入权 ⇒ 返回 false ⇒ **不许注入**。
      *   ★ 顺序硬性：**先 onTurnEnd、再问这一句**（本文件就是按这个顺序写的：
-     *     turn-stopping 里先跑 `runSentinelTurnEnd`，pre-step 里才问老检测要不要注入）。
+     *     turn-stopping 里先跑 `runSentinelTurnEnd`，pre-step 里才问这条提示要不要注入）。
      *     写反了就会出现「两条提醒同时插进会话」—— 那正是这套门要挡的东西。
      * ★ fail-open 的方向：问不到（运行层没就绪 / 抛错）⇒ **按「不许注入」处理**
-     *   （宁可少一条老提醒，也绝不让会话里出现两份互相矛盾的提示）。
+     *   （宁可少一条提醒，也绝不让会话里出现两份互相矛盾的提示）。
      *
      * @param {string} sessionId 会话 id。
-     * @returns {boolean} true = 允许老检测器注入。
+     * @returns {boolean} true = 允许注入这条提示。
      */
-    const canLegacyInject = (sessionId) => {
-      if (!canInjectThisStep(sessionId, 'legacy')) return false;
+    const canInjectWaitingNotice = (sessionId) => {
+      if (!canInjectThisStep(sessionId, INJECT_SOURCE_WAITING_HUMAN)) return false;
       try {
         const runtime = getSentinelRuntime();
         if (runtime === null) return true;
-        return runtime.noteInjection(sessionId, INJECT_SOURCE_LEGACY) !== false;
+        return runtime.noteInjection(sessionId, INJECT_SOURCE_WAITING_HUMAN) !== false;
       } catch (error) {
      // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger.debug?.(`[${name}] 注入门问失败（按「不许注入」处理）: ${error?.message ?? error}`);
@@ -7964,12 +7782,33 @@ export function apply(ctx, config = {}) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
           pendingQuestions = null;
         }
+        // ★★ t10（用户拍板）：这个会话名下**还有几个子代理正在跑**？
+        //   · 口径 = 宿主子代理树 + 每个成员的**实时 running 状态**（不认任何生态名）。
+        //   · **异步**（子代理树异步列出来）⇒ 这里 await；带**超时兜底**（不拖住回合收尾）。
+        //   · 读不到 / 超时 / 抛错 ⇒ null ⇒ **不冒充等待**（按其它层判），并写一条日志说明原因。
+        let runningSubagents = null;
+        try {
+          const info = await withSentinelTimeout(
+            readRunningSubagents({ ctx, agent: payload?.agent ?? null, sessionId }),
+            SENTINEL_SUBAGENT_READ_TIMEOUT_MS,
+            null,
+          );
+          runningSubagents = info?.running ?? null;
+          if (info?.reason) logger.debug?.('[空转哨兵] 子代理状态：' + info.reason);
+        } catch (error) {
+          // degrade: 子代理状态读不出来 ⇒ 按「不算等待」处理（不冒充等待），并写一条 debug 日志
+          runningSubagents = null;
+          logger.debug?.('[空转哨兵] 子代理状态读不出来（按不算等待处理）：' + String(error?.message ?? error));
+        }
         // ③ 判定（运行层自己写审计；这里只关心「要不要注入」）。
         const decision = runtime.onTurnEnd(payload, {
           pendingQuestions,
-          // ★ 在跑的团队任务：本插件**不知道**（那是团队插件的事）。
-          //   传 null = 「不知道」⇒ 层1 只看派活类调用、层2 不因它误判终态（少判，不误判）。
+          // ★ 在跑的团队任务：本插件**不知道**（也不拿它当等待态判据 —— 看「有没有子代理在跑」只看宿主接口）。
           pendingTasks: null,
+          // ★★ t10 + t28：**层1 等待态唯一来源** = 宿主子代理运行状态（readRunningSubagents 读到的
+          //   正在 running 的子代理数）。> 0 ⇒ 等待（不判空转、不提示、不拦截，无时间窗 / 无预算）；
+          //   没有 / 读不到（null 归成 0）⇒ 不等待，当轮立即可判空转。
+          runningSubagents,
         });
         if (!decision || typeof decision !== 'object') return;
         const text = String(decision.text ?? '').trim();
@@ -7984,11 +7823,11 @@ export function apply(ctx, config = {}) {
         } else {
           sentinelNoticePending.delete(sessionId);
         }
-        // ★★ t12：**stop 分支**（默认模式 active 下「空转就停」必须真的停）。
+        // ★★ t12：**stop 分支**（「空转就停」必须真的停）。
         //   判据在运行层（老 decideIdleAction 的四个条件），这里只做**动作**：
-        //   disarm 原生目标 + 下一轮念暂停提示 + 记异常提醒 + 通知主代理（与老路径同一套）。
-        //   ★ 只在 active 下做：legacy 模式的老路径**自己**会拦（那边是同一条老口径）。
-        if (sentinelMode === DETECT_MODE_ACTIVE && decision?.idle?.stop === true) {
+        //   disarm 原生目标 + 下一轮念暂停提示 + 记异常提醒 + 通知主代理。
+        //   ★★ t34：老判定已下架 ⇒ 这一段**无条件**走（不再有「legacy 那一侧自己会拦」的说法）。
+        if (decision?.idle?.stop === true) {
           await handleSentinelIdleStop(payload, sessionId, decision);
         }
       } catch (error) {
@@ -7996,34 +7835,6 @@ export function apply(ctx, config = {}) {
         logger.debug?.(`[${name}] 新检测器回合收尾失败（fail-open，不影响这一轮）: ${error?.message ?? error}`);
       }
     };
-
-    // ── 把控制器注册给路由层（GET 读状态 / POST 切模式）──────────────────────
-    //   ★ 路由在 state-route.js，检测器在本文件 ⇒ 用一次注册递过去（与 setLocksReader 同款）。
-    try {
-      setSentinelController({
-        getMode: () => sentinelMode,
-        setMode: (next) => applySentinelMode(next),
-        readState: () => {
-          // ★ 只读快照：排障要能一眼看到「当前模式 + 状态目录 + 最近一轮的审计文件在不在」。
-          let auditExists = false;
-          try {
-            auditExists = fs.existsSync(path.join(diagnosticDir, 'sentinel', 'audit.jsonl'));
-          } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            auditExists = false;
-          }
-          return {
-            mode: sentinelMode,
-            stateDir: diagnosticDir,
-            sentinelDir: path.join(diagnosticDir, 'sentinel'),
-            auditExists,
-          };
-        },
-      });
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-      logger.debug?.(`[${name}] 新检测器控制器注册失败（路由将报「未就绪」）: ${error?.message ?? error}`);
-    }
 
     const service = createGoalContractService(config, ledger);
 
@@ -9121,7 +8932,8 @@ export function apply(ctx, config = {}) {
     /**
      * 待答问题清单 → 空转哨兵要的那种形状（`{ id, status, question }`）。
      *
-     * ★ 哨兵只认 `status === 'pending'`（见 idle-guard.js 的 structuralIdleVerdict）；
+     * ★ 哨兵只认 `status === 'pending'`（见 idle-v2.js 的层 1 等待态口径；
+     *   老引擎那条结构判据随老引擎一起删了）。
      *   投影里那条的 id 是 callId —— 就用它当 id。
      *
      * @param {string} sessionId 会话 id。
@@ -9203,7 +9015,39 @@ export function apply(ctx, config = {}) {
         //   ★ 官方 ask_user_question 的卡**不算**：它不经过这条路径（那张卡是模型自己写的文案）。
         //   ★ 答不上来（失败/过期）不记 —— 没发生的动作不能算「用户说了话」。
         if (delivered && delivered.ok === true) {
-            try { USER_SPOKE_AT.set(id, Date.now()); } catch (error) {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
+            const answeredAt = Date.now();
+            try { USER_SPOKE_AT.set(id, answeredAt); } catch (error) {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  logger?.debug?.('[' + name + '] 记用户发言失败（不影响这次回答）: ' + (error?.message ?? error)); }
+            // ★★★ 0.5.3 第三轮（· R2-F1）：**把「用户点卡这一刻」记进待答结算**（at = 答复时刻）。
+            //   ★ 为什么：完成确认通道要靠它判「这次答复必须晚于这次申请」——
+            //     以前卡路径的答复时刻只能读 Date.now()（= 调用那一刻）⇒ 那道闸对卡路径永远成立
+            //     ⇒ 陈旧卡（上一轮点的头）会把重启后的新目标直接关掉。
+            //   ★ 写的是「用户点了哪一项」的原文（selected 的 label + custom），
+            //     与投影那份「已答」的 answer 同义（选项字要在里面，宿主靠它认「点了哪个」）。
+            //   ★ 写失败绝不影响这次回答（appendPendingSettleEvent 自己 catch）。
+            try {
+                const answerText = (Array.isArray(answers) ? answers : [])
+                    .map((one) => {
+                        const parts = [];
+                        const selected = Array.isArray(one?.selected) ? one.selected : [];
+                        const labels = selected
+                            .map((s) => (typeof s === 'string' ? s : String(s?.label ?? '')))
+                            .map((s) => s.trim())
+                            .filter((s) => s !== '');
+                        if (labels.length > 0) parts.push(labels.join('、'));
+                        const custom = typeof one?.custom === 'string' ? one.custom.trim() : '';
+                        if (custom !== '') parts.push(custom);
+                        return parts.join('；');
+                    })
+                    .filter((s) => s !== '')
+                    .join('\n');
+                appendPendingSettleEvent(ctx, id, targetCallId, PENDING_STATUS_ANSWERED, answerText, {
+                    stateDir: diagnosticDir,
+                    logger,
+                });
+            } catch (error) {
+                // degrade: 结算记录写不进 ⇒ 不影响这次回答（只是answeredAt 读不到 ⇒ 工具层 fail-closed）
+                logger?.debug?.('[' + name + '] 记待答结算失败（不影响这次回答）: ' + (error?.message ?? error));
+            }
         }
         return delivered;
     };
@@ -9390,9 +9234,14 @@ export function apply(ctx, config = {}) {
             if (id !== '') out.add(id);
         }
         try {
-            for (const key of ledger.contractsSnapshotSync().keys()) {
-                const id = String(key ?? '').trim();
-                if (id !== '') out.add(id);
+            // ★ t31（F1）：同步快照用 **null** 表示「这个账本不可枚举」（domain-table 形态）
+            //   ⇒ null 时一个键都列不出来（该形态本来就列不出）⇒ 跳过，不当成「一个目标都没有」。
+            const snapshot = ledger.contractsSnapshotSync();
+            if (snapshot) {
+                for (const key of snapshot.keys()) {
+                    const id = String(key ?? '').trim();
+                    if (id !== '') out.add(id);
+                }
             }
         } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
@@ -10159,10 +10008,9 @@ const actionLandedAt = new Map();
         const assistantReplyBuffers = new Map();
         /** ★ 空转哨兵：命中后要在**下一轮开头**显示的提示（会话 id → 提示语）。 */
         const idleNoticePending = new Map();
-        /** ★★★ t57：空转哨兵的「先提示后停」状态（会话 id → 已提示几次 / 上次提示在第几次判定）。 */
-        const idlePolicyStates = new Map();
-        /** ★★★ t57：stop 模式（**默认开启**；只有用户本人能关）。 */
-        const idleStopEnabled = plain?.idle?.stop !== false;
+        // ★★★ t34：老判定（legacy）已下架 ⇒ 「先提示后停」的策略状态、ask 卡「本段给过了」
+        //   的标记、stop 模式这三样**只服务老引擎** ⇒ 一并删掉（名字一起删）。
+        //   节奏档位（r3-hint2-stop5 等）与 stop 开关现在归**新判定**（运行层 + `plain.idle.stop`）。
         /** 每个会话最多攒多少字（够扫承诺，又不会随对话无限增长）。 */
         const ASSISTANT_BUFFER_MAX = 8000;
         // ★★★ 2026-11-27：「文本重复」专用缓冲（**按「轮次:步骤」分桶**）。
@@ -11107,17 +10955,27 @@ const rememberAction = (sessionId, execution) => {
 
     stage = 'warmup';
     try {
+      // ★ t31（F1）：**null = 这个账本不可枚举**（domain-table 形态：域里的表只有 get/put，
+      //   列不出所有键）⇒ 同步预热拿不到任何契约 ⇒ 跳过预热 + 一行 warn。
+      //   ★ 守卫据此**保守**处理：判不出「有没有契约」⇒ 走闸，不当成「首次创建」放行。
       const snapshot = ledger.contractsSnapshotSync();
-      for (const [goalId, contract] of snapshot) contracts.set(goalId, contract);
-      // ★ 预热只能拿到契约四段（账本的同步快照不吐修订号与时刻）。
-      //   补一次**异步**刷新把 revision / at 填上（currentContractOf 要报这两个值）。
-      //   这里**不许 await**（挂载主链里一 await，fiber 就 inactive）——
-      //   刷新是「锦上添花」，晚一拍不影响守卫（守卫只看四段）。
-      for (const goalId of snapshot.keys()) void refreshContract(goalId);
-      service.warmupMode = 'sync';
-      logger.info?.(
-        `[${name}] 启动预热：已从账本载入 ${snapshot.size} 份目标契约（端口：${port.kind}，同步读）`,
-      );
+      if (snapshot === null) {
+        logger.warn?.(
+          `[${name}] 启动预热：账本不支持枚举（端口：${port.kind}）⇒ 同步预热跳过`
+          + '（守卫按「判不出来」保守处理，不当成「没有契约」）',
+        );
+      } else {
+        for (const [goalId, contract] of snapshot) contracts.set(goalId, contract);
+        // ★ 预热只能拿到契约四段（账本的同步快照不吐修订号与时刻）。
+        //   补一次**异步**刷新把 revision / at 填上（currentContractOf 要报这两个值）。
+        //   这里**不许 await**（挂载主链里一 await，fiber 就 inactive）——
+        //   刷新是「锦上添花」，晚一拍不影响守卫（守卫只看四段）。
+        for (const goalId of snapshot.keys()) void refreshContract(goalId);
+        service.warmupMode = 'sync';
+        logger.info?.(
+          `[${name}] 启动预热：已从账本载入 ${snapshot.size} 份目标契约（端口：${port.kind}，同步读）`,
+        );
+      }
     } catch (err) {
       // 预热失败**只 warn**：挂载继续，守卫退回「没有契约」的保守口径。
       writeApplyDiagnostic(diagnosticDir, { stage: 'warmup', error: err });
@@ -11238,6 +11096,14 @@ const rememberAction = (sessionId, execution) => {
         },
         // 原生目标联动（开关关着时**一个字节都不碰**）。
         nativeSync,
+        // ★★★ 0.5.3（第二块）：**「完成确认」通道** —— 问宿主「用户点头了吗」。
+        //   ★ 本体抽成模块级函数 {@link createConfirmCompletionChannel}（可单测；这里只接线）。
+        confirmCompletion: createConfirmCompletionChannel({
+            readPendingEntries: (id) => readPendingEntries(id),
+            userSpokeAt,
+            lastUserMessages,
+            logger,
+        }),
         // ★★ 用户最近一次发话的时刻（毫秒）。「用户当面确认」那条通道靠它把关：
         //   只有用户这一轮真的发过话，才允许 byUser 标记里程碑完成。
         // ★★ A5 接线（2026-11-09）：把「会话工作区」解析器**真的**交给 milestone。
@@ -11309,7 +11175,7 @@ const rememberAction = (sessionId, execution) => {
         //     但**人格与口径不同**：验收员是「拿不准就说不够」，有牙齿（说不够就退回补证）。
         //   ★ 配置关掉二审（critic.enabled=false）时，验收员也不跑 —— 那就退化成「只验退出码」，
         //     返回里会如实写「未评审」，不假装验过。
-        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '' } = {}) => {
+        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '', submittedEvidence = '', reviewHistory = [] } = {}) => {
           if (criticState?.enabled === false) {
             // ★ 2026-11-23 甲方案（用户拍板）：**关掉二审 = 只用代码核对**，不是「未评审」。
             //   返回 verdict='disabled' 让 tools.js 分开处理：
@@ -11340,6 +11206,9 @@ const rememberAction = (sessionId, execution) => {
             logger,
             // ★★ t35：会话 id 透传给验收员（opencode-go 缺它就报 MissingSessionID）。
             sessionId,
+            // ★★★ t36：冻结判据评审要看的「提交的证据原文」与「前几轮评审记录」也透传下去（默认空，老调用方不受影响）。
+            submittedEvidence,
+            reviewHistory,
           });
         },
         onToolsRegistered: (count) => {
@@ -11433,9 +11302,18 @@ const rememberAction = (sessionId, execution) => {
               const failInterruptDenial = () => {
                   try {
                       const key = toolName.trim();
-                      if (key === '' || !failCounter.shouldInterrupt(key)) return null;
-                      const denial = formatFailInterruptDenial(key, failCounter.current(key));
-                      failCounter.reset(key);
+                      // ★★★ t32：**按会话隔离** —— 用现成的 sessionIdOf(execution)（与其它闸同一取法）；
+                      //   不会退化成全班共用一份计数（t25 跨会话误拦）。
+                      // ★★★ t35（口径与实现对齐，纯注释）：**接线层取不到会话 id 的调用不计数、直接放行（fail-open，不误伤）** ——
+                      //   tools/result 钩子计数前就有 `if (sessionId === '' || tool === '') return;` 早退
+                      //   （sessionIdOf 对「没有 agent / session.id 空 / 只有空白 / id 为 null」都返回 ''）
+                      //   ⇒ 这里的 failSessionId 为 '' 时计数器里根本没有该会话桶 ⇒ shouldInterrupt=false ⇒ 放行。
+                      //   兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION} 只在**零件层直接调用 createFailCounter** 时有用
+                      //   （lane-fail-counter 的用例覆盖那一层），在接线层不可达。
+                      const failSessionId = sessionIdOf(execution);
+                      if (key === '' || !failCounter.shouldInterrupt(failSessionId, key)) return null;
+                      const denial = formatFailInterruptDenial(key, failCounter.current(failSessionId, key));
+                      failCounter.reset(failSessionId, key);
                       return denial;
                   } catch (error) {
      // degrade: 计数器自己坏了不许把工具全拒掉（fail-open：闸坏 ≠ 动作危险）。
@@ -11726,21 +11604,6 @@ const rememberAction = (sessionId, execution) => {
           decision: DECISION_NATIVE_GOAL_MISMATCH,
           reason: `原生目标与看板契约的 objective 不一致（原生：${info?.native ?? ''} / 看板：${info?.board ?? ''}）`,
         });
-      },
-      // ★★★ t31：检测模式热切换之后 → **走既有投影事件**通知面板（不再轮询）。
-      //   ★ 只发布、不判定：模式已经由 applySentinelMode 改好了，这里只是把「状态真变了」说出去。
-      //   ★ 发布失败只 debug（模式切换本身已经成功，不该因为通知不到而回滚）。
-      //   ★★ **这里不许写 `await`**：本回调位于 apply 的**挂载主链**上，
-      //     主链里一出现 await，fiber 就会 inactive，后面的 `ctx.inject` / `ctx.effect` 全部作废
-      //     （真机事故：热重载后四个目标工具与硬闸全都不在）。源码级守卫盯着这一条。
-      //     所以用 `void` + `.catch` 发出去 —— fire-and-forget，不阻塞挂载。
-      onSentinelModeChanged: (sessionId, mode) => {
-        logger.info?.(`[${name}] 检测模式已被用户切到 ${mode}（会话 ${sessionId}）`);
-        void Promise.resolve()
-          .then(() => publishGoalContractState(sessionId))
-          .catch((error) => {
-            logger.debug?.(`[${name}] 检测模式变更事件发布失败（不影响切换）: ${error?.message ?? error}`);
-          });
       },
     });
 
@@ -12355,17 +12218,14 @@ const rememberAction = (sessionId, execution) => {
                         }
                         const idleNote = takeIdleNotice(idleNoticePending, sessionId);
                         if (idleNote !== '') {
-                            // ★★★ t31：**mode=active 时老空转提示不注入**（新检测器接管提示通道）。
+                            // ★★★ t41：老判定（legacy）已下架 ⇒ 这个队列里**只剩「等你拍板」那一条**
+                            //   （唯一写入点就是回合收尾那条分支；老引擎自己的空转提示已不再接线）。
+                            //   ★ 它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
+                            //   不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
+                            //   等于把一个既有功能悄悄弄坏。
                             //   ★ 注意 `takeIdleNotice` 是「取一次就删」—— 所以这里**先取后判**：
-                            //     即便不注入，这一条也已经被消费掉（不会在切回 legacy 后突然冒出一条旧提示）。
-                            //   ★★ **例外：「等你拍板」那条不受 mode 门控**。
-                            //     它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
-                            //     不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
-                            //     等于把一个既有功能悄悄弄坏。判据就用文案本身（不改那条分支一个字节）。
-                            const keepLegacyNotice = idleNote === WAITING_HUMAN_STOP_MESSAGE;
-                            if (sentinelMode === DETECT_MODE_ACTIVE && !keepLegacyNotice) {
-                                logger.debug?.('[空转哨兵] 老提示不注入（新检测器 mode=active 接管提示通道）');
-                            } else if (canLegacyInject(sessionId)) {
+                            //     即便不注入，这一条也已经被消费掉（不会过一会儿突然冒出一条旧提示）。
+                            if (canInjectWaitingNotice(sessionId)) {
                                 // ★★ t41（t19 审查 F1）：走统一出口 ⇒ 开关能关掉它，审计必定有一行。
                                 const idleInjected = injectWithAudit(decision, {
                                     stateDir: diagnosticDir,
@@ -12374,12 +12234,12 @@ const rememberAction = (sessionId, execution) => {
                                     toggles: injectionToggles,
                                     className: 'idle-guard',
                                     text: idleNote,
-                                    reason: '空转哨兵判定为空转（安全模块 · 事件触发）',
+                                    reason: '等人类拍板（安全模块 · 事件触发）',
                                 });
                                 decision = idleInjected.decision;
-                                noteStepInjection(sessionId, 'legacy');
+                                noteStepInjection(sessionId, INJECT_SOURCE_WAITING_HUMAN);
                                 if (idleInjected.injected) {
-                                    logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                                    logger?.info?.('[等你拍板] 已把暂停提示注入本轮正文');
                                 }
                             }
                         }
@@ -12487,55 +12347,53 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 位置：在「空转哨兵暂停提示」之后、「捕获提醒」之前 ——
                     //     既不挤进捕获提醒那块（那里有源码级守卫守着「只许有一处注入调用」），
                     //     也不排在其他短唤起之后。
-                    //   ★ **mode=legacy 时这里一个字都不注入**（新检测只写审计）；
-                    //     active 时老检测器那几条（捕获提醒 / 空转提示）在这里让路（见 `canInjectThisStep`）。
+                    //   ★ **t34**：老判定已下架 ⇒ 这里**无条件**注入（新判定是唯一那套判定）；
+                    //     别的来源（等你拍板那条）若已注入，就在这里让路（见 `canInjectThisStep`）。
                     try {
-                        if (sentinelMode !== DETECT_MODE_LEGACY) {
-                            // ★★ t41：pending 里存的是 `{text, kind}`（kind 决定审计类名）。
-                            //   （认不出 kind ⇒ 归 detector-notice —— 新检测器说的话都归它。）
-                            const sentinelPending = sentinelNoticePending.get(sessionId);
-                            const sentinelText = String(
-                                typeof sentinelPending === 'string' ? sentinelPending : (sentinelPending?.text ?? ''),
-                            ).trim();
-                            const sentinelKind = String(
-                                typeof sentinelPending === 'string' ? '' : (sentinelPending?.kind ?? ''),
-                            );
-                            if (sentinelText !== '') {
-                                // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
-                                if (canInjectThisStep(sessionId, 'sentinel')) {
-                                    sentinelNoticePending.delete(sessionId);
-                                    // ★★ t41（t19 审查 F2 / F6）：走**统一注入出口** ——
-                                    //   ① 类名按 kind 分（message ⇒ unhandled-message；idle ⇒ detector-notice），
-                                    //      不再借用 `repeat-soft`（那是「文本重复软提醒」的类）；
-                                    //   ② 开关能关掉它（关掉 ⇒ 不注入 + 审计记一行 injected=false）。
-                                    const sentinelClass = injectionClassOfDetectKind(sentinelKind);
-                                    const sentinelInjected = injectWithAudit(decision, {
-                                        stateDir: diagnosticDir,
-                                        sessionId,
-                                        turn: currentTurns.get(sessionId) ?? 0,
-                                        toggles: injectionToggles,
-                                        className: sentinelClass,
-                                        text: sentinelText,
-                                        reason: `新检测器命中（kind=${sentinelKind === '' ? '（未标）' : sentinelKind}，事件触发）`,
-                                    });
-                                    decision = sentinelInjected.decision;
-                                    noteStepInjection(sessionId, 'sentinel');
-                                    // ★ 同时向运行层的**回合级注入门**登记：
-                                    //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
-                                    try {
-                                        getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
-                                    } catch {
-     // degrade: 登记失败不影响这次注入（步级锁已经占住了）
-                                        // 登记失败不影响这次注入（步级锁已经占住了）
-                                    }
-                                    if (sentinelInjected.injected) {
-                                        logger.info?.(`[${name}] 新检测器提醒已注入（mode=${sentinelMode}，class=${sentinelClass}）`);
-                                    }
-                                } else {
-                                    logger.debug?.(
-                                        `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
-                                    );
+                        // ★★ t41：pending 里存的是 `{text, kind}`（kind 决定审计类名）。
+                        //   （认不出 kind ⇒ 归 detector-notice —— 新检测器说的话都归它。）
+                        const sentinelPending = sentinelNoticePending.get(sessionId);
+                        const sentinelText = String(
+                            typeof sentinelPending === 'string' ? sentinelPending : (sentinelPending?.text ?? ''),
+                        ).trim();
+                        const sentinelKind = String(
+                            typeof sentinelPending === 'string' ? '' : (sentinelPending?.kind ?? ''),
+                        );
+                        if (sentinelText !== '') {
+                            // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
+                            if (canInjectThisStep(sessionId, 'sentinel')) {
+                                sentinelNoticePending.delete(sessionId);
+                                // ★★ t41（t19 审查 F2 / F6）：走**统一注入出口** ——
+                                //   ① 类名按 kind 分（message ⇒ unhandled-message；idle ⇒ detector-notice），
+                                //      不再借用 `repeat-soft`（那是「文本重复软提醒」的类）；
+                                //   ② 开关能关掉它（关掉 ⇒ 不注入 + 审计记一行 injected=false）。
+                                const sentinelClass = injectionClassOfDetectKind(sentinelKind);
+                                const sentinelInjected = injectWithAudit(decision, {
+                                    stateDir: diagnosticDir,
+                                    sessionId,
+                                    turn: currentTurns.get(sessionId) ?? 0,
+                                    toggles: injectionToggles,
+                                    className: sentinelClass,
+                                    text: sentinelText,
+                                    reason: `新检测器命中（kind=${sentinelKind === '' ? '（未标）' : sentinelKind}，事件触发）`,
+                                });
+                                decision = sentinelInjected.decision;
+                                noteStepInjection(sessionId, 'sentinel');
+                                // ★ 同时向运行层的**回合级注入门**登记：
+                                //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
+                                try {
+                                    getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
+                                } catch {
+ // degrade: 登记失败不影响这次注入（步级锁已经占住了）
+                                    // 登记失败不影响这次注入（步级锁已经占住了）
                                 }
+                                if (sentinelInjected.injected) {
+                                    logger.info?.(`[${name}] 新检测器提醒已注入（class=${sentinelClass}）`);
+                                }
+                            } else {
+                                logger.debug?.(
+                                    `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
+                                );
                             }
                         }
                     } catch (error) {
@@ -13155,6 +13013,14 @@ const rememberAction = (sessionId, execution) => {
             const goalChangeAction = String(toolCallArgs(execution)?.action ?? '').trim();
             if (goalChangeAction !== 'declare' && goalChangeAction !== 'amend') return null;
             const sessionId = sessionIdOf(execution);
+            // ★★★ t31（F2）：**契约在内存表与账本里的键 = `goalIdOf(execution)`** ——
+            //   契约写入键（工具层 onContractChanged 收到的 goalId）就是 `goalIdOf(exec)`
+            //   （取不到会话 id 时兜底 `DEFAULT_GOAL_ID`='default'）。
+            //   ★ 这里以前用 `sessionIdOf(execution)`：**退化形状**（取不到会话 id ⇒ sessionId=''）
+            //     下查的是 ''，而契约写在 'default' ⇒ 判成「没有契约」⇒ **首次 declare 免闸误放行**
+            //     （本该被拒的重复 declare 被放行了一次；工具层第二道闸兜住了，所以没出事）。
+            //     两个键只在「取不到会话 id」时不同 —— 而那正是必须保守的那种形状。
+            const contractKey = goalIdOf(execution);
             // ★★★ t139：**参数与指纹先算** —— 两个入口的交接键要用它（见下面那段说明）。
             // ★★ t7：**参数键两个都要认** —— 宿主在 pre-execute 里给的是 `args`
             //   （本文件别处也这么读），工具执行时给的是 `arguments`。
@@ -13168,6 +13034,92 @@ const rememberAction = (sessionId, execution) => {
                 }
             }
             if (!args || typeof args !== 'object' || Array.isArray(args)) args = {};
+            // ★ 承诺面指纹（**纯函数**，闸口算一次）：下面两道交接键都用它 ——
+            //   ①「首次 declare 免闸」那条路的交接键；②「真正要走闸」那条路的交接键。
+            //   （t31：免闸那条路也要交接 —— 否则两个入口各写一行诊断。）
+            const changeSignature = goalChangeSignatureOf({
+                allow: args?.allow,
+                deny: args?.deny,
+                acceptance: args?.acceptance,
+                milestones: args?.milestones,
+                // ★★★ t129：`appendMilestones`（只追加验收）也要进指纹 ——
+                //   不进 ⇒ 不同的两次追加指纹相同 ⇒ 上一轮的卡会给这一轮盖章。
+                appendMilestones: args?.appendMilestones,
+                objective: args?.objective,
+            });
+            // ★★★ 2026-12-15（t20）：**首次创建目标免闸** —— 本会话还没有任何目标契约时，
+            //   goal_lifecycle(action:"declare") 直接落账，不需要用户批准（用户原话：「创建目标和里程碑
+            //   不需要闸！只要创建完在正文跟你现在一样说明清楚就好了，把闸去掉」）。
+            //   · 只放行 **declare**，且只放行「当前没有契约」这一种情形；
+            //     已有契约后的重复 declare 改范围 / 验收、amend 一律照旧走下面那道闸（一个字不动）。
+            //   · 「有没有契约」先看守卫用的权威快照 contracts（onContractChanged 同步刷新、挂载期预热也填它）；
+            //     快照里没有时再用账本的同步快照兜一次底（防止刚重启、缓存还冷）。
+            //     判不出来 / 抛错 ⇒ 不放行（保守：宁可走闸，也不让改范围绕过批准）。
+            //   · 两个入口（guard / pre-execute）都走这里；判定是纯读、无副作用 ⇒ 两边结论一致。
+            //   · 只免这道「用户就这次改动点头」的闸：declare 里里程碑自带 done:true 的降级闸在工具层
+            //     handleDeclare 里照旧生效（current === null 分支）；waive 也要批准 —— 都没动。
+            if (goalChangeAction === 'declare') {
+                let hasContract = null; // null = 判不出来（保守：走闸）
+                try {
+                    // ★ t31（F2）：查契约用 **contractKey**（= goalIdOf）——不是 sessionId。
+                    //   契约写在 goalIdOf(exec) 那个键下（退化形状 = 'default'）。
+                    const cached = contracts.get(contractKey) ?? null;
+                    if (cached && !contractIsEmpty(cached)) {
+                        hasContract = true;
+                    } else {
+                        let snapshotHas = false;
+                        let snapshotEnumerable = true;
+                        if (typeof ledger?.contractsSnapshotSync === 'function') {
+                            const snapshot = ledger.contractsSnapshotSync();
+                            // ★ t31（F1）：**null = 这个账本不可枚举**（domain-table 形态：
+                            //   域里的表只有 get/put，列不出所有键）⇒ 与「账本里确实没有契约」
+                            //   不可区分 ⇒ **判不出来** ⇒ 保守走闸（不放行）。
+                            if (snapshot === null) {
+                                snapshotEnumerable = false;
+                            } else {
+                                snapshotHas = Boolean(
+                                    snapshot && typeof snapshot.get === 'function' && snapshot.get(contractKey),
+                                );
+                            }
+                        }
+                        hasContract = snapshotEnumerable ? (snapshotHas === true) : null;
+                    }
+                } catch {
+     // degrade: 读不到 ⇒ 按「判不出来」保守处理（走闸）
+                    hasContract = null;
+                }
+                if (hasContract === false) {
+                    // ★★★ t31（F3）：**放行也要留取证面包屑** ——
+                    //   以前这里直接 `return null`（**在 writeApplyDiagnostic 之前**）⇒
+                    //   被放行的首次 declare 在诊断文件里**一行 'goal-gate' 都没有**
+                    //   ⇒ 事后查「闸跑没跑、这次为什么被放行」少一份证据。
+                    //   ★ **一次调用只写一行**：两个入口（guard / pre-execute）跑的是同一个函数，
+                    //   用**交接表**把结论留给另一个入口 ⇒ 它复用结论、不再写第二行。
+                    const freePassKey = goalGateHandoffKey({
+                        sessionId,
+                        tool,
+                        action: goalChangeAction,
+                        signature: changeSignature,
+                    });
+                    const handedFree = takeGoalGateHandoff(freePassKey, gateRole);
+                    if (handedFree.hit) return handedFree.decision ?? null;
+                    try {
+                        writeApplyDiagnostic(diagnosticDir, {
+                            stage: 'goal-gate',
+                            error: new Error(
+                                `decision=declare-first-free-pass tool=${tool} session=${sessionId} `
+                                + `contractKey=${contractKey} spokeAt=${Number(userSpokeAt.get(sessionId) ?? 0)} `
+                                + `role=${gateRole}`,
+                            ),
+                        });
+                    } catch {
+     // degrade: 取证失败绝不影响判定
+                        // 取证失败绝不影响判定
+                    }
+                    putGoalGateHandoff(freePassKey, gateRole, null);
+                    return null;
+                }
+            }
             const objective = typeof args?.objective === 'string' ? args.objective.trim() : '';
             // ★★★ t139（blocker）：**执行文档不属于承诺面** —— 只改执行文档时闸不该拦
             //   （真机 t138：契约里已有 plan 时 amend 传 execDoc，4/4 被这道闸用
@@ -13184,7 +13136,8 @@ const rememberAction = (sessionId, execution) => {
             //   （见 tools.js 的第二道互斥检查）⇒ 这里也放行给工具层，别抢在它前面。
             const baselinePlan = (() => {
                 try {
-                    const cached = contracts.get(sessionId) ?? null;
+                    // ★ t31（F2）：同一个键口径（契约写在 goalIdOf 那个键下）。
+                    const cached = contracts.get(contractKey) ?? null;
                     return Boolean(cached && cached.plan);
                 } catch {
      // degrade: 读不到 ⇒ 这一格退成 false（降级）
@@ -13198,16 +13151,8 @@ const rememberAction = (sessionId, execution) => {
             if (!surfaceGiven) return null;
             // ★★★ t125（blocker）：**先算这次改动的指纹与字面目标** —— 批准必须绑定到**这一次**改动，
             //   不能拿「上一轮那张卡」当这次的批准（t124 真机复现 2 次的那条路）。
-            const changeSignature = goalChangeSignatureOf({
-                allow: args?.allow,
-                deny: args?.deny,
-                acceptance: args?.acceptance,
-                milestones: args?.milestones,
-                // ★★★ t129：`appendMilestones`（只追加验收）也要进指纹 ——
-                //   不进 ⇒ 不同的两次追加指纹相同 ⇒ 上一轮的卡会给这一轮盖章。
-                appendMilestones: args?.appendMilestones,
-                objective: args?.objective,
-            });
+            //   ★ t31：指纹（`changeSignature`）**在闸口已经算过一次**（两道交接键都要用它）
+            //   ⇒ 这里不再重算（免得两份口径漂开）。
             const changeTargets = goalChangeTargetsOf({
                 allow: args?.allow,
                 deny: args?.deny,
@@ -14056,20 +14001,19 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     const sessionId = sessionIdOf(execution);
                     const tool = String(execution?.name ?? execution?.tool ?? '').trim();
+                    // ★★★ t35（口径与实现对齐，纯注释）：接线层「取不到会话 id 的调用不计数、直接放行（fail-open，不误伤）」——
+                    //   就是这一行早退：'' 的失败不喂给 failCounter（也不 reset），guard 那边查不到桶 ⇒ 放行。
+                    //   ⇒ 零件层的兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION} 在接线层走不到（只在直接调用 createFailCounter 时用）。
                     if (sessionId === '' || tool === '') return;
                     if (result?.isError !== true) {
                         rememberSuccess(sessionId, tool);
-                        // ★★ t34：记「这一轮有没有新的写入 / 新的 ask 挂起」
-                        //   （空转哨兵的「连续无进展轮数」要用；口径见 measureIdleNoProgress）。
-                        try {
-                            noteIdleToolActivity(sessionId, tool, execution);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger.debug?.('[' + name + '] 记工具进展失败（不影响判定）: ' + (error?.message ?? error));
-                        }
+                        // ★★ t41：老判定那套「记这一轮有没有新的写入 / 新的 ask 挂起」的接线
+                        //   随老引擎一起删了（它只喂老路径的「连续无进展轮数」）；
+                        //   新判定的推进口径在 src/idle-v2.js / src/detect-runtime.js 那一侧。
                         // ★★ 失败计数器接线（**成功**分支）：成功一次就清零。
                         //   ★ 这是「不许拦死正常干活」的底线那条：失败 5 次 + 成功 1 次 + 失败 1 次 = 不拦。
-                        failCounter.reset(tool);
+                        // ★★★ t32：按会话隔离 —— 成功清零只清「这个会话的这个工具」（不再清到别的会话头上）。
+                        failCounter.reset(sessionId, tool);
                         // ★★ 2026-11-25：模型**真的动了目标或里程碑** → 下一轮提醒一次「用表格汇报」。
                         //   放在成功分支里：失败调用不算进度，不该触发这条提醒。
                         if (GOAL_UPDATE_TOOLS.includes(tool)) goalUpdateTips.add(sessionId);
@@ -14113,7 +14057,8 @@ const rememberAction = (sessionId, execution) => {
                     rememberFailure(sessionId, tool, failureText);
                     // ★★ 失败计数器接线（**失败**分支）：与上面用的是**同一个**判定（result.isError），
                     //   不另造一套 result 钩子 —— 两套判定迟早数错（数出来的次数跟模型看到的对不上）。
-                    failCounter.countUp(tool);
+                    // ★★★ t32：按会话隔离 —— 失败计数记到「这个会话的这个工具」上（sessionId 已在上面取过）。
+                    failCounter.countUp(sessionId, tool);
                     // ★ 轮次控制（契约第⑩条）：记一条「这个指纹在第几轮失败过」。
                     //   判定不在这里做（这里不知道配置，也不该在工具结果回调里插话），
                     //   只在 pre-step 里算 —— 见下面的 detectStuck 调用。
@@ -14873,47 +14818,6 @@ const rememberAction = (sessionId, execution) => {
                 return text;
             };
 
-            // ★★ 空转哨兵 · 自检（**用文件触发，不改用户配置**）。
-            //   ★ 为什么是「轮询」而不是「开机看一眼」：真机上踩过 —— 请求文件是在启动之后
-            //     两分钟才放进去的，而开机只检查一次，于是永远看不到（白等一轮）。
-            //     改成启动后每 15 秒看一次、最多看 10 分钟；跑完就停表。
-            void (async () => {
-                try {
-                    const fsMod = await import('node:fs');
-                    const pathMod = await import('node:path');
-                    const requestPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.REQUEST');
-                    const outPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.json');
-                    const started = Date.now();
-                    const tick = async () => {
-                        if (!fsMod.existsSync(requestPath)) {
-                            if (Date.now() - started > 10 * 60 * 1000) { if (handle) clearInterval(handle); }
-                            return;
-                        }
-                        let cfg = {};
-                        try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  cfg = {}; }
-                        try { fsMod.unlinkSync(requestPath); } catch {/* degrade: 别人先删了也无妨 */ }
-                        if (handle) clearInterval(handle);
-                        try {
-                            const result = await runIdleBlindSelfTest({
-                                llm: serviceOf(ctx, 'llm'),
-                                routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
-                                repeat: Number(cfg.repeat) || 1,
-                                logger,
-                            });
-                            fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
-                            logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
-                        } catch (error) {
-                            try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch {/* degrade: 写不了结果就只能算了 */ }
-                        }
-                    };
-                    let handle = setInterval(() => { void tick(); }, 15000);
-                    if (typeof handle.unref === 'function') handle.unref();
-                    void tick();
-                } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger?.debug?.('[空转哨兵] 自检启动失败: ' + (error?.message ?? error));
-                }
-            })();
             ctx.on('agent/turn-stopping', isolateAsyncHook('agent/turn-stopping', async (payload) => {
                 // ★★ 承诺取证（契约第⑥条）：读**本轮**模型说了什么。
                 //   数据源是会话持久化日志（见 sessionlog.js 头部说明）；
@@ -14949,66 +14853,22 @@ const rememberAction = (sessionId, execution) => {
                     }
                 } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响老判定）: ${error?.message ?? error}`);
+                    logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
-                // ★★ 空转哨兵（用户 2026-12-03 的设计）：每轮收尾判一次。
-                //   四条件同时成立才算：① 看里程碑进度；② 没有「不需人类拍板就能做」的未完成项；
-                //   ③ 剩下的全要人类拍板；④ 这一轮最后还在向用户提问。
-                //   命中 → 暂停原生目标（照抄同类插件已验证的 goals.disarm 用法），别继续烧 token。
-                //   ★ 判定走抽取模型；取不到模型/配置缺失/出错 → 一律不停（宁漏不误停）。
+                // ★★ 「等你拍板」分支（用户 2026-12-03 的设计）：每轮收尾判一次。
+                //   二审说「这条得你来定」→ **目标停在这里**，不再一轮轮空跑。
+                //   判据来自账本里那条确定的标记，不靠模型判 —— 模型不可用时这条照样成立
+                //   （这正是它存在的理由）。
+                //   ★★ t34：**老判定（legacy）已下架** ⇒ 这一段**不跟判定模式走**：
+                //   它是「等人类拍板」那条**独立**的早退分支（不是空转提示）——
+                //   原生目标被 disarm 了却没人告诉模型为什么 ⇒ 等于把一个既有功能悄悄弄坏 ⇒ 保留不变。
+                //   ★ 空转判定本身（老引擎）**不再接线**：注入与拦截一律归新判定
+                //   （`runSentinelTurnEnd` + `handleSentinelIdleStop`）；老引擎的代码留给「删老引擎」那一单收尾。
                 //   ★ fire-and-forget：这层在回合收尾，绝不拖住回合、更不抛错。
                 void (async () => {
                     try {
                         const contract = await ledger.read(sessionId);
                         if (!contract) return;
-                        let milestones = [];
-                        for (const one of (Array.isArray(contract.acceptance) ? contract.acceptance : [])) {
-                            const subs = Array.isArray(one?.milestones) ? one.milestones : [];
-                            if (subs.length === 0) {
-                                milestones.push({ title: String(one?.title ?? ''), done: one?.done === true });
-                                continue;
-                            }
-                            for (const sub of subs) {
-                                milestones.push({ id: String(sub?.id ?? ''), title: String(sub?.title ?? ''), done: sub?.done === true });
-                            }
-                        }
-                        // ★★ 未完结事项（2026-12-03 用户拍板）：活干完了却没记一笔 → 判定以为"还有活" → 空转。
-                        //   办法：先用**证据**核对一遍 —— 过 → 当完成（证据是宿主亲自跑出来的退出码，不是自称）；
-                        //   判不了 → 当「待核对」，**不算"还有活可做"**。
-                        //   ★ 这一步任何异常一律降级（不核对），绝不影响这一轮判定。
-                        let autoCheck = { passed: [], pending: [] };
-                        try {
-                            const openOnes = collectOpenMilestones(contract);
-                            if (openOnes.length > 0) {
-                                let workspaceRoot = '';
-                                try {
-                                    workspaceRoot = String(sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }) ?? '');
-                                } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                                    workspaceRoot = '';
-                                }
-                                autoCheck = await runAutoCheck({
-                                    milestones: openOnes,
-                                    runCommand: (command) => runEvidenceCommand(String(command ?? ''), workspaceRoot || process.cwd()),
-                                    logger,
-                                });
-                                milestones = applyAutoCheckToMilestones(milestones, autoCheck);
-                                if (autoCheck.passed.length > 0 || autoCheck.pending.length > 0) {
-                                    logger?.info?.(
-                                        `[空转哨兵] 自动核对：${autoCheck.passed.length} 条有证据已通过、`
-                                        + `${autoCheck.pending.length} 条待核对`,
-                                    );
-                                }
-                            }
-                        } catch (error) {
-                            // ★ 失败也要落进审计：否则「没跑」和「跑了但炸了」在流水里长得一样（上一轮就是这么糊过去的）。
-                            autoCheck = { passed: [], pending: [], note: 'error:' + String(error?.message ?? error).slice(0, 100) };
-                            logger?.warn?.(`[空转哨兵] 自动核对降级（不影响判定）: ${error?.message ?? error}`);
-                        }
-                        // ★★ 2026-12-03 用户拍板（选项 A）：二审说「这条得你来定」→ **目标停在这里**，
-                        //   不再一轮轮空跑。判据来自账本里那条确定的标记，不靠模型判
-                        //   —— 模型不可用时这条照样成立（这正是它存在的理由）。
-                        //   ★ 命中就 return：不再跑下面那次（可能烧钱的）模型空转判定。
                         try {
                             const waiting = waitingHumanOf(await ledger.history(sessionId));
                             if (waiting.waiting) {
@@ -15042,197 +14902,12 @@ const rememberAction = (sessionId, execution) => {
                             // 读账本失败不影响这一轮（下一轮还会再判一次）
                             logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
-                        // ★★ t34：量一次「本轮有没有进展」，把**连续无进展轮数**交给哨兵。
-                        //   三条口径（里程碑 / goal_ask / 工具写入）见 measureIdleNoProgress 的注释。
-                        //   ★ fail-open：量不出来就是 0（= 不启用新判据，行为与从前一致）。
-                        let noProgressRounds = 0;
-                        let noProgressDetail = null;
-                        let pendingList = [];
-                        try {
-                            pendingList = pendingQuestionsForJudge(sessionId);
-                            noProgressDetail = measureIdleNoProgress(sessionId, {
-                                milestones,
-                                pendingCount: pendingList.length,
-                                workspaceRoot: sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }),
-                            });
-                            noProgressRounds = Number(noProgressDetail?.rounds) || 0;
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 统计无进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
-                        }
-                        // ★★★ v5（0.5.0）/ P3-2（M1）：**动作账本**也是「连续未进展」的来源。
-                        //   ★ 轮次不再靠模型上报（那个动作随旧工具下线）——
-                        //     改成从 kind='action' 的账本条目按轮归约（有进展证据 = 这轮有进展）。
-                        //   ★ 取 max：内存计数（里程碑/提问/写入）与账本归约**各管各的**，
-                        //     哪个更狠算哪个（fail-open：读不到就当 0，行为与从前一致）。
-                        try {
-                            // ★ 只算**本会话自己**的 action 条目（账本读回来可能混着别的会话的条目 ⇒ 不过滤会把别人的轮次算进来）。
-                            const actionEntries = (await ledger.history(sessionId)).filter((one) => String(one?.goalId ?? sessionId) === sessionId);
-                            const actionStreak = Number(noProgressStreakFromActions(actionEntries)?.streak) || 0;
-                            if (actionStreak > noProgressRounds) noProgressRounds = actionStreak;
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 从动作账本归约未进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
-                        }
-                        // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
-                        //   数据源 = 会话持久化日志（与承诺取证同一个源，见 sessionlog.js）。
-                        //   取不到 / 当前轮不是自动续跑轮 ⇒ 空数组 ⇒ 新判据不触发（fail-open，不影响既有判定）。
-                        let roundHistory = [];
-                        let windowReadReason = "";
-                        // ★★★ t57：这次用的是官方级联的哪一级 + 哪一级没用上（形状漂了会记下来，不许静悄悄退回解文件）。
-                        let windowSource = "";
-                        let windowDegraded = [];
-                        try {
-                            // ★★★ t57：把 ctx 传进去 ⇒ 数据源走**官方四级级联**（live → sessionQuery → persistence → 文件兜底）。
-                            const win = await readIdleWindowRounds(sessionId, { ctx, currentText: planSourceText });
-                            roundHistory = Array.isArray(win?.rounds) ? win.rounds : [];
-                            windowSource = String(win?.source ?? "").slice(0, 20);
-                            windowDegraded = Array.isArray(win?.degraded) ? win.degraded.map((one) => String(one).slice(0, 60)) : [];
-                            // ★ t47：把窗口读取的 reason 留住（no-log / error:… / current-turn-not-goal / ok）——
-                            //   没它就分不清「没找到日志」还是「找到了但解压不开」，排查只能瞎猜。
-                            windowReadReason = String(win?.reason ?? "").slice(0, 120);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 取三轮窗口失败（按取不到处理，不影响判定）: ' + (error?.message ?? error));
-                        }
-                        const verdict = await judgeIdleTurn({
-                            llm: serviceOf(ctx, 'llm'),
-                            routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
-                            objective: String(contract?.objective ?? contract?.title ?? ''),
-                            milestones,
-                            lastAssistantText: planSourceText,
-                            // ★★ t34：连续 N 轮没有任何新进展 ⇒ 哨兵据此判空转（洞二 / 洞三）。
-                            //   0 = 没量到 / 轮数不够 ⇒ 行为与从前逐字一致。
-                            noProgressRounds,
-                            // ★★★ t39：最近几个自动续跑轮（正文 + 动作）——方案 A 的输入。
-                            roundHistory,
-                            // ★★ t5：挂起的待答问题（status === 'pending'）也传进去 ——
-                            //   提问改成不阻塞之后，模型问完会去干别的，最后一句可能只是汇报进度；
-                            //   没有这一条，哨兵就看不出「它此刻唯一能做的就是等人回话」。
-                            //   ★ 读不到投影句柄 → 空数组（**行为与改之前完全一致**）。
-                            pendingQuestions: pendingList,
-                            fallbackRoute: criticState?.fallback ?? plain?.card ?? null,
-                                    sessionId,
-                            logger,
-                        });
-                        // ★ 审计流水（写盘，谁来看都能核）：每次判定都记一条，不管判没判中。
-                        //   为什么要有它：真实空转什么时候发生不受控制，没有流水就只能靠人在场；
-                        //   有了它，事后翻 idle-audit.jsonl 就能回答「到底有没有真的停过一次」。
-                        try {
-                            const line = JSON.stringify({
-                                at: new Date().toISOString(),
-                                sessionId,
-                                idle: verdict.idle === true,
-                                noProgressRounds: Number(noProgressRounds) || 0,
-                                // ★★★ t39：审计流水要能复核「这一轮为什么判了 / 没判空转」。
-                                sameCore: verdict.sameCore === true ? true : (verdict.sameCore === false ? false : null),
-                                advR2: verdict.advR2 === true ? true : (verdict.advR2 === false ? false : null),
-                                advR3: verdict.advR3 === true ? true : (verdict.advR3 === false ? false : null),
-                                windowTurns: Array.isArray(verdict.windowTurns) ? verdict.windowTurns.map((t) => Number(t)) : [],
-                                pendingQuestions: Array.isArray(pendingList) ? pendingList.length : 0,
-                                windowWhy: String(verdict.windowWhy ?? '').slice(0, 200),
-                                // ★ t47：窗口读取自己的 reason（与 windowWhy 是两回事）。
-                                //   没它就分不清「没找到日志」还是「找到了但解压不开」——排查只能瞎猜。
-                                windowReadReason,
-                                // ★★★ t57：数据源走了哪一级（live / sessionQuery / persistence / file）
-                                //   + 哪一级没用上（形状漂了 / 报错了）——不许静悄悄退回解文件。
-                                windowSource,
-                                windowDegraded,
-                                // ★★★ t57：判定被谁确认（model / structural / none）+ 代码层面的证据（unwedge 四个信号）。
-                                idleConfirmation: String(verdict.confirmation ?? '').slice(0, 20),
-                                idleEvidence: Array.isArray(verdict.codeEvidence?.signals) ? verdict.codeEvidence.signals.map((one) => String(one).slice(0, 60)) : [],
-                                autoCheck: {
-                                    passed: Array.isArray(autoCheck?.passed) ? autoCheck.passed.length : 0,
-                                    pending: Array.isArray(autoCheck?.pending) ? autoCheck.pending.length : 0,
-                                    note: String(autoCheck?.note ?? '').slice(0, 120),
-                                },
-                                why: String(verdict.why ?? '').slice(0, 200),
-                                milestones: (Array.isArray(milestones) ? milestones : []).map((m) => ({
-                                    title: String(m?.title ?? '').slice(0, 60),
-                                    done: m?.done === true,
-                                    needsHuman: m?.needsHuman === true,
-                                })),
-                                lastTextTail: String(planSourceText ?? '').slice(-80),
-                            });
-                            // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
-                            appendDiagnosticLine(path.join(diagnosticDir, 'idle-audit.jsonl'), line);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 审计写入失败: ' + (error?.message ?? error));
-                        }
-                        // ★★★ t57：不是空转 ⇒ 提示计数归零（这一轮循环断了，下次重新给两次机会）。
-                        if (!verdict.idle) {
-                            idlePolicyStates.delete(sessionId);
-                            return;
-                        }
-                        // ★★★ t57：「先提示后停」（抄 unwedge）——最多提示 2 次；
-                        //   提示用完后升级（最多每 8 轮重复一次）；
-                        //   **停止要同时满足四个条件**：① stop 模式开着 ② 提示已用完
-                        //   ③ 判定被确认 ④ 代码层面有证据。
-                        const policy = decideIdleAction({
-                            verdict,
-                            state: idlePolicyStates.get(sessionId) ?? null,
-                            stopEnabled: idleStopEnabled,
-                        });
-                        idlePolicyStates.set(sessionId, policy.state);
-                        // ★★★ t31：**mode=active 时老空转这一侧不再注入、也不再拦**。
-                        //   施工总纲 §5.2「注入权唯一」+ 用户拍板「新检测直接切成默认」：
-                        //   active 下提示通道归新检测器，老的这一侧**只留审计**
-                        //   （上面的 idle-audit.jsonl 照写 —— 那是对比基线与排障要用的）。
-                        //   ★ 注意判定本身**一个字没改**（`judgeIdleTurn` / `decideIdleAction` 都是原样调用的），
-                        //     只把「动作」这一半关掉：不排队提示、不 disarm 原生目标、不写拦截异常。
-                        //     这正是任务书说的「老 idle-guard 判定可不跑或只记录，但不得注入」。
-                        if (sentinelMode === DETECT_MODE_ACTIVE) {
-                            logger?.debug?.('[空转哨兵] 老口径只记审计、不注入不拦（新检测器 mode=active 接管）'
-                                + '｜action=' + String(policy.action ?? '') + '｜' + String(policy.reason ?? ''));
-                            return;
-                        }
-                        if (policy.action === 'hint' || policy.action === 'escalate') {
-                            idleNoticePending.set(sessionId, policy.hintText);
-                            logger?.info?.('[空转哨兵] ' + policy.action + '：' + policy.reason + '｜' + policy.hintText);
-                            return;
-                        }
-                        if (policy.action !== 'stop') return;
-                        const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
-                        idleNoticePending.set(sessionId, IDLE_STOP_MESSAGE);
-                        // ★★ task-175：**拦截（stop）这一刻**写一条异常提醒记录 ——
-                        //   check id 固定 `idle-interrupted`（与客户端那张单约定一致），
-                        //   内容写清「为什么被判空转 + 已经停下来了」，证据写清判据来源。
-                        //   ★ 判定、节奏、阈值、拦截行为**一个字都没改**（只多写一条记录）。
-                        //   ★ 提示阶段（hint / escalate）**不写**（那是给模型的提醒，不是给用户看的拦截）。
-                        try {
-                            void writeIdleInterruptAnomaly({
-                                ledger,
-                                debts,
-                                logger,
-                                sessionId,
-                                detail: {
-                                    why: verdict.why,
-                                    reason: policy.reason,
-                                    confirmation: verdict.confirmation,
-                                    evidence: Array.isArray(verdict.codeEvidence?.signals)
-                                        ? verdict.codeEvidence.signals
-                                        : [],
-                                },
-                            });
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.warn?.(`[${name}] 空转拦截记录写入失败（不影响拦截）: ${error?.message ?? error}`);
-                        }
-                        // ★★ task-175：**子代理**被空转拦截 ⇒ 给主代理留一条待通知。
-                        noteInterruptToRoot(sessionId, {
-                            check: IDLE_INTERRUPT_CHECK_ID,
-                            content: `空转被拦截：${verdict.why || '(无理由)'}`,
-                        });
-                        logger?.info?.('[空转哨兵] 命中：' + (verdict.why || '(无理由)')
-                            + '｜' + policy.reason
-                            + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
-                            + '｜' + IDLE_STOP_MESSAGE);
                     } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger?.debug?.('[空转哨兵] 判定失败（不影响回合）: ' + (error?.message ?? error));
+                        logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                     }
                 })();
+
                 // ★★ 入口诊断（2026-11-06，临时）：证明这个处理器在**真机回合**里到底跑不跑。
                 //   如果连 `[enter]` 都不出现，说明事件根本没触发 —— 那么问题就不在承诺扫描逻辑里，
                 //   而在「这个事件在当前 DSH 版本下什么时候才发」。
@@ -16136,6 +15811,366 @@ export function decideGoalChange({ tool, action, spokeThisTurn, agentDriven, alr
     };
 }
 
+/**
+ * ★★★ 0.5.3 第二轮修复 ③：**用户对「完成这个目标」的答复**怎么判（approve / reject / 不知道）。
+ *
+ * ★ 用户原话（2026-12-15）：「所有目标的完成和变更都需要用户来确认」
+ *   ⇒ 真正完成要**用户点头**；而「点头」在真机上是**一句人话**。
+ *
+ * ★ ★ **肯定判定不许只看裸子串**（0.5.3 第二轮修的那一条）：
+ *   只看「句子里含有『完成了』」⇒ 「上一个任务完成了，这个先放着」也会被当成
+ *   对**这个**目标的点头（失败当成功）。现在收紧成五条：
+ *   ① **疑问句不算点头**（「完成了？」是问，不是同意）；
+ *   ② ★★ **中文疑问句尾也不算点头**（0.5.3 第三轮 · F-A blocker）：
+ *      「做完了吗」「完成了吗」**不带问号**也是问 —— 以前只认 '?'/'？' 两个标点
+ *      ⇒ 端到端实测：用户只是问「做完了吗」，目标就被关了（还留了假凭据）。
+ *      现在：**句尾**是「吗 / 么 / 呢 / 吧 / 啦」这些疑问/语气词时，**不算点头**
+ *      （「完成了吧」也是问号的意思；「可以了」不受影响 ⇒ 单独排除「吧」）。
+ *   ③ **否定词优先**（否定 ⇒ 拒绝；词表在 rules.js —— 那是仓里已有的那份，纯函数，不改它）；
+ *   ④ **肯定词必须出现在开头**（埋在句中的不算）；
+ *   ⑤ **肯定词必须是明确指向「收尾」的措辞**（见 {@link COMPLETION_STRICT_APPROVE_MARKERS}）
+ *      且**后面不许跟「指向别的事」的词**（「另一个」「别的」「上一个」「先放着」…）——
+ *      ⇒ 原话必须**指向这个目标的收尾**，不是「别的事做完了」。
+ *
+ * ★ 与 rules.js 的 `completionConfirmationVerdict` 的关系：那份是**词面底稿**
+ *   （本函数只采信它的**否定**分支 —— 否定词表仍以它为唯一真相）；
+ *   **肯定**分支在这里另收紧（闸在哪儿，口径就在哪儿 —— §14「一处口径只有一种说法」）。
+ *
+ * @param {string} spoken 用户这一轮的原话。
+ * @returns {'approve'|'reject'|''}
+ */
+export function completionReplyVerdict(spoken) {
+    const raw = String(spoken ?? '').trim().toLowerCase();
+    if (raw === '') return '';
+    // ① 疑问句不算点头（「完成了？」是问，不是同意）—— 问号**出现在任何位置**都算问。
+    if (/[?？]/u.test(raw)) return '';
+    // ② ★★ R3-F1：**先剥掉句尾标点**（。，！；、…）再判句尾 ——
+    //   「完成了吗。」末尾是「。」，不剥的话 endsWith 全漏（t8 探针实测仍判 approve）。
+    const text = raw.replace(/[\s。，、；：,.;:!！~～]+$/u, '');
+    if (text === '') return '';
+    // ③ ★★ 中文疑问/反问句尾也不算点头（吗 / 么 / 呢 / 没 / 是否）：
+    //   「做完了吗」「做完了没」「完成了吗。」—— **不带问号也是问**。
+    //   ★ 只看**句尾**（末尾那几个字），不看句中 ⇒「完成后我问你做完了吗」这种长句也拦得住。
+    if (COMPLETION_QUESTION_TAIL_MARKERS.some((one) => text.endsWith(one))) return '';
+    // ④ 否定词优先（rules.js 那份词面底稿的否定分支）。
+    if (completionConfirmationVerdict(text) === 'reject') return 'reject';
+    // ⑤ 肯定：明确指向收尾的措辞出现在开头。
+    for (const marker of COMPLETION_STRICT_APPROVE_MARKERS) {
+        if (!text.startsWith(marker)) continue;
+        const rest = text.slice(marker.length);
+        // ★★ R3-F1：「吧/没」紧跟在一个**陈述式**肯定词后面 ⇒ 把那句话变成了反问
+        //   （「做完了吧」「完成了没」）⇒ 不算点头。
+        //   ★ 「可以收尾了吧」这类中间夹个「了」的也算（先剥掉紧跟的语气「了/啦/咯」再看）。
+        //   ★ 命令式（收尾吧 / 收工吧 / 结束吧 / 就这样吧）末尾的「吧」是它自己的一部分 ⇒ 不受这条约束。
+        if (!COMPLETION_COMMAND_APPROVE_MARKERS.includes(marker) && /^(?:吧|没)/u.test(rest.replace(/^[了啦咯]/u, ''))) return '';
+        // ★★★ 0.5.3 第六轮（· R5-B）：**肯定词必须就是整句** —— 后面只许语气 / 指代尾巴
+        //   （「完成了」「完成了。」「可以收尾了」「完成了它」「完成了，没问题了」）。
+        //   ★ 以前只看「后面有没有几个特定的 redirect 词（另一个 / 别的 / 上一个 / 先放着）」
+        //     ⇒「完成了 README」「做完了这个文件」「可以收尾这个导出」句首是肯定词、后面跟着**实义宾语**
+        //     仍算点头 ⇒ 用户只是汇报别的事，目标就被关了（t14 复审探针 R5.T）。
+        //   ⇒ 现在：肯定词后面凡还有实义内容（宾语 / 另一个任务 / 别的什么）⇒ 不算点头（fail-closed）。
+        //   ★ redirect 词表被这条整句规则取代（不再靠一张追不全的词表）。
+        if (!isCompletionApproveTail(rest)) return '';
+        return 'approve';
+    }
+    return '';
+}
+
+/** 肯定词后面只许跟的「语气尾巴」字（「可以收尾了」「完成了啦」「完成了的」）。 */
+const COMPLETION_APPROVE_TAIL_PARTICLES = '了啦咯喔哦噢啊呀哈嘛呐的';
+
+/**
+ * ★★★ 0.5.3 第六轮（· R5-B）：**肯定词后面剩下的这截，是不是只算「同一句话的尾巴」**。
+ *
+ * ★ 允许的只有三类（其余一律不算点头 —— 宁可多问一句，不许误关）：
+ *   ① 什么都没有：「完成了」「收尾吧」；
+ *   ② 纯语气尾巴（{@link COMPLETION_APPROVE_TAIL_PARTICLES}）或指代词「它」：
+ *      「可以收尾了」「完成了啦」「完成了它」；
+ *   ③ 分隔标点之后再补一句**同样是明确收尾肯定词**的确认短语（那半句也必须是整句）：
+ *      「完成了，没问题了」「完成了，可以收尾了」「完成了，就这样吧」。
+ * ★ 不允许：后面还跟**实义内容** ——「完成了 README」「做完了这个文件」「可以收尾这个导出」
+ *   「完成了另一个任务」「确认完成了 README」 ⇒ 都不算点头。
+ *
+ * @param {string} rest 肯定词之后剩下的那截（已剥句尾标点）。
+ * @returns {boolean}
+ */
+function isCompletionApproveTail(rest) {
+    // 去掉紧跟肯定词的分隔标点（逗号 / 顿号 / 句号 / 感叹号 / 空白…）再看后面还有什么。
+    const r = String(rest ?? '').replace(/^[\s，,、；;：:。.!！~～]+/u, '').trim();
+    if (r === '') return true;
+    // 语气尾巴：「可以收尾了」「完成了啦」「完成了的」。
+    if (new RegExp(`^[${COMPLETION_APPROVE_TAIL_PARTICLES}]+$`, 'u').test(r)) return true;
+    // 指代尾巴：「完成了它」「完成了它了」。
+    if (/^它[了啦咯啊呀哦]?$/u.test(r)) return true;
+    // 分隔标点之后再补一句「确认没有别的事」—— 那半句自己也必须是明确的收尾肯定词（+ 只许语气尾巴）。
+    for (const extra of COMPLETION_STRICT_APPROVE_MARKERS) {
+        if (!r.startsWith(extra)) continue;
+        const tail = r.slice(extra.length);
+        if (tail === '') return true;
+        if (new RegExp(`^[${COMPLETION_APPROVE_TAIL_PARTICLES}]+$`, 'u').test(tail)) return true;
+    }
+    return false;
+}
+
+/**
+ * ★★★ 0.5.3 第六轮（· R5-A）／第七轮（· R6-A）：**点卡答复的文字归一化** —— 整行选项也认得出，
+ *   但**只截插件自己写入的那两句选项说明原文**，用户自己写的「—— …」保留下来参与判定。
+ *
+ * ★ 为什么要归一化：回执叫模型「卡面与两个选项逐字照抄」，而卡面上那两行是整行——
+ *   「· 确认收尾 —— 我把目标标成「已完成」，自动续跑随之停下。」。
+ *   模型若把**整行**当 option.label，用户点中的答复原文就是那一整行：
+ *   以前「· 还没完 —— …」能认（否定词 includes）、「· 确认收尾 —— …」却认不出
+ *   （严格表要 startsWith，行首是「· 」）⇒ 用户点了「确认收尾」目标关不掉（两侧不对称）。
+ * ★ 归一化只做两件事（判定仍是同一把尺 completionReplyVerdict）：
+ *   ① 逐行去掉行首的「·」「•」「-」「*」等符号与空白；
+ *   ② **只有当**这一行以某个选项字（确认收尾 / 还没完）开头、紧跟分隔符（「——」/「—」/「--」）、
+ *      且分隔符之后**逐字就是插件卡面里那句说明原文**（见 COMPLETION_CONFIRM_OPTION_SPECS）时，
+ *      才把那段**已知说明**截掉、只留选项字（说明后若紧跟「；」则连「；」及之后的用户备注一起保留）。
+ *   ★ 其余「—— …」**一律不截**（那是用户自己打的字，要参与判定）：
+ *     「确认收尾 —— 但还有活没干完」⇒ 原样保留 ⇒ completionReplyVerdict 判 **reject**（「还有」是否定词）。
+ *     t17 复审 R6-A：第六轮的「见 —— 就截到行尾」会把这句话截成「确认收尾」⇒ approve ⇒ 目标被误关。
+ *   例：「· 确认收尾 —— 我把目标标成…自动续跑随之停下。」⇒「确认收尾」；
+ *       「· 确认收尾 —— 说明原文；做完了没」⇒「确认收尾；做完了没」（备注里写反问句仍不算点头）；
+ *       「确认收尾 —— 但还有活没干完」⇒ 原样（不点头，按否定词判 reject）。
+ *
+ * @param {string} answer 用户对确认卡的答复原文（整行选项 / 短选项字 / 备注）。
+ * @returns {string} 归一化后的文字（空串 = 没答）。
+ */
+export function normalizeCompletionCardAnswer(answer) {
+    const raw = String(answer ?? '');
+    if (raw.trim() === '') return '';
+    return raw.split(/\r?\n/u).map((line) => {
+        const trimmed = line.trim();
+        const noBullet = trimmed.replace(/^[·•\-–—*●○▪]+\s*/u, '');
+        return stripKnownOptionDescription(noBullet).trim();
+    }).join('\n').trim();
+}
+
+/**
+ * ★★★ 0.5.3 第七轮（· R6-A）：把**插件已知的那段选项说明原文**从一行里截掉（只截已知的；其余原样返回）。
+ *
+ * 认法（三道都要满足 —— 缺一不截）：
+ *   ① 这一行**以某个选项字开头**（「确认收尾」/「还没完」）；
+ *   ② 紧跟分隔符（「——」/「—」/「--」）与可空白；
+ *   ③ 分隔符之后**逐字就是**该选项在卡面里的说明原文（`COMPLETION_CONFIRM_OPTION_SPECS[].description`）。
+ * 截掉说明之后：
+ *   · 什么都没了 ⇒ 返回选项字（「确认收尾」）；
+ *   · 紧跟「；」/「;」⇒ 返回「选项字 + 备注原文」（用户自己写的备注要留着，照常送判定）；
+ *   · 还跟着别的字（用户自己续写的内容）⇒ **不截** —— 说明后面还有话，那整句交给判定（多半不算点头）。
+ * 不满足三道的（「确认收尾 —— 但还有活没干完」这种用户自定义的「—— …」）⇒ **原样返回**。
+ *
+ * @param {string} body 已去行首符号与空白的单行答复文字。
+ * @returns {string}
+ */
+function stripKnownOptionDescription(body) {
+    for (const spec of COMPLETION_CONFIRM_OPTION_SPECS) {
+        const label = String(spec?.label ?? '');
+        const description = String(spec?.description ?? '');
+        if (label === '' || description === '') continue;
+        if (!body.startsWith(label)) continue;
+        const afterLabel = body.slice(label.length);
+        const dash = /^\s*(?:——|—|--)\s*/u.exec(afterLabel);
+        if (dash === null) continue; // 不是「选项字 + 分隔符」开头的整行 ⇒ 不截
+        const afterDash = afterLabel.slice(dash[0].length);
+        if (!afterDash.startsWith(description)) continue; // 分隔符后面不是插件那句说明原文 ⇒ 用户自己写的 ⇒ 不截
+        const rest = afterDash.slice(description.length);
+        if (rest === '') return label;
+        if (/^[；;]/u.test(rest)) return `${label}${rest}`; // 「；」之后是用户备注：留着
+        // 说明原文后面还跟着别的字 ⇒ 不截（原样参与判定）。
+    }
+    return body;
+}
+
+/**
+ * ★★★ 0.5.3 第五轮（· R4-F2）：**这条问题是不是「本次收尾的确认卡」** —— 只认**照抄的卡面**。
+ *
+ * ★ 为什么把 t10 的「宽容关键词」收回来（R3-F7 那一版放宽过头，t11 复审实测）：
+ *   只要问题含「收尾 / 收工 / 结案 / 确认完成…」或匹配「收…尾」就算确认卡
+ *   ⇒ 一张**无关的改范围批准卡**（「确认完成这次修改吗？允许范围要从 src/** 放宽到 docs/**」）
+ *   被当成收尾确认卡，用户回一句「确认」就把目标关掉（还留下 quote 写着收尾卡面的假凭据）。
+ *
+ * ★ 现在的识别（**绑本次申请**的两道，缺一不算）：
+ *   ① **卡面**：问题正文必须**逐字含**卡面那句问话 {@link COMPLETION_CONFIRM_QUESTION_MARK}
+ *      （「要不要现在收尾」）—— 回执明确叫模型**照抄卡面**（卡面与两个选项逐字照抄）；
+ *      模型自己写的任何别的文案（哪怕字面上提到「确认完成」）都不算。
+ *   ② **时刻**（在工具层）：答复时刻必须晚于**最近一次申请 / 拒绝**（`resolveCompletionConfirmation`）
+ *      —— 上一轮那张旧卡的答复不许给这一轮盖章。
+ *   ★ 答复本身（同意 / 拒绝 / 都不算）走全仓唯一那把尺 {@link completionReplyVerdict}（与对话路径共用）。
+ *   ★ 认不出来的情况**不再静默**：通道给出 `diagnostic`（logger.warn + 回执带「⚠ 诊断：…」一行）。
+ *
+ * @param {string} question 问题的正文。
+ * @returns {boolean}
+ */
+export function isCompletionConfirmQuestion(question) {
+    const text = String(question ?? '');
+    if (text === '') return false;
+    // ★ 只认照抄的卡面标记（唯一锚点）—— 不靠关键词猜。
+    return text.includes(COMPLETION_CONFIRM_QUESTION_MARK);
+}
+
+/**
+ * ★★★ 0.5.3 第三轮（· R2-F1）：**「完成确认」通道的本体** —— 问宿主「用户点头了吗」。
+ *
+ * ★ 为什么抽成模块级（不是内联在 apply() 里）：**能单测**（0.5.3 第三轮那条
+ *   「陈旧卡答复不许关掉新目标」的判别力用例直接调它 + 工具层的 resolveCompletionConfirmation）。
+ *   ★ 接线层（apply 里）只把 `readPendingEntries` / `userSpokeAt` / `lastUserMessages` 传进来。
+ *
+ * ★ 这一层**只报「用户说了什么」**（回答的是哪句话、什么时刻、肯定还是否定）；
+ *   「这次答复算不算数」（有没有 pending 申请、答复是不是在申请之后）
+ *   由**工具层**判（tools.js 的 resolveCompletionConfirmation）—— 一个决定只留一条路。
+ *
+ * ★★ 回答时刻（`at`）**必须是答复本身的时刻**（0.5.3 第三轮 · R2-F1）：
+ *   · 卡路径 ⇒ 结算记录里的 `at`（用户点卡那一刻；mergePendingSettles 透传到 `answeredAt`）；
+ *   · 对话路径 ⇒ `userSpokeAt`（用户这一轮发话那一刻）；
+ *   ★ **绝不用 Date.now()**（那会让「答复必须晚于这次申请」那道闸对卡路径永远成立 ⇒
+ *     陈旧卡（上一轮点的头）会把重启后的新目标直接关掉）。
+ *   ★ 拿不到答复时刻 ⇒ 0 ⇒ 工具层那道闸判不过（fail-closed：宁可多问一句）。
+ *
+ * ★★★ 0.5.3 第四轮（· R3-F3）：**卡答复与对话答复按时刻取较新者** ——
+ *   以前卡分支先跑、找到一张已答卡就 return ⇒ 卡上点过「还没完」后对话说「完成了」永不认
+ *   （反过来点过「确认收尾」也压住后来对话里的「还没完」）。
+ *   ★ 现在两个来源都取出来比 `answeredAt` / `userSpokeAt`，**新的那个说了算**；同刻卡优先（点卡是明确动作）。
+ *
+ * ★★★ 0.5.3 第五轮（· R4-F1 / R4-F2）：**一把尺 + 只认照抄的卡面** ——
+ *   · R4-F1：卡答复与对话答复**都调同一个** {@link completionReplyVerdict}（中文反问 / 剥句尾标点 /
+ *     陈述式后不跟吧·没 / 否定优先 —— 全部一致）。以前卡走宽容版 `completionCardAnswerVerdict`
+ *     ⇒ 同一句「做完了没」对话判「不算」、卡判「同意」。
+ *   · R4-F2：卡面按 {@link isCompletionConfirmQuestion} 认 —— **只认逐字含「要不要现在收尾」的照抄卡面**；
+ *     关键词猜（收尾 / 收工 / 结案 / 确认完成…）与裸「确认」都删了 ⇒ 别的卡（改范围批准卡）答「确认」
+ *     不会被当成收尾点头。
+ *   · **认不出来时不静默**：`logger.warn` + 返回 `diagnostic`（回执里带一行诊断）。
+ *
+ * @param {{readPendingEntries: (id: string) => any[], userSpokeAt: Map<string, number>, lastUserMessages: Map<string, string>, logger?: any}} deps
+ * @returns {(input: {goalId?: string, sessionId?: string}) => Promise<{confirmed: boolean, rejected: boolean, at: number, quote: string, question: string, diagnostic: string}>}
+ */
+export function createConfirmCompletionChannel({
+    readPendingEntries = () => [],
+    userSpokeAt = new Map(),
+    lastUserMessages = new Map(),
+    logger = console,
+} = {}) {
+    return async ({ goalId: targetGoalId, sessionId: targetSessionId } = {}) => {
+        const target = String(targetSessionId ?? '').trim() || String(targetGoalId ?? '').trim();
+        const nothing = { confirmed: false, rejected: false, at: 0, quote: '', question: '', diagnostic: '' };
+        if (target === '') return nothing;
+        // ★★ ① 用户**答了那张确认卡** ⇒ 也是答复。
+        //   ★ 认法（R4-F2：只认照抄的卡面）：那条问题的正文含「要不要现在收尾」（{@link isCompletionConfirmQuestion}），
+        //     且**已经有答复**。
+        //   ★ 答复的归档 = **同一个** {@link completionReplyVerdict}（R4-F1：卡与对话共用一把尺）。
+        let card = null;
+        // ★ 兜底诊断用：有一张已答的卡，答复里**正好出现我们的选项字**（确认收尾 / 还没完），
+        //   但那张卡的问题正文不是照抄的确认卡面 ⇒ 多半是模型改写了卡面。**不认它，但要留诊断**。
+        let unbound = null;
+        try {
+            const pending = readPendingEntries(target);
+            const list = Array.isArray(pending) ? pending : [];
+            // ★ 从**最新**那条往前找：多张确认卡时，用**最近那张已答的卡**的答复时刻
+            //   （否则会停在旧的已答卡上 ⇒ 用户答了新卡也不认）。
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+                const one = list[i];
+                const answer = typeof one?.answer === 'string' ? one.answer : '';
+                if (answer.trim() === '') continue;
+                const questions = Array.isArray(one?.questions) ? one.questions : [];
+                if (questions.some((q) => isCompletionConfirmQuestion(q?.question))) {
+                    // ★ R5-A：先把点卡答复归一化（去行首「· 」/ 截「—— 说明」），再送**同一把尺** ——
+                    //   整行卡面选项（「· 确认收尾 —— …」）与短选项字（「确认收尾」）两侧一样认得出。
+                    const verdict = completionReplyVerdict(normalizeCompletionCardAnswer(answer));
+                    card = {
+                        approved: verdict === 'approve',
+                        rejected: verdict === 'reject',
+                        recognized: verdict !== '',
+                        answer,
+                        at: Number(one?.answeredAt ?? 0),
+                        callId: String(one?.callId ?? ''),
+                    };
+                    break;
+                }
+                if (unbound === null && (
+                    (COMPLETION_CONFIRM_OPTION_APPROVE !== '' && answer.includes(COMPLETION_CONFIRM_OPTION_APPROVE))
+                    || (COMPLETION_CONFIRM_OPTION_REJECT !== '' && answer.includes(COMPLETION_CONFIRM_OPTION_REJECT))
+                )) {
+                    unbound = {
+                        callId: String(one?.callId ?? ''),
+                        answer,
+                        at: Number(one?.answeredAt ?? 0),
+                    };
+                }
+            }
+        } catch (error) {
+            // degrade: 读不到待答清单 ⇒ 当「没答过卡」（不猜）
+            logger?.debug?.(`[dsh-goal-contract] 读待答清单失败（按没答过卡处理）: ${error?.message ?? error}`);
+            card = null;
+        }
+        // ★★ ② 用户这一轮在**对话里**说了话 ⇒ 看那句话（同一把尺：completionReplyVerdict）。
+        const spokeAt = Number(userSpokeAt.get(target) ?? 0);
+        let spoken = null;
+        if (spokeAt > 0) {
+            const said = String(lastUserMessages.get(target) ?? '');
+            spoken = { verdict: completionReplyVerdict(said), quote: said.slice(0, 200), at: spokeAt };
+        }
+        // ★★ ③ 两个来源按时刻取较新者（同刻 ⇒ 卡优先）。
+        //   ★ 「卡存在但答复认不出来」也算一张卡占住它的时刻：只有**比它更新**的对话答复才作数
+        //     （否则卡片点击会把 userSpokeAt 刷到点击时刻、配上上一轮对话的旧话 ⇒ 等于拿旧话盖章）。
+        const cardAt = card !== null ? Number(card.at ?? 0) : 0;
+        const cardUsable = card !== null && card.recognized === true;
+        if (spoken !== null && (card === null || spoken.at > cardAt)) {
+            if (spoken.verdict === 'approve') {
+                return {
+                    confirmed: true,
+                    rejected: false,
+                    at: spokeAt,
+                    quote: spoken.quote,
+                    question: COMPLETION_CONFIRM_CARD_TEXT,
+                    diagnostic: '',
+                };
+            }
+            if (spoken.verdict === 'reject') {
+                return {
+                    confirmed: false,
+                    rejected: true,
+                    at: spokeAt,
+                    quote: spoken.quote,
+                    question: COMPLETION_CONFIRM_CARD_TEXT,
+                    diagnostic: '',
+                };
+            }
+            // 最新那句话不是点头也不是拒绝（例如一句问话）⇒ 不猜。
+            return { confirmed: false, rejected: false, at: spokeAt, quote: spoken.quote, question: '', diagnostic: '' };
+        }
+        if (cardUsable) {
+            return {
+                confirmed: card.approved === true,
+                rejected: card.rejected === true,
+                at: cardAt,
+                quote: String(card.answer ?? '').slice(0, 200),
+                question: COMPLETION_CONFIRM_CARD_TEXT,
+                diagnostic: '',
+            };
+        }
+        // ★★ ④ 照抄的确认卡答了，但答复既不算点头也不算拒绝（例如备注里写「做完了没」）
+        //   ⇒ **不静默**：日志 + 回执里带一行诊断。
+        if (card !== null && card.recognized !== true) {
+            const diagnostic = '有一张确认卡已经答复了，但答复既不算点头也不算拒绝（按「还没答复」处理）：'
+                + `callId=${card.callId}，答复=「${String(card.answer ?? '').slice(0, 80)}」。`
+                + `答复请落在卡面的两个选项上（「${COMPLETION_CONFIRM_OPTION_APPROVE}」/「${COMPLETION_CONFIRM_OPTION_REJECT}」）；`
+                + '问句 / 反问（「做完了没」）不算点头。';
+            logger?.warn?.(`[dsh-goal-contract] ${diagnostic}`);
+            return { ...nothing, at: cardAt, quote: String(card.answer ?? '').slice(0, 200), diagnostic };
+        }
+        // ★★ ⑤ 有一张已答的卡，答复像我们的选项字，但问题正文不是照抄的确认卡面
+        //   ⇒ **不算收尾点头**（别的卡的回答不能拿来关目标）+ 留诊断（多半是模型改写了卡面）。
+        if (unbound !== null) {
+            const diagnostic = '有一张已答的卡，答复里出现收尾确认的选项字，但那张卡的问题正文不是照抄的确认卡面'
+                + `（缺「${COMPLETION_CONFIRM_QUESTION_MARK}」）⇒ 不算收尾点头（别的卡的回答不能拿来关目标）：`
+                + `callId=${unbound.callId}，答复=「${String(unbound.answer ?? '').slice(0, 80)}」。`
+                + '请调 goal_ask(action:"ask") 把收尾确认卡**照抄**挂给用户（卡面与两个选项逐字照抄），用户答完再调一次 complete。';
+            logger?.warn?.(`[dsh-goal-contract] ${diagnostic}`);
+            return { ...nothing, at: Number(unbound.at ?? 0), quote: String(unbound.answer ?? '').slice(0, 200), diagnostic };
+        }
+        return nothing;
+    };
+}
+
 
 /**
  * 「这一轮用户发过话」的台账（**模块级**，测试可以 clear() 模拟 DSH 重启）。
@@ -16447,7 +16482,9 @@ export function putGoalGateHandoff(key, role, decision, nowMs = Date.now()) {
  *   而不是让它把整轮预算耗光。
  *
  * ★ 三条设计口径：
- *   ① **按工具名分别计数** —— A 工具失败不影响 B 工具的计数；
+ *   ① **按「会话 + 工具名」分别计数**（t32 起会话维度是必须的）——
+ *      A 工具失败不影响 B 工具的计数；A 会话失败不影响 B 会话的计数
+ *      （以前只有工具名维度、插件级一份计数 ⇒ 主会话失败 3 次 + 子代理失败 3 次就把子代理误拦，t25 真机）。
  *      混在一起算的话，读文件失败 5 次会把写文件的失败次数也带上去。
  *   ② **只读工具永不计数** —— 见 {@link READONLY_TOOL_NAMES} 的理由。
  *   ③ **纯内存（Map），不落盘** —— 计数是**当前这一轮**的现象，
@@ -16492,66 +16529,153 @@ export const READONLY_TOOL_NAMES = Object.freeze([
 const READONLY_TOOL_NAME_SET = new Set(READONLY_TOOL_NAMES);
 
 /**
- * 建一个失败计数器。
+ * ★★★ t32：失败计数器按会话隔离后的清理口径 —— **等价 TTL 清理**（纯内存，惰性清）。
+ *
+ * ★ 为什么不用「会话结束」钩子：本仓现有 `ctx.on` 里与会话有关的事件只有 `session/event` 与
+ *   `workspace/session-activity`（后者是归档前问还有没有在跑的活，不是「会话释放」信号），
+ *   没有可复用的 per-session 释放/结束回调。⇒ 用 TTL：**每个会话桶记最后一次失败的时刻**，
+ *   每次记失败时顺手 prune 掉超过 TTL 没再失败的会话桶；查/清时过期桶也视为不存在。
+ *   TTL = 30 分钟：正在连续重试的会话每次失败都会刷新 at，绝不会被清；
+ *   只有「早就不再失败、也再没动过」的会话桶才会被回收，防 Map 无限涨。
+ * ★ 另外导出 `clearSession(sessionId)`：将来若接上会话结束/释放信号，直接按会话清即可。
+ */
+export const FAIL_COUNTER_SESSION_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * **零件层**的固定兜底桶：直接调用 {@link createFailCounter} 时，空 / 空白会话 id 落在这里
+ * （用控制字符前缀，不会与真实会话 id 撞车；也不等于「所有人都算在一起」）。
+ * ★★★ t35：**只在零件层被直接调用时使用** —— 接线层（apply 的 tools/result 钩子）在计数前就早退
+ *   `if (sessionId === '' || tool === '') return;` ⇒ 取不到会话 id 的调用**不计数、guard 直接放行（fail-open，不误伤）**，
+ *   兜底桶在接线层不可达（lane-fail-counter 覆盖的是零件层；lane-fail-wire 覆盖接线层的行为）。
+ */
+export const FAIL_COUNTER_FALLBACK_SESSION = '\u0000no-session';
+
+/**
+ * 建一个失败计数器（**按会话 + 工具名隔离**，纯内存）。
  *
  * ★ 纯内存：计数存在闭包里的 Map 里，**不落盘**、不写台账、不发任何事件。
  * ★ 每次调用 {@link createFailCounter} 得到一份**互不影响**的独立计数。
+ * ★★★ t32：会话维度 —— 四个方法都收 `(sessionId, toolName)`：
+ *   - 内部结构 = `Map<会话 key, { counts: Map<工具名, 次数>, at: 最后一次失败时刻 }>`；
+ *   - `sessionId` 为空（'' / 空白 / null）⇒ 落固定兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION}，
+ *     **不许退化成全班共用**（兜底桶与任何正常会话互不污染）；
+ *   - 阈值 {@link FAIL_INTERRUPT_THRESHOLD}=6 与只读白名单 {@link READONLY_TOOL_NAMES} 均未动。
+ * ★★★ t35（口径与实现对齐，纯注释）：兜底桶是**零件层**语义 —— 直接调用本函数时空 / 空白会话 id 落固定桶。
+ *   **接线层**（apply 的 tools/result 钩子）取不到会话 id 的调用**不计数、直接放行（fail-open，不误伤）**：
+ *   钩子在计数前就 `if (sessionId === '' || tool === '') return;` 早退，guard 查不到桶就不拦 —— 兜底桶在接线层不可达。
  *
+ * @param {{ ttlMs?: number, now?: () => number }} [options] 仅供测试注入时钟/TTL；不传走默认 30 分钟。
  * @returns {{
- *   countUp: (toolName: string) => number,
- *   reset: (toolName: string) => void,
- *   current: (toolName: string) => number,
- *   shouldInterrupt: (toolName: string) => boolean,
+ *   countUp: (sessionId: string, toolName: string) => number,
+ *   reset: (sessionId: string, toolName: string) => void,
+ *   current: (sessionId: string, toolName: string) => number,
+ *   shouldInterrupt: (sessionId: string, toolName: string) => boolean,
+ *   clearSession: (sessionId: string) => void,
  * }}
  */
-export function createFailCounter() {
-  /** 工具名 → 该工具的连续失败次数。 */
-  const counts = new Map();
+export function createFailCounter(options = {}) {
+  const ttlMs = Number(options?.ttlMs) > 0 ? Number(options.ttlMs) : FAIL_COUNTER_SESSION_TTL_MS;
+  const now = typeof options?.now === 'function' ? options.now : () => Date.now();
+  /** 会话 key → { counts: Map<工具名, 连续失败次数>, at: 最后一次失败时刻 }。 */
+  const sessions = new Map();
 
+  /** 会话 id 归一（零件层）：取不到（空 / 空白）⇒ 固定兜底桶（不是 ''，也不与正常会话共用；接线层不会走到这里）。 */
+  const sessionKeyOf = (sessionId) => {
+    const raw = String(sessionId ?? '').trim();
+    return raw === '' ? FAIL_COUNTER_FALLBACK_SESSION : raw;
+  };
   /** 工具名统一成字符串（undefined / null 归一成 ''，不会互相撞车）。 */
-  const keyOf = (toolName) => String(toolName ?? '');
+  const toolKeyOf = (toolName) => String(toolName ?? '');
+  /** 惰性清理：所有超过 TTL 没再失败的会话桶直接删掉（防 Map 无限涨）。 */
+  const pruneExpired = () => {
+    const currentMs = Number(now());
+    for (const [sessionKey, bucket] of sessions) {
+      if (currentMs - Number(bucket.at ?? 0) > ttlMs) sessions.delete(sessionKey);
+    }
+  };
+  /** 取某会话的活桶（过期的当不存在并顺手删）。 */
+  const liveBucketOf = (sessionId) => {
+    const sessionKey = sessionKeyOf(sessionId);
+    const bucket = sessions.get(sessionKey);
+    if (!bucket) return null;
+    if (Number(now()) - Number(bucket.at ?? 0) > ttlMs) {
+      sessions.delete(sessionKey);
+      return null;
+    }
+    return bucket;
+  };
 
   /**
-   * 记一次失败，返回该工具**当前**连续失败数。
+   * 记一次失败，返回该会话里该工具**当前**连续失败数。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {number} 记完之后的连续失败数（1 起）
    */
-  const countUp = (toolName) => {
-    const key = keyOf(toolName);
-    const next = (counts.get(key) ?? 0) + 1;
-    counts.set(key, next);
+  const countUp = (sessionId, toolName) => {
+    pruneExpired();
+    const sessionKey = sessionKeyOf(sessionId);
+    let bucket = sessions.get(sessionKey);
+    if (!bucket) {
+      bucket = { counts: new Map(), at: 0 };
+      sessions.set(sessionKey, bucket);
+    }
+    const toolKey = toolKeyOf(toolName);
+    const next = (bucket.counts.get(toolKey) ?? 0) + 1;
+    bucket.counts.set(toolKey, next);
+    bucket.at = Number(now());
     return next;
   };
 
   /**
-   * 某工具成功 → 清零（只清它自己，不影响别的工具）。
+   * 某会话里某工具成功 → 清零（只清这条会话的这个工具，不影响别的工具/会话）。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {void}
    */
-  const reset = (toolName) => {
-    counts.delete(keyOf(toolName));
+  const reset = (sessionId, toolName) => {
+    const sessionKey = sessionKeyOf(sessionId);
+    const bucket = liveBucketOf(sessionId);
+    if (!bucket) return;
+    bucket.counts.delete(toolKeyOf(toolName));
+    if (bucket.counts.size === 0) sessions.delete(sessionKey);
   };
 
   /**
-   * 查该工具当前的连续失败数（没有记录 → 0）。
+   * 查该会话里该工具当前的连续失败数（没有记录 / 会话桶过期 → 0）。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {number}
    */
-  const current = (toolName) => counts.get(keyOf(toolName)) ?? 0;
+  const current = (sessionId, toolName) => {
+    const bucket = liveBucketOf(sessionId);
+    if (!bucket) return 0;
+    return bucket.counts.get(toolKeyOf(toolName)) ?? 0;
+  };
 
   /**
-   * 该工具是否已经「连续失败到阈值」（≥ {@link FAIL_INTERRUPT_THRESHOLD}）。
-   * ★ 只读工具**恒 false**（白名单，见 {@link READONLY_TOOL_NAMES}）。
+   * 该会话里该工具是否已经「连续失败到阈值」（≥ {@link FAIL_INTERRUPT_THRESHOLD}）。
+   * ★ 只读工具**恒 false**（白名单，见 {@link READONLY_TOOL_NAMES}；按工具名判，与原来一致）。
+   * @param {string} sessionId
    * @param {string} toolName
    * @returns {boolean}
    */
-  const shouldInterrupt = (toolName) => {
-    const key = keyOf(toolName);
-    if (READONLY_TOOL_NAME_SET.has(key)) return false;
-    return current(key) >= FAIL_INTERRUPT_THRESHOLD;
+  const shouldInterrupt = (sessionId, toolName) => {
+    const toolKey = toolKeyOf(toolName);
+    if (READONLY_TOOL_NAME_SET.has(toolKey)) return false;
+    return current(sessionId, toolName) >= FAIL_INTERRUPT_THRESHOLD;
   };
 
-  return { countUp, reset, current, shouldInterrupt };
+  /**
+   * 显式清掉某个会话的全部计数（只动这一个会话桶；**零件层**直接调时，空会话 id 清的是兜底桶
+   * {@link FAIL_COUNTER_FALLBACK_SESSION}；接线层取不到会话 id 的调用本来就不计数，见上）。
+   * @param {string} sessionId
+   * @returns {void}
+   */
+  const clearSession = (sessionId) => {
+    sessions.delete(sessionKeyOf(sessionId));
+  };
+
+  return { countUp, reset, current, shouldInterrupt, clearSession };
 }
 
 /* ══════════════════════════════════════════════════════════════════════════

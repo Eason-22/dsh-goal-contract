@@ -36,3 +36,11 @@ npm-shrinkwrap.json
 dsh-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]
 dsh-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
 
+
+# ★ test/manual/ 是本机实测的原始证据（会话日志几十 MB、截图、一次性探针脚本）——
+#   跟 .work/ 同类：不入库。汇总记录已整理进 docs/measurements/，那才是给别人看的。
+test/manual/
+
+# ★ AgentTeams / workflow 的运行时状态目录（任务、邮箱、workflow 记录）——本机数据，不入库。
+.agent-teams/
+.workflow-one/

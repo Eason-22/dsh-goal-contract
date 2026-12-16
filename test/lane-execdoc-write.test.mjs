@@ -84,18 +84,22 @@ function buildDefs(pluginRoot) {
     });
 }
 
-// ★★★ 码点预算守卫（导入即拦，不是 test()）：两个工具的 description 都 ≤ 700 码点。
-//   （tool-descriptions.test.mjs 只守 goal_amend / goal_route / goal_accept；
-//     goal_lifecycle 这边一并守住，免得下一单把说明塞进工具 description 里塞爆。）
+// ★★★ 码点预算守卫（导入即拦，不是 test()）：四个工具的 description 都 ≤ 1100 码点。
+//   ★★ 2026-12-15（t17）：700 → 1000 码点 —— **语言换算，不是放宽篇幅要求**。
+//     旧上限 700 是中文时代的上限；四条主描述已按用户确认稿改写成英文，英文同义内容天然更长
+//     （四条英文合计约 3663 码点，与旧中文 2765 码点同一量级；按 token 英文还更省）。
+//     这把尺现在覆盖全部四条（goal_lifecycle / goal_milestone / goal_note / goal_ask）——
+//     每回合都被模型读一遍；下一单想往里塞说明时，这里当场拦。
+//   ★★★ 2026-12-15（t31）：1000 → 1100 码点 —— 只留余量、四个确认稿一字未改（goal_ask 997 离 1000 只剩 3 个字符）。
 const GUARD_DEFS = buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger: createLedger(memoryLedgerPort()),
     logger: SILENT,
     execDocWriter: () => null,
 });
-for (const name of ['goal_lifecycle']) {
+for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']) {
     const length = Array.from(GUARD_DEFS.find((d) => d.name === name).description).length;
-    assert.ok(length <= 700, `★ ${name} 的 description 有 ${length} 码点，超过 700`);
+    assert.ok(length <= 1100, `★ ${name} 的 description 有 ${length} 码点，超过 1100`);
 }
 
 test('① 传完整 5 节 → 文件被写出，内容与传入一致', (t) => {

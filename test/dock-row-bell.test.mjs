@@ -960,3 +960,258 @@ test('★ ⑫ ④ 条形宽度是跟随式的（不写死 120px），左右两�
         '★★ 不许 fixed / absolute / relative 定位',
     );
 });
+
+// ── ⑬ 告警条不在「进度条」那一格里（D-20261214-7572） ─────────────────────────
+//
+// ★ 用户报障：输入框上方的「强制打断告警条」被压成右侧一条竖缝（一个字一行）、
+//   正文被挤到看不见、右侧「知道了」点不到；切会话再切回来几秒后复现。
+// ★ 病根：告警条被渲染进了「同步按钮 ｜ 进度条 ｜ 铃铛」那行三列网格的**第 2 列**
+//   （createGoalDockEntry 把它当 Middle 放进 data-role=goal-dock-row-progress 的格子里）。
+// ★ 修法：告警条搬去「引导卡同一格」（data-role=goal-dock-stack）⇒ 独占一整行、满宽。
+// ★ 本条钉死**结构**（不是钉文案、不是钉显示条件）：
+//   ① 「进度条」那一格只剩进度条 + 铃铛提示，**没有**告警条；
+//   ② 告警条在 goal-dock-stack 那一格里（且那一格在铃铛那一段里）。
+
+/** 一条未处理的打断记录（模拟「本会话刚被强制打断」）。 */
+const BANNER_ENTRY = {
+    kind: 'owe',
+    goalId: 'sess-main',
+    at: 100,
+    debt: { id: 'd1', check: 'idle-interrupted', content: '主代理这条被打断', status: 'open' },
+};
+
+/**
+ * 渲染**整行**（把组件定点展开），并把「告警条落在哪一格」找出来。
+ *
+ * ★ 用**有状态**的假 React + 假 fetch ⇒ 告警条**真的渲染出来**
+ *   （data-role=interrupt-banner）⇒ 才能断言它落在哪一格。
+ * ★ 只**定点**展开（不整棵树展开）：铃铛那个组件太重，整树展开会自我递归 ⇒ 爆内存。
+ *
+ * @param {any} mod 模块实例（要独立的一份就用 import('../src/client.js?fresh=…')）。
+ * @returns {Promise<object>} 各格的展开结果。
+ */
+async function renderRowDeep(mod) {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (url) => {
+        const body = String(url).includes('debts')
+            ? { ok: true, debts: [] }
+            : { ok: true, entries: [BANNER_ENTRY] };
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
+    };
+    const slots = [];
+    const effects = [];
+    let cursor = 0;
+    let render = () => {};
+    const react = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => {
+            const index = cursor++;
+            if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+            const set = (next) => {
+                slots[index] = typeof next === 'function' ? next(slots[index]) : next;
+                render();
+            };
+            return [slots[index], set];
+        },
+        useEffect: (fn) => { effects.push(fn); },
+        useRef: () => ({ current: null }),
+    };
+    /** 组件调用**一层**（不递归）。 */
+    const call = (el) => {
+        if (!el || typeof el !== 'object' || typeof el.type !== 'function') return el;
+        try {
+            return el.type(el.props ?? {});
+        } catch {
+            return null;
+        }
+    };
+    const asArray = (node) => (Array.isArray(node) ? node : [node]);
+
+    const Row = mod.createGoalDockRowEntry(react);
+    let shot = null;
+    render = () => {
+        cursor = 0;
+        const rowEl = Row({ sessionId: 'sess-main' });
+        const segments = asArray(rowEl.children);
+        const progressSeg = segments.find((s) => s?.props?.['data-role'] === 'goal-dock-row-progress');
+        const bellSeg = segments.find((s) => s?.props?.['data-role'] === 'goal-dock-row-bell');
+        // ① 进度条那一格：展开它里面那个组件（Middle）
+        const middleOut = asArray(call(progressSeg?.children?.[0]));
+        // ② 铃铛那一格：展开那一列（铃铛 + 告警条/引导卡那一格），再各展开一层
+        const colOut = asArray(call(bellSeg?.children?.[0]));
+        const colRendered = colOut.map((el) => call(el));
+        const stackDiv = colRendered.find((node) => node?.props?.['data-role'] === 'goal-dock-stack');
+        // ③ 那一格里的告警条：展开它 ⇒ 真的 DOM
+        const stackChildren = asArray(stackDiv?.children);
+        const bannerEl = stackChildren.find((el) => typeof el?.type === 'function');
+        const bannerRendered = call(call(bannerEl));
+        shot = {
+            progressSeg,
+            bellSeg,
+            middleOut,
+            middleComponents: middleOut.map((el) => (typeof el?.type === 'function' ? el.type.name : '')),
+            colOut,
+            colRendered,
+            stackDiv,
+            stackChildren,
+            bannerRendered,
+        };
+    };
+    try {
+        render();
+        for (const fn of effects) fn();
+        await new Promise((resolve) => { setTimeout(resolve, 10); });
+        return shot;
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+}
+
+/**
+ * 在**一份新的**假 React 里渲染若干组件，返回它们渲染出来的所有 data-role。
+ *
+ * ★ 为什么另起一份：那一格里的组件各有各的钩子 ⇒ 跟整行共用一份钩子槽会串位。
+ * ★ 为什么这么判：告警条**只有真的渲染出来**才有 data-role=interrupt-banner ⇒
+ *   「这一格里一个 interrupt-banner 都没有」是真的查过 DOM，不是看组件名字猜的。
+ *
+ * @param {any[]} elements 要渲染的元素（每个 {type, props}）。
+ * @returns {string[]} 渲染出来的所有 data-role。
+ */
+function renderRolesInFreshHarness(elements) {
+    const react = {
+        createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+        useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+        useEffect: () => {},
+        useRef: () => ({ current: null }),
+    };
+    const roles = [];
+    const walk = (node) => {
+        if (Array.isArray(node)) {
+            for (const one of node) walk(one);
+            return;
+        }
+        if (!node || typeof node !== 'object') return;
+        if (typeof node.type === 'function') {
+            let out;
+            try {
+                out = node.type(node.props ?? {});
+            } catch {
+                return;
+            }
+            walk(out);
+            return;
+        }
+        const role = node.props?.['data-role'];
+        if (role) roles.push(role);
+        for (const one of node.children ?? []) walk(one);
+    };
+    for (const el of elements) {
+        if (!el || typeof el !== 'object' || typeof el.type !== 'function') continue;
+        walk(el);
+    }
+    return roles;
+}
+
+test('★ ⑬ 告警条不在「进度条」那一格里：那一格只剩进度 + 铃铛提示；告警条在 goal-dock-stack 里', async () => {
+    const mod = await freshModule('banner-placement');
+    const shot = await renderRowDeep(mod);
+
+    // ── ① 「进度条」那一格：只有进度条 + 铃铛提示，**没有**告警条 ──
+    assert.equal(
+        shot.middleOut.length,
+        2,
+        '★★ 那一格里**只允许**两个（进度条 + 铃铛提示）——多一个就说明告警条又回来了',
+    );
+    assert.equal(
+        shot.middleComponents.some((name) => /InterruptBanner/i.test(String(name))),
+        false,
+        '★★ 告警条组件**不许**再被挂进「进度条」那一格（长文本会把那一格撑成竖缝、正文被挤没）',
+    );
+    assert.ok(
+        shot.middleComponents.some((name) => /Progress/i.test(String(name))),
+        '★ 进度条还在那一格里',
+    );
+    assert.ok(
+        shot.middleComponents.some((name) => /BellHint/i.test(String(name))),
+        '★ 铃铛提示还在那一格里',
+    );
+    // ── ② 再查**真的 DOM**：那一格渲染出来的东西里**一个 interrupt-banner 都没有** ──
+    const middleRoles = renderRolesInFreshHarness(shot.middleOut);
+    assert.equal(
+        middleRoles.includes('interrupt-banner'),
+        false,
+        '★★ 那一格渲染出来的 DOM 里没有告警条（查的是真 DOM，不是猜组件名）',
+    );
+
+    // ── ③ 告警条在 goal-dock-stack 那一格里（且那一格在铃铛那一段里）──
+    assert.ok(shot.stackDiv, '★★ 有 goal-dock-stack 那一格（告警条与引导卡共用的那一格）');
+    assert.equal(shot.stackDiv.props['data-role'], 'goal-dock-stack', '★ 那一格就是它');
+    assert.equal(
+        shot.bannerRendered?.props?.['data-role'],
+        'interrupt-banner',
+        '★★ 告警条渲染在 goal-dock-stack 里面（独占一行、满宽）',
+    );
+    assert.ok(
+        shot.colRendered.some((node) => node === shot.stackDiv),
+        '★ 那一格挂在铃铛那一段里（那一段是 display:contents ⇒ 它是那一行网格的直接子项）',
+    );
+});
+
+test('★ ⑬② 样式：goal-dock-stack 跨全部三列、坐在第二行（独占一行）；引导卡自己不再写 grid 定位', async () => {
+    const mod = await freshModule('stack-css');
+    const css = mod.GOAL_CONTRACT_CSS;
+
+    // ── ① 那一格：跨全部三列 + 坐在第二行（那一行本来就是空的）──
+    const stack = cssRule(css, '.gb-dock-row-v2 [data-role="goal-dock-stack"]');
+    assert.ok(stack, '★ 有 goal-dock-stack 那条规则');
+    assert.equal(cssValue(stack, 'grid-column'), '1 / -1', '★★ 跨全部三列（不占任何一列）');
+    assert.equal(cssValue(stack, 'grid-row'), '2', '★★ 坐在第二行（独占一整行）');
+    assert.equal(cssValue(stack, 'display'), 'flex', '★ 里面上下叠');
+    assert.equal(cssValue(stack, 'flex-direction'), 'column', '★ 上下叠');
+    assert.equal(cssValue(stack, 'min-width'), '0', '★★ min-width:0（长文本不许把三列撑宽）');
+    assert.equal(
+        cssValue(stack, 'gap'),
+        '8px',
+        '★★ 那一格的 gap:8px（告警条与引导卡之间的那 8px 间距就由它提供）',
+    );
+
+    // ── ② 引导卡自己**不再写 grid 定位**（占行是外层那一格的活）──
+    const card = cssRule(css, '.gb-dock-row-v2 [data-role="onboarding-card"]');
+    assert.ok(card, '★ 有引导卡那条规则');
+    assert.equal(cssValue(card, 'grid-column'), null, '★★ 引导卡自己不再写 grid-column');
+    assert.equal(cssValue(card, 'grid-row'), null, '★★ 引导卡自己不再写 grid-row');
+    assert.equal(
+        cssValue(card, 'width'),
+        '100%',
+        '★★ 引导卡满宽（外层是 flex 列 ⇒ 默认 align-items:stretch ⇒ 交叉轴本来就拉满；这条是显式兜底）',
+    );
+    assert.equal(
+        cssValue(card, 'margin'),
+        '0',
+        '★★ 引导卡自带 margin:0（间距统一交给外层那一格的 gap:8px，否则叠成 16px、底下还多 8px 死空间）',
+    );
+    // ★ 告警条也不许自带 margin（否则它与引导卡之间的 8px 会叠成 16px）。
+    const banner = cssRule(css, '.gb-interrupt-banner');
+    assert.ok(banner, '★ 有告警条那条规则');
+    assert.equal(
+        cssValue(banner, 'margin'),
+        '0',
+        '★★ 告警条 margin:0（间距由外层那一格的 gap:8px 提供）',
+    );
+
+    // ── ③ 三列定义与第三行（抽屉那行 0px）一个字没动 ──
+    const grid = cssRule(css, '.gb-dock-row-v2');
+    assert.equal(
+        cssValue(grid, 'grid-template-columns'),
+        'minmax(0,auto) minmax(0,1fr) auto',
+        '★★ 三列定义没动',
+    );
+    assert.equal(cssValue(grid, 'grid-template-rows'), 'auto auto 0px', '★★ 三行定义没动');
+
+    // ── ④ 零定位（用户明确否过浮动 / portal / 固定定位）──
+    assert.doesNotMatch(
+        css,
+        /position\s*:\s*(fixed|absolute|sticky)/,
+        '★★ 不许 fixed / absolute / sticky 定位',
+    );
+});

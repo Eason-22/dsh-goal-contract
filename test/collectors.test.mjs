@@ -55,14 +55,24 @@ const GOAL = 's-collect';
 const EXEC = { agent: { session: { id: GOAL } } };
 const REASON = '把采集维度补齐，顺便验证能不能扛住重启';
 
-const makeTools = (ledger) => buildGoalToolDefinitions({
+const makeTools = (ledger) => {
+  // ★★★ t32（高-1）：没接确认通道时 complete 只申请完成 ⇒ 给一条「先申请、用户点头后才完成」的通道。
+  let __confirmN = 0;
+  return buildGoalToolDefinitions({
     downgradeApproved: async () => true,
-  ledger,
-  syncNativeGoal: async () => '原生目标已同步',
-  approvalLookup: () => null,
-  onApprovalMissing: () => {},
-  notifyContractChanged: () => {},
-});
+    ledger,
+    syncNativeGoal: async () => '原生目标已同步',
+    approvalLookup: () => null,
+    onApprovalMissing: () => {},
+    notifyContractChanged: () => {},
+    confirmCompletion: async () => {
+      __confirmN += 1;
+      return __confirmN === 1
+        ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+        : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+    },
+  });
+};
 
 /** 造一份「四种事件都发生过」的账本（走真实工具 + 一条采样）。 */
 const buildFullLedger = async () => {
@@ -84,7 +94,8 @@ const buildFullLedger = async () => {
     // ★★★ v5（0.5.0）/ P3-1：老欠账的销账入口只剩**面板** ⇒ 夹具直接写那条事实条目。
     await settleLegacyDebt(ledger, GOAL, debtId, { action: 'done', reason: '已经补完了' });
   }
-  await complete.execute({ action: 'complete', reason: REASON }, EXEC);
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);   // 申请完成
+  await complete.execute({ action: 'complete', reason: REASON }, EXEC);   // 用户确认后 ⇒ 真正完成
 
   // 采样：真实入口是宿主侧采样器，这里直接落一条同口径条目（字段与写入端一致）。
   const writer = createLedger(port);

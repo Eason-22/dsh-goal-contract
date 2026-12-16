@@ -32,10 +32,19 @@ test('★ #85 目标完成后：未完结事项逐条摆出来（原文 + 条数
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
-  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  // ★★★ t32（高-1）：没确认通道只会申请完成（先挂着）⇒ 给「先申请、点头后才完成」的通道，并发起两次。
+  let __confirmN = 0;
+  const __confirm = async () => {
+    __confirmN += 1;
+    return __confirmN === 1
+      ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+      : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+  };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger, confirmCompletion: __confirm });
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 ID1', acceptance: ['ID1-1 能过'] }, EXEC);
 
+  await named('goal_lifecycle').execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, EXEC);
   const result = await named('goal_lifecycle').execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, EXEC);
   assert.equal(result.ok, true, '未完结事项**不挡**目标完成（它们不是欠账）');
   assert.equal(result.ideasCount, 1, '条数 = 1（摆出来时数得清）');
@@ -52,10 +61,18 @@ test('★ #85 目标完成后：未完结事项逐条摆出来（原文 + 条数
 
 test('★ #85 没有未完结事项时：不打扰（ideasCount=0、正文不出现「逐项裁决」）', async () => {
   const base = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: base });
+  let __confirmN = 0;
+  const __confirm = async () => {
+    __confirmN += 1;
+    return __confirmN === 1
+      ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+      : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+  };
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: base, confirmCompletion: __confirm });
   const named = (name) => defs.find((tool) => tool.name === name);
   await named('goal_lifecycle').execute({ action: 'declare', objective: '做 ID2', acceptance: ['ID2-1 能过'] }, EXEC);
 
+  await named('goal_lifecycle').execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, EXEC);
   const result = await named('goal_lifecycle').execute({ action: 'complete', reason: '这条目标已经做完了（测试用）' }, EXEC);
   assert.equal(result.ok, true, '没有任何想法时照常完成');
   assert.equal(result.ideasCount, 0, '条数为 0');

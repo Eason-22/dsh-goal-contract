@@ -96,7 +96,14 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
         reason: 'test fixture',
         accept: { index: 0, checked: true, text: '第一条验收', evidence: 'x', exitCode: 0 },
     });
-    const defs = buildGoalToolDefinitions({ ledger });
+    // ★★★ t32（高-1）：complete 要用户确认（没通道只会先挂着）⇒ 给一条「先申请、点头后才完成」的通道。
+    let __confirmN = 0;
+    const defs = buildGoalToolDefinitions({ ledger, confirmCompletion: async () => {
+        __confirmN += 1;
+        return __confirmN === 1
+            ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+            : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+    } });
     const exec = { agent: { session: { id: 's168b' } } };
     const owe = defs.find((d) => d.name === 'goal_note');
     const complete = defs.find((d) => d.name === 'goal_lifecycle');
@@ -112,7 +119,8 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
     assert.equal(listed.coveredByMilestone[0].coveredBy, '第一条验收');
 
     // ★★ 闸：同一条欠账**不许再挡路**（口径与上面那行一致）。
-    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);
+    await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);   // 申请完成
+    const done = await complete.execute({ action: 'complete', reason: '这个理由写得够长，能过长度门槛' }, exec);   // 用户确认后
     assert.equal(done.ok, true, `★★ goal_complete 不许被这条欠账挡住（实际：${done.message}）`);
     assert.equal(done.state, 'complete');
     assert.match(String(done.message), /另有 1 条欠账挂在/, '★ 完成文案要说清「有几条不挡路」（别让数字对不上时用户以为记错了）');

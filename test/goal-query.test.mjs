@@ -91,8 +91,8 @@ test('★ v5：查询面归位到 goal_lifecycle(action:"status") / goal_milesto
         );
         assert.deepEqual(
             tool.parameters?.properties?.action?.enum,
-            ['declare', 'amend', 'complete', 'status'],
-            '★ action 的四个合法值（查询那一路是 status）',
+            ['declare', 'amend', 'complete', 'restart', 'status'],
+            '★ action 的五个合法值（查询那一路是 status）',
         );
         // ★ 查询那一路**零字段**（只读：不许顺手写点什么）。
         assert.deepEqual(GOAL_ACTION_KEYS.status, [], '★ status 这一路零字段（只读）');
@@ -189,7 +189,7 @@ test('★ goal_query{what:"debts"} 两次调用逐字段相同（goal_debts 已�
     }
 });
 
-test('★ action 不认识 → 如实说清四个合法值（ok=false，不抛异常）', async () => {
+test('★ action 不认识 → 如实说清五个合法值（ok=false，不抛异常）', async () => {
     const { dir, file } = tempLedgerFile({ [SESSION]: [declareEntry(SESSION, CONTRACT)] });
     try {
         const definitions = buildGoalToolDefinitions({ ledger: fileLedger(file) });
@@ -197,7 +197,7 @@ test('★ action 不认识 → 如实说清四个合法值（ok=false，不抛�
         const value = await tool.execute({ action: 'list', what: '不存在的查法' }, EXEC);
         assert.equal(value.ok, false, '不认识的 action 是失败，不是崩');
         assert.equal(value.status, 'error');
-        for (const legal of ['declare', 'amend', 'complete', 'status']) {
+        for (const legal of ['declare', 'amend', 'complete', 'restart', 'status']) {
             assert.match(String(value.message ?? ''), new RegExp(legal, 'u'), `message 要点出合法值 ${legal}`);
         }
         // ★ action 缺失（空串）也走同一条路，不许抛。

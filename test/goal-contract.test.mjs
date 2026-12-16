@@ -99,7 +99,7 @@ async function entryCount(ledger) {
 
 // ── ① 形状 ────────────────────────────────────────────────────────────────
 
-test('goal_contract：工具存在；action 必填且只有七个合法值；严格模式；输出契约必须声明 goalId', () => {
+test('goal_contract：工具存在；action 必填且只有五个合法值；严格模式；输出契约必须声明 goalId', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_lifecycle');
     assert.deepEqual(
@@ -115,8 +115,8 @@ test('goal_contract：工具存在；action 必填且只有七个合法值；严
     assert.deepEqual(tool.parameters?.required ?? [], ['action'], 'action 必填');
     assert.deepEqual(
         tool.parameters?.properties?.action?.enum,
-        ['declare', 'amend', 'complete', 'status'],
-        '★ action 的四个合法值（施工总纲 §4.2）',
+        ['declare', 'amend', 'complete', 'restart', 'status'],
+        '★ action 的五个合法值（施工总纲 §4.2；0.5.3 起多了 restart）',
     );
     assert.equal(tool.parameters?.additionalProperties, false, '严格模式：不多余属性');
     assert.ok(
@@ -141,18 +141,20 @@ test('goal_contract：工具存在；action 必填且只有七个合法值；严
         true,
         '顶层放开：七条路返回字段不同（严格 schema 会让另外几条路当场报废）',
     );
-    // ★ description 有 700 码点上限（test/tool-descriptions.test.mjs）。
+    // ★ description 有 1100 码点上限（test/tool-descriptions.test.mjs 的 MAX_CODEPOINTS：
+    //   t17 英文确认稿 700→1000（语言换算）⇒ t31 1000→1100（余量）；0.5.3 第三轮 t7 把 goal_lifecycle
+    //   恢复成用户确认的原文 + complete/restart 必要改动 ⇒ 1078 码点（≤1100）。）。
     assert.ok(
-        Array.from(tool.description ?? '').length <= 700,
-        `goal_contract 的 description 有 ${Array.from(tool.description ?? '').length} 码点，超过 700`,
+        Array.from(tool.description ?? '').length <= 1100,
+        `goal_contract 的 description 有 ${Array.from(tool.description ?? '').length} 码点，超过 1100`,
     );
 });
 
 test('goal_contract：每一路认哪些字段 = 老工具各自的白名单（amend 一路与路由六路互不串）', () => {
     assert.deepEqual(
         [...GOAL_ACTIONS],
-        ['declare', 'amend', 'complete', 'status'],
-        'goal 的四个动作（t148：旧 goal_contract 的七个动作随旧工具删了，见下）',
+        ['declare', 'amend', 'complete', 'restart', 'status'],
+        'goal 的五个动作（t148：旧 goal_contract 的七个动作随旧工具删了；0.5.3 起多了 restart）',
     );
     assert.deepEqual(
         [...AMEND_ALLOWED_KEYS],
@@ -230,7 +232,7 @@ test('★ goal：action 不认识 → 如实失败（不抛异常），本次没
     const result = await toolOf(defs, 'goal_lifecycle').execute({ action: 'amemd', reason: 'x' }, EXEC);
     assert.equal(result.ok, false, '不认识的 action 必须失败');
     assert.equal(result.status, 'error');
-    assert.match(result.message, /declare \/ amend \/ complete \/ status/u, '失败文案要说出四个合法值');
+    assert.match(result.message, /declare \/ amend \/ complete \/ restart \/ status/u, '失败文案要说出五个合法值');
     assert.match(result.message, /amemd/u, '失败文案要把收到的值点出来');
     assert.equal(await entryCount(ledger), before, '失败不许写账本');
 });
@@ -240,7 +242,7 @@ test('★ goal：action 缺省 / 空串 → 失败（不抛异常）', async () 
     for (const args of [{}, { action: '' }, { action: '   ' }]) {
         const result = await toolOf(defs, 'goal_lifecycle').execute(args, EXEC);
         assert.equal(result.ok, false, `action=${JSON.stringify(args.action)} 必须失败`);
-        assert.match(result.message, /declare \/ amend \/ complete \/ status/u, '失败文案要说出四个合法值');
+        assert.match(result.message, /declare \/ amend \/ complete \/ restart \/ status/u, '失败文案要说出五个合法值');
     }
 });
 

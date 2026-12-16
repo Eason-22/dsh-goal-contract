@@ -69,12 +69,17 @@ const ENTRIES = [
   },
 ];
 
-test('★ 同步按钮状态表齐全（含第 4 态「同步丢了」与新增的已完成 / 已暂停 / 未创建目标 / 读取中）', () => {
+test('★ 同步按钮状态表齐全（含第 4 态「同步丢了」与新增的已完成 / 等你确认完成 / 已暂停 / 未创建目标 / 读取中）', () => {
   assert.deepEqual(
     Object.keys(SYNC_BUTTON_STATES).sort(),
-    ['done', 'idle', 'loading', 'lost', 'no-goal', 'paused', 'synced', 'unavailable'],
-    '状态表八态：done / idle / loading / lost / no-goal / paused / synced / unavailable（多一个少一个都不行）',
+    ['awaiting', 'done', 'idle', 'loading', 'lost', 'no-goal', 'paused', 'synced', 'unavailable'],
+    '状态表九态：awaiting / done / idle / loading / lost / no-goal / paused / synced / unavailable（多一个少一个都不行）',
   );
+  // ★★★ 0.5.3 真机修复（t24）：**申请完成、等你确认**单独一态 —— 账本里有一条 pending 的完成申请时，
+  //   目标仍是「进行中」、自动续跑暂停：既不是「已完成」（你还没点确认），也不是「推进中」。
+  assert.equal(SYNC_BUTTON_STATES.awaiting.state, 'awaiting');
+  assert.equal(SYNC_BUTTON_STATES.awaiting.text, '等你确认完成', '与面板那句「等你确认完成」同一个词');
+  assert.equal(SYNC_BUTTON_STATES.awaiting.localeKey, 'sync.awaiting');
   assert.equal(SYNC_BUTTON_STATES.lost.state, 'lost');
   assert.equal(SYNC_BUTTON_STATES.lost.icon, 'warn', '警告三角：和「无法同步」同一个图标');
   assert.equal(SYNC_BUTTON_STATES.lost.text, '同步丢了');

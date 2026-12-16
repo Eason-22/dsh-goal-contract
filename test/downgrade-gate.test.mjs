@@ -524,11 +524,20 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
 
 test('★★ t11 F-K：内容一字未改的重复 declare → 硬拒；已完成的目标不会被重开成 active', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
+  // ★★★ t32（高-1）：complete 要用户确认（没通道只申请完成、先挂着）⇒ 给一条「先申请、点头后才完成」的通道。
+  let __confirmN = 0;
+  const __confirm = async () => {
+    __confirmN += 1;
+    return __confirmN === 1
+      ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+      : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+  };
+  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true, confirmCompletion: __confirm });
   const declare = toolOf(defs, 'goal_lifecycle');
   const complete = toolOf(defs, 'goal_lifecycle');
   const declared = await declare.execute({ action: 'declare', objective: '把面板做完', acceptance: ['跑通测试'] }, EXEC);
   assert.equal(declared.ok, true, `首次声明必须成功（实际：${declared.message}）`);
+  await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);
   const done = await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);
   assert.equal(done.ok, true, `标完成必须成功（实际：${done.message}）`);
   assert.equal((await ledger.state(EXEC.agent.session.id)).state, 'complete', '★ 先确认目标确实已完成');
@@ -986,18 +995,15 @@ test('★★ F-R1（真实链路）：用户刚说完话的那一轮声明带 do
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
-    // ★★★ t125（blocker）新口径：用户只说了句「干活」—— 那**不是**对这次改动的批准。
-    //   以前闸在这一支无条件放行（`spokeThisTurn` 就 return null），是 t107 / t124 真机
-    //   「无卡无批准就改了验收」的根因。现在闸自己就拒，并且把卡推出去。
-    //   ★ 这条断言比原来**更严**（从「放行」变成「必须拒」）；下面继续验证工具层那道
-    //     降级闸（防御纵深：即使闸被绕过，工具层也不许放一个无证据的 done:true）。
-    assert.equal(decision == null, false, '★ t125：用户只说「干活」≠ 批准这次改动 ⇒ 闸必须先拒');
-    assert.match(String(decision?.reason ?? ''), /批准/u, '★ 闸的拒因要说清「要用户就这次改动点头」');
+    // ★★★ 2026-12-15（t20）：**首次创建目标免闸** —— 会话还没有契约时 declare 不再被
+    //   「目标变更闸」拦（用户原话：创建目标和里程碑不需要闸）。
+    //   ★ 但「done:true = 降级」仍要人类许可：下面验证**工具层**那道降级闸仍会拒。
+    assert.equal(decision == null, true, '★ t20：首次 declare 免目标变更闸（创建不再要批准）');
     const result = await fr1Declare(app, {
       objective: '做 A',
       acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿', done: true }] }],
     });
-    assert.equal(result.ok, false, '★★ 没有人类许可的 done:true 必须被拒');
+    assert.equal(result.ok, false, '★★ 没有人类许可的 done:true 必须被拒（降级闸照旧生效）');
     assert.match(String(result.message ?? ''), /人类许可/u, '★ 拒因要说清要人类许可');
     const contract = await app.service.ledger.read(app.sessionId);
     assert.equal(contract, null, '★★ 账本里一个字都没留（契约没落）');

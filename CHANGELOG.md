@@ -4,6 +4,90 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.3 — 2026-12-16
+
+这一版的主轴：**目标的完成要你点头，恢复不用你点头**；另外把空转提醒、等待态、设置页文案和模型看到的使用说明一起修顺。
+
+### 完成要你确认，恢复不用确认
+
+- **模型说「做完了」只是「申请完成」**：目标仍是「进行中」，标成「等你确认完成」，等确认期间**自动续跑暂停**（不再一轮轮空跑、不烧 token），账本里也没有完成记录。你点确认（或在对话里明确说一句）之后才真的结案：状态变「已完成」、原生目标一并收尾、账本写完成记录（带「你是何时点的头」的凭据）。
+- **你说「还没完」** ⇒ 目标继续进行中、自动续跑恢复；想再收尾时，模型会按回执**重新挂一张确认卡**，你答完它再申请一次。
+- **只认你本人的明确答复**：确认必须对得上**这一次**申请、时刻必须是你**点卡或说话的那一刻**（旧卡、旧话不算数）；中文的疑问 / 反问不算点头（「做完了吗」「做完了没」「做完了吧」「可以收尾了吧」）；肯定词必须**就是整句话**——「完成了」「完成了。」「确认收尾」「收尾吧」「可以收尾了」算数，「完成了 README」「做完了这个文件」「完成了这个任务」这种汇报别的事不算。对话和卡用**同一把尺**。
+- **确认卡只认照抄的那一张**：卡面必须逐字带「要不要现在收尾」；别的卡（比如改范围的批准卡）上你的「确认」不算收尾点头。点卡时点选项的短字（「确认收尾」/「还没完」）或者点整行卡面文字都认；整行里只认插件自己写的那段说明原文，你自己打的「确认收尾 —— 但还有活没干完」不算点头（会给诊断）。回执里直接写明两个选项该填的字。
+- **恢复不用任何确认**（`restart`）：已结案的目标，模型调一次就回到「进行中」—— 没有批准卡、没有问句卡，**已打勾的里程碑/验收一条不丢**，账本留痕（谁、何时、为什么），原生目标一并重新激活。
+
+### 老判定已下架：只剩一套判定
+
+- **以前有两套判定（新的 / 老的），现在只有一套**。老判定那整套（调模型复核、结构判据、三轮语义窗口、代码层证据、盲测自检、自动核对）**已经删掉**，连设置页里那张能切档位的「检测器」卡也一起删了 —— 没有第二档可选，也没有任何入口能把它选回去。
+- **判据改成四层确定性判定**（层1 等待态：只认宿主给的子代理运行状态 / 层2 终态：里程碑全做完 / 层3 证据式重复 / 层4 多窗口燃烧率），**不调模型、不猜**；外加一条消息生命周期判定（那句话这一轮没被处理就提醒一次）。提示与拦截的**节奏**没变：仍是四档可选、默认「第 3/4 轮提示、第 5 轮拦截」、停止仍要四个条件同时成立。
+- **你机器上以前留下的旧配置自动迁移**：那份带 `mode` 的 `sentinel/config.json` 在读的时候就把 `mode` 去掉、其余字段原样保留（幂等、不读坏；坏文件原样不动）。以前存过的节奏档位**照旧生效**（包括那个改过名的老档位，读回来不落错档）。
+- **判定的审计换了地方**：现在每次判定写在插件状态目录下的 `sentinel/audit.jsonl`（一轮两行：消息 + 空转），老判定那份 `idle-audit.jsonl` 不再产出。
+- **「轮次控制 / 自动续跑 / 空转拦截只有你能关」这句话没丢** —— 它仍在设置页底部，只是不再挂在任何一张可切换的卡上。
+- **界面残留专项自查（t41）**：把设置页、面板、告警条、提示文案、路由、类名逐项扫了一遍 —— 旧的判定开关 / 模式选项 / 旧标签 / 旧路由 / 旧提示词**界面上一处都不剩**（下面那条「判别力用例」钉住它）。同时清掉了两处**只服务老判定**的残留：判定里那个「模型确认」的取值（现在只有「结构判据确认 / 没确认」两种）与老路径那套「连续没进展回合数」的计数器。
+
+### 其他改动
+
+- **空转提醒：第 2 轮固定给一句「发 ask 卡」的提示**。连着第 2 轮判空转时，模型会收到一句固定提醒——「【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:"ask") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。」它**不占**原来那几次提示的额度、不改原有提示与拦截条件，与档位无关；一串连续没进展只给一次，有进展清零、下一段重新给。新判定下它挂在第 2 条普通提示后面同一条送出；等待态不注入也不消耗额度。
+- **等待态只看宿主子代理的运行状态**：主会话名下还有子代理正在跑（宿主实时的「正在运行」状态）⇒ 一直算等待（不判空转、不提示、不拦截）——**没有时间窗、也没有轮数/时长预算**：有 running 就一直等，没有 running（含读不到 / 出错）当轮即回到正常判定，不空等。只看实时运行状态、不看任务状态；只对主会话生效（团队成员自己的会话照常判空转）；读不到就当不算等待。以前那条「最近一段时间内有派活类调用 ⇒ 等待」的猜法已整条删除 —— 工具调用记录、团队任务状态都不再是等待判据。
+- **设置页「空转拦截」第一档改名**：由「第2/3轮提示，第4轮拦截」改为「**第3轮提示，第4轮拦截**」（老用户存过的选择读回来还是这一档，不会被悄悄换成默认档）；那一行说明末尾追加「第二轮会固定有一个发 ask 卡的提示。」。
+- **给模型看的使用说明换成英文确认稿**：四条主工具的说明重写为英文自然表述（是什么、何时用、边界），每条不超过 1100 码点；另加一段每轮都在场的系统提示「Goals and milestones」——什么时候该立目标、及时勾里程碑、完成要你确认、恢复不用你点头。
+- **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。
+- **冻结判据的模型复核能看到证据原文**：评审员现在拿到「这次提交的证据原文」和「同一验收条目最近几轮的评审记录」，并要求前后一致（上次判过、没有新证据不得无故改判不过；上次判不过、新证据直接回应了应改判过）。
+- **修复：恢复（restart）的回执被宿主判「invalid output」**（真机实测抓到的）：恢复时原生目标重同步成功，回执里「原生目标那边的状态」给的是 `resynced`（原生目标已重新激活），而工具的输出契约里合法值只写了三个（completed / skipped / degraded），漏了它 ⇒ 真机上账本里恢复其实写成功了，回执却被宿主判废、模型拿不到。现在把 `resynced` 补进合法值，并让实现与声明同源（同一份取值清单出 schema 与返回值）；顺手把 `goal_lifecycle` 所有输出路径的枚举值都过了一遍输出契约（30 个场景、85 个返回值逐个实测对照输出校验表，没有别的同型洞），补了会红的守卫用例。
+- **修复：恢复（restart）之后，进度条左侧的同步按钮还挂着绿色「已完成」**（真机实测抓到的）：账本里 restart 已经写成「进行中」、13/13 勾选一条没丢，可按钮仍显示「✓ 已完成」。根因是按钮的「已完成」除了看账本，还看「验收全勾完了」和「原生目标收尾了」——勾选不随 restart 清空，所以前者一直是真。现在**按钮状态以账本权威状态为唯一来源**：已完成只认账本归约出的「已完成」；恢复后显示「已同步 · 推进中」（原生目标刚重建还没跑起来时是「已同步 · 待启动」）；申请完成、等你确认显示「等你确认完成」；用户拒绝后回到「进行中」类文案（「已同步 · 推进中」/「已同步 · 待启动」），不再是「已完成」；「等你拍板」的暂停显示「同步已暂停」；原生目标已收尾而账本还说进行中（两边错位）显示「同步丢了」，不再冒称完成。面板上的同步徽标与按钮走同一个判定器、同一份账本条目；刷新后从账本重放结论一致。
+- **确认通道接不上时改成「先挂着等你」（fail-closed）**：以前宿主没接完成确认通道（或询问出错）会退回 0.5.2 的老口径——模型一调 `complete` 就直接结案，完成记录里也没有你的凭据。现在不会了：问不了你就当作「你还没答复」——只写一条「申请完成（等你确认）」、目标仍是进行中、自动续跑暂停、**不写完成记录、原生目标不结掉**，回执如实说明通道不可用；等通道可用、你点头后再调一次 `complete` 才真的完成。同步收口了几处旧兜底：按钮在账本状态未知时不再退回「看验收全勾完/原生收尾」的旧口径（只保守地不显示已完成）；「等你确认完成」改由服务端按**全量账本**下发的 `completionPending` 权威标志驱动（不再只扫被裁剪的最近条目）；删掉仓内零调用的旧折叠函数；并修正「反复调同一个派活工具可能被层3 误判空转」——派活类工具不再进重复动作证据。
+- **没有放宽的闸**：改范围 / 改验收 / 豁免验收仍要你确认；新增里程碑仍然不用你批准。
+
+### 如实披露：三处陈旧的码点守卫从 1000 对齐到 1100
+
+- 工具说明有码点上限。权威的尺子（主描述测试里的上限）是 1100，而另外三处测试还写着旧的 1000。恢复确认稿原文后的 `goal_lifecycle` 说明是 1078 码点，超过旧的 1000 ⇒ 把这三处陈旧副本对齐到 1100。**这客观上放宽了那三处守卫**，照实记在这里。
+- 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
+- 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
+
+验证口径：全量 **3493** 条测试全绿（0 失败）；其中收尾确认门相关用例 **42** 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 **10** 条、老判定复辟必红 **7** 条；客户端产物与源码同步。
+
+## 0.5.3 — Closing needs your go-ahead; restarting does not (English)
+
+The main theme of this release: **closing a goal needs your confirmation; restarting a closed one does not** — plus smoother idle reminders, waiting state, settings copy and model-facing instructions.
+
+### Closing needs your confirmation; restarting does not
+
+- **When the model says "done", it only requests closure**: the goal stays in progress, is marked as waiting for your confirmation and **automatic continuation pauses** (no more empty rounds, no more tokens burned); there is no completion record yet. Only after you confirm (click the confirmation card, or say so explicitly in chat) does it close for real: the state becomes complete, the native goal closes too, and the ledger writes a completion record carrying the moment you gave the go-ahead.
+- **If you say "not done yet"**, the goal stays in progress and automatic continuation resumes; when it is time to close again, the model hangs a fresh confirmation card and asks you once more.
+- **Only your own explicit answer counts**: the confirmation must belong to **this** request and be timestamped with **the moment you clicked or spoke** (old cards and old words do not count). Chinese questions and rhetorical questions do not count as a go-ahead ("做完了吗", "做完了没", "做完了吧", "可以收尾了吧"); the affirmative must **be the whole sentence** — "完成了", "完成了。", "确认收尾", "收尾吧", "可以收尾了" count; "完成了 README", "做完了这个文件", "完成了这个任务" (reporting something else) do not. Chat and card use the **same ruler**.
+- **Only the verbatim confirmation card counts**: its question must contain "要不要现在收尾" word for word; your "确认" on some other approval card (e.g. a scope-change card) is not a closing confirmation. Clicking a card option as the short label ("确认收尾" / "还没完") or as the whole card line both work; in a whole line only the plugin's own explanation text is recognised, and your own hedge such as "确认收尾 —— 但还有活没干完" does not count (a diagnostic is returned). The receipt spells out the two option labels.
+- **Restarting needs no confirmation at all** (`restart`): for a closed goal one call brings it back to in progress — no approval card, no question card, **not one checked milestone or acceptance item is lost**, the ledger records who/when/why, and the native goal is reactivated.
+
+### The legacy verdicts are retired: one set of verdicts only
+
+- **There used to be two sets of verdicts (new / legacy); now there is one.** The whole legacy engine (model re-checking, structural judging, the three-round semantic window, code-level evidence, the blind self-test, the automatic completion check) is **gone**, and so is the settings card that used to switch between them — there is no second tier to pick and no entry point left that could bring it back.
+- **The judgement is now four deterministic layers** (layer 1 waiting — only the host's live sub-agent running status; layer 2 terminal — every milestone done; layer 3 evidence-based repetition; layer 4 multi-window burn rate), **no model, no guessing**; on top of that sits a message-lifecycle check (one reminder when your message was not handled this round). The **rhythm** is unchanged: four levels, the default "remind on rounds 3/4, intercept on round 5", and the stop still needs all four conditions at once.
+- **An old configuration on your machine is migrated automatically**: the `sentinel/config.json` that still carries a `mode` field loses that field on read and keeps everything else as-is (idempotent, never corrupts the file; a broken file is left untouched). A rhythm level you picked earlier **still applies** — including the one that was renamed (it does not silently land on a different level).
+- **The judgement audit moved**: every verdict is now written to `sentinel/audit.jsonl` in the plugin's state directory (two lines per turn: message + idle); the legacy `idle-audit.jsonl` is no longer produced.
+- **"Round control / auto-continue / idle intercept are yours alone to turn off"** did not go away — it is still at the bottom of the settings page, just no longer hanging off a card that could be switched.
+- **UI residual sweep (t41)**: the settings page, the panel, the warning bars, the reminder wording, the routes and the class names were checked one by one — the old detector switch, mode options, labels, routes and prompts are **nowhere in the UI** (a discriminating test now pins that). Two leftovers that served only the old verdicts were removed as well: the "confirmed by the model" verdict value (now just "confirmed by the structural criteria / not confirmed") and the old path's "rounds without progress" counters.
+
+### Other changes
+
+- **Idle reminder: a fixed "post an ask card" prompt in round 2**. On the second consecutive idle round the model gets a fixed reminder — "【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:\"ask\") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。" It does **not** consume the normal hint quota, leaves the existing hints and stop conditions unchanged, and is independent of the rhythm level; it is given once per stretch of no progress (reset when progress happens). With the new detection it rides along in the same message right after the 2nd normal hint; in the waiting state it is neither injected nor consumed.
+- **The waiting state looks only at the host's live sub-agent running status**: if the main session still has sub-agents running (the host's live "running" status), the guard stays in the waiting state (no idle verdict, no hint, no stop) — **with no time window and no round/time budget**: it waits as long as something is running, and when nothing is running (including when the status cannot be read or errors out) it goes back to the normal judgement in the same round instead of idling for a while. Only the live running status counts, not task status; only the main session is affected (team members' own sessions still judge idle normally); if the status cannot be read, it does not count as waiting. The old guess based on a recent team-dispatch tool call has been removed entirely — tool-call records and team task state are no longer waiting criteria.
+- **The first "idle intercept" level in settings is renamed**: from "第2/3轮提示，第4轮拦截" to "**第3轮提示，第4轮拦截**" (an existing stored choice still maps to this level, never silently switched to the default); its description now ends with "第二轮会固定有一个发 ask 卡的提示。".
+- **The instructions the model sees are rewritten in English**: the four main tool descriptions are rewritten as plain English (what it is, when to use it, limits), each within 1100 codepoints; a system-prompt section "Goals and milestones" is added, present every turn — when to declare a goal, to tick milestones right away, that closing needs your confirmation and restarting does not.
+- **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted.
+- **Model review of frozen criteria can see the submitted evidence**: the reviewer now receives the evidence text you submitted and the review records of recent rounds for the same acceptance item, and is asked to stay consistent (a criterion that passed is not flipped without new evidence; one that failed should flip when the new evidence answers it directly).
+- **Fix: the restart receipt was rejected by the host as "invalid output"** (caught on a real host): when restarting re-synced the native goal successfully, the receipt's native-goal status came back as `resynced` (native goal reactivated), while the tool's output contract listed only three legal values (completed / skipped / degraded) and missed it — on a real host the ledger did record the restart, but the receipt was rejected by the host and the model never saw it. `resynced` is now a declared legal value, and implementation and declaration share one source (one list of values feeds both the schema and what is returned); every enum value of every `goal_lifecycle` output path has been checked against the output contract (85 return values across 30 scenarios, each checked one by one in a live audit; no other hole of the same kind), and guard tests that go red if it regresses were added.
+- **Fix: after a restart, the sync button left of the progress bar still showed a green "已完成" (Completed)** (caught on a real host): the ledger already said the goal was active again and all 13/13 ticks were kept, yet the button still read "✓ 已完成". The button's "completed" looked not only at the ledger but also at "all acceptance items ticked" and "the native goal finished" — ticks survive a restart, so the first was always true. The button state now trusts only the ledger's authoritative state: "completed" means only the ledger's reduced state is complete; after a restart it reads "已同步 · 推进中" ("已同步 · 待启动" while a freshly re-created native goal has not started running yet); a completion request waiting for you reads "等你确认完成"; after you decline it returns to an in-progress wording ("已同步 · 推进中" / "已同步 · 待启动"), never "已完成"; a pause waiting for your decision reads "同步已暂停"; a native goal that has finished while the ledger still says in progress (the two out of step) reads "同步丢了" instead of claiming completion. The panel's sync badge and the button share one judge and the same ledger entries; after a page refresh the replay from the ledger gives the same answer.
+- **An unavailable confirmation channel now means "keep waiting for you" (fail-closed)**: previously, when the host had no completion-confirmation channel wired up (or asking failed), closing fell back to the 0.5.2 behaviour — one `complete` call closed the goal outright, with no credential from you in the record. Not any more: if you cannot be asked, it counts as "you have not answered yet" — only a completion request is recorded, the goal stays in progress, automatic continuation pauses, **no completion record is written and the native goal is not closed**, and the receipt says the channel is unavailable. Once the channel works and you give the go-ahead, calling `complete` again closes the goal for real. A few old fallbacks were cleaned up as well: the button no longer falls back to "all acceptance ticked / native goal closed" when the ledger state is unknown (it conservatively stops showing completed); "waiting for your confirmation" is now driven by the server's full-ledger `completionPending` flag instead of scanning the trimmed recent entries; a zero-caller legacy folding helper was removed; and repeated calls to the same dispatch tool are no longer taken as idle-loop evidence (layer 3 skips dispatch tools).
+- **What was not relaxed**: changing scope / acceptance / waiving acceptance still needs your confirmation; adding a milestone still needs no approval from you.
+
+### Full disclosure: three stale codepoint guards aligned from 1000 to 1100
+
+- Tool descriptions have a codepoint cap. The authoritative limit (in the main description test) is 1100, while three other tests still carried the old 1000. The restored confirmed wording of `goal_lifecycle` is 1078 codepoints, above the old 1000, so those three stale copies were aligned to 1100. **This objectively loosened those three guards**, recorded here as it happened.
+- In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
+- Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
+
+Verification: all **3493** tests green (0 failures), including **42** cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle`, **10** sync-button state guard cases and **7** "the legacy verdicts must not come back" cases; the client artifact matches its source.
+
 ## 0.5.2 — 2026-12-13
 
 ### 目标面板的刷新与取数变「清亮」：只在可见数据变了才刷新

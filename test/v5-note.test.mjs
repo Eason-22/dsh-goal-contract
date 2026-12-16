@@ -39,7 +39,12 @@ const QUIET = { warn() {}, error() {}, info() {}, log() {}, debug() {} };
 
 function setup(now = () => 1_700_000_000_000) {
     const ledger = createLedger(memoryLedgerPort());
-    const defs = buildGoalToolDefinitions({ ledger, now, logger: QUIET });
+    // ★★★ t32（高-1）：没确认通道只会申请完成（先挂着）⇒ 本文件给一条会点头的通道；
+    //   需要「真的完成」的用例调用 complete 两次（第一次申请，第二次用户确认后完成）。
+    const defs = buildGoalToolDefinitions({
+        ledger, now, logger: QUIET,
+        confirmCompletion: async () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' }),
+    });
     return { ledger, defs, now };
 }
 
@@ -131,7 +136,7 @@ test('§6.4③ 非法 source ⇒ 拒收（不静默改标签）', async () => {
     assert.equal(result?.ok, false, '★ 非法 source 必须被拒');
     assert.ok(
         String(result?.message ?? '').includes('source 只能是'),
-        `★ 文案要点名四个合法值：${String(result?.message ?? '')}`,
+        `★ 文案要点名五个合法值：${String(result?.message ?? '')}`,
     );
 });
 
@@ -223,7 +228,7 @@ test('§6.4⑦ **abandon 这个动作已删除**（4 工具 13 动作里没有�
     }, exec);
     assert.equal(dropped?.ok, false, '★ abandon 已不是合法动作（明确失败，不静默当成 complete）');
     assert.ok(
-        String(dropped?.message ?? '').includes('declare / amend / complete / status'),
+        String(dropped?.message ?? '').includes('declare / amend / complete / restart / status'),
         `★ 文案要说清四个合法动作：${String(dropped?.message ?? '')}`,
     );
 });
@@ -257,6 +262,9 @@ test('§6.4⑧ complete 带 force:true ⇒ 放行，未结 note 写进执行文�
     const added = await note.execute({ action: 'add', text: '回头把导出补上', cue: CUE }, exec);
     assert.equal(added?.ok, true);
 
+    await toolOf(defs, 'goal_lifecycle').execute({
+        action: 'complete', reason: '这个理由写得够长，能过长度门槛', force: true,
+    }, exec);
     const done = await toolOf(defs, 'goal_lifecycle').execute({
         action: 'complete', reason: '这个理由写得够长，能过长度门槛', force: true,
     }, exec);
@@ -298,6 +306,8 @@ test('§3.4/F13 强制收尾 ⇒ 执行文档的「未完结事项」段**有内
         now: () => 1_700_000_000_000,
         logger: QUIET,
         execDocWriter: (goalId, content) => { written.push({ goalId, content }); return null; },
+        // t32 高-1：先申请完成、用户确认后才真的完成（见下面两次 complete 调用）。
+        confirmCompletion: async () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' }),
     });
     const exec = { agent: { session: { id: 's-v5-doc' } } };
     const declared = await toolOf(withWriter, 'goal_lifecycle').execute({
@@ -318,6 +328,9 @@ test('§3.4/F13 强制收尾 ⇒ 执行文档的「未完结事项」段**有内
     }, exec);
     assert.equal(added?.ok, true);
 
+    await toolOf(withWriter, 'goal_lifecycle').execute({
+        action: 'complete', reason: '这个理由写得够长，能过长度门槛', force: true,
+    }, exec);
     const done = await toolOf(withWriter, 'goal_lifecycle').execute({
         action: 'complete', reason: '这个理由写得够长，能过长度门槛', force: true,
     }, exec);

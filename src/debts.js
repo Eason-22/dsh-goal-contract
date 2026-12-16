@@ -310,6 +310,10 @@ export const DEBT_STATES = Object.freeze(['open', 'doing', 'done']);
  *   ★ 豁免会**留痕**（谁、什么时候、为什么都进账本），并且**可以撤销**
  *   （`reopen` 把它重新打开）。临时文件类欠账有了这条出口 ——
  *   不必非得删掉文件才能过闸。
+ *
+ * ★★ t35（低-9，名字撞车提醒）：这里的 `reopen` 是**欠账撤销清账**，
+ *   与**目标**那边的 `restart`（恢复目标）**不是一件事** —— 两个词都叫「再来一次」，
+ *   但一个开的是一条欠账、一个开的是整个目标。改这里之前先看清自己在改哪一条。
  */
 export const DEBT_SETTLE_ACTIONS = Object.freeze(['done', 'doing', 'reopen', 'waive']);
 

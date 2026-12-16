@@ -127,6 +127,15 @@ function fakeAgents(rootIds = ['s1']) {
 
 /** 一次工具调用所属的会话（goalId = 会话 id）。 */
 const EXEC = { agent: { session: { id: 's1' } } };
+// ★★★ t32（高-1）：确认通道没接上时 complete 只申请完成（fail-closed：先挂着等你）。
+//   本文件这些用例测的是「完成以后」的别的事 ⇒ 给一条会点头的通道，并走「申请 → 再调一次（已确认）」两步。
+const CONFIRM_OK = async (request) => ({
+  confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' + String(request?.reason ?? ''),
+});
+const completeConfirmed = async (tool, args, exec) => {
+  await tool.execute(args, exec);      // 第一次：申请完成（写 pending 申请，等你确认）
+  return tool.execute(args, exec);      // 第二次：你点头后再调 ⇒ 才真的完成
+};
 
 test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被宿主静默拒掉）', () => {
   const ledger = createLedger(memoryLedgerPort());
@@ -1298,7 +1307,7 @@ test('★ goal_complete：完成 → 账本多一条 complete 记录 + goals.com
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   assert.ok(completeTool, 'goal_complete 要在工具表里');
   assert.equal(GOAL_TOOL_NAMES.includes('goal_complete'), false, '★ goal_complete 已彻底下线（第十组：合并进 goal_lifecycle）');
@@ -1307,7 +1316,8 @@ test('★ goal_complete：完成 → 账本多一条 complete 记录 + goals.com
   // 声明时联动已经建好 / 改过原生目标 → 记下它**当下**的修订号（complete 要用它）。
   const revisionBefore = goals.current.revision;
 
-  const result = await completeTool.execute({ action: 'complete', reason: '面板做完了，验收全部通过', summary: '五个用例全绿' },
+  const result = await completeConfirmed(completeTool,
+    { action: 'complete', reason: '面板做完了，验收全部通过', summary: '五个用例全绿' },
     EXEC,
   );
   assert.equal(result.ok, true);
@@ -1346,7 +1356,7 @@ test('★ goal_complete：还没有目标 → 不调 goals.complete（如实说�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
 
   const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
@@ -1364,12 +1374,12 @@ test('★ goal_complete：重复完成 → 不重复调 goals.complete（也不�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
-  const first = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  const first = await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal(first.ok, true);
   const afterFirst = (await ledger.history('s1')).length;
 
@@ -1385,7 +1395,7 @@ test('★ goal_complete：reason 为空 → 拒绝，不写账本、不碰原生
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
@@ -1406,12 +1416,12 @@ test('★ goal_complete：原生目标服务不可用 → 照样记完成，但�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals: null, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
-  const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  const result = await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal(result.ok, true, '看板的完成记录照样写');
   assert.equal(result.state, 'complete');
   assert.equal(result.degraded, true, '原生侧失败必须标 degraded');
@@ -1426,13 +1436,13 @@ test('★ goal_complete：子代理会话 → 原生侧 skipped（如实说，�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(['root-1']), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const memberExec = { agent: { id: 'member-1' } };
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, memberExec);
 
-  const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, memberExec);
+  const result = await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, memberExec);
   assert.equal(result.ok, true);
   assert.equal(result.native.status, 'skipped', '子代理会话不碰原生目标');
   assert.equal(result.native.reason, 'not-root-agent');
@@ -1449,12 +1459,12 @@ test('★ 重新开工：完成后 goal_lifecycle / goal_amend → 状态回到 
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   const amendTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
-  await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal((await ledger.state('s1')).state, 'complete');
 
   // 重新开工 → 状态回到进行中，账本里**留了这条记录**。
@@ -1473,7 +1483,7 @@ test('★ 完成后闸判定不变：契约还在，allow 内的写操作照旧�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals: fakeGoals(), agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['C:/work/src/**'], deny: ['C:/work/dist/**'] },
@@ -1487,7 +1497,7 @@ test('★ 完成后闸判定不变：契约还在，allow 内的写操作照旧�
   });
   assert.equal(evaluateAction({ contract: contractBefore, action }).verdict, 'ok', '完成前：allow 内放行');
 
-  await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal((await ledger.state('s1')).state, 'complete', '状态是已完成');
 
   // ★ 完成后：契约四段一个字没改 → 闸的输入没变 → 判定也不变（照旧放行）。
@@ -1530,9 +1540,12 @@ test('★ goal_complete 的工具契约：严格模式 + 新增字段全部写�
     assert.ok(field in completeTool.output.schema.properties, `输出 schema 里必须声明 ${field}`);
   }
   assert.deepEqual(completeTool.output.schema.properties.state.enum, [...GOAL_STATES]);
+  // ★★★ 0.5.3（真机修复 t23）：restart 在原生目标重同步成功时返回 `native.status='resynced'` ——
+  //   enum 以前只抄了 complete 那一路的三个值 ⇒ 宿主判 invalid output。现在四个值都要在
+  //   （权威清单 = tools.js 的 NATIVE_GOAL_OUTPUT_STATUSES，schema 直接展开它）。
   assert.deepEqual(
     completeTool.output.schema.properties.native.properties.status.enum,
-    ['completed', 'skipped', 'degraded'],
+    ['completed', 'skipped', 'degraded', 'resynced'],
   );
   assert.equal(completeTool.output.schema.properties.native.additionalProperties, false);
   // ★★★ t191（R4）：输入不许出现 goalId（模型不能指定目标）；**输出必须声明** goalId
@@ -3807,20 +3820,22 @@ test('★★★ t129：工具文案不许说「appendMilestones 不需要问用�
     const defs = buildGoalToolDefinitions({ ledger, logger, now: () => 1700000000000, downgradeApproved: async () => false });
     const goal = defs.find((one) => one.name === 'goal_lifecycle');
     assert.ok(goal, '★ goal_lifecycle 必须真的在工具表里');
-    // ★ 工具描述 = 模型每一轮都看得见的那份文案。
+    // ★ 工具描述 = 模型每一轮都看得见的那份文案（★ 2026-12-15 t17：改成用户确认的英文稿）。
     const description = String(goal.description ?? '');
-    assert.match(description, /改范围 \/ 验收要用户批准/u, '★ 工具描述要写清「改范围 / 验收要用户批准」');
+    assert.match(description, /Changing scope or acceptance needs user approval/u,
+        '★ 工具描述要写清「改范围 / 验收要用户批准」（英文等价句）');
     // ★ 参数说明（紧贴着 appendMilestones 那个参数的那份）才放「追加验收 = 改验收」。
-    //   ★ 不许塞进工具 description —— goal_lifecycle 的 description 有 700 码点硬预算
+    //   ★ 不许塞进工具 description —— goal_lifecycle 的 description 有码点硬预算（语言换算后 1000）
     //   （test/lane-execdoc-write.test.mjs），塞进去就会把那个守卫顶爆。
     const appendText = String(goal.parameters?.properties?.appendMilestones?.description ?? '');
     assert.match(appendText, /追加验收/u, '★ appendMilestones 的参数说明要写清「追加验收 = 改验收」');
     assert.match(appendText, /批准/u, '★ appendMilestones 的参数说明要写清「照样要用户批准」');
     assert.match(appendText, /confirmReplace/u, '★ 参数说明要写清它与 confirmReplace 的区别（只加不删 ⇒ 不用 confirmReplace）');
-    // ★ 工具描述有 700 码点硬预算 —— 这次不许把它塞爆（另一个守卫会拦，但别靠那个兜底）。
+    // ★ 工具描述有码点硬预算（英文语言换算后的上限：t17 1000 ⇒ t31 1100，与
+    //   test/tool-descriptions.test.mjs 的 MAX_CODEPOINTS 同一把尺）—— 这次不许把它塞爆。
     assert.ok(
-        Array.from(description).length <= 700,
-        `★ goal_lifecycle 的 description 有 ${Array.from(description).length} 码点，超过 700`,
+        Array.from(description).length <= 1100,
+        `★ goal_lifecycle 的 description 有 ${Array.from(description).length} 码点，超过 1100`,
     );
 });
 
@@ -4440,12 +4455,20 @@ test('★★★ t147 F5/F6：add 的批准口径与 approvedBy 文案不许自�
   });
   const milestone = defs.find((one) => one.name === 'goal_milestone');
   const toolText = String(milestone.description ?? '');
-  // ★ 实现是「任何 add 都要批准」⇒ 文案不许再说「带验收条目就要用户批准」
+  // ★★★ B+C（2026-12-13 用户拍板）：实现是「**add 不用等批准**」⇒ 文案不许再说「add 要批准」，
+  //   也不许留「带验收条目就要用户批准」这种旧口径（两套说法并存 = 口径分叉）。
   assert.doesNotMatch(toolText, /带验收条目就要用户批准/u, `★★ 文案不许再与实现矛盾：${toolText}`);
-  assert.match(toolText, /任何 add 都要用户批准/u, '★★ 要写准：任何 add 都要批准');
+  assert.doesNotMatch(toolText, /任何 add 都要用户批准/u, `★★ 文案不许再留旧口径（add 已不用等批准）：${toolText}`);
+  // ★ t17：英文确认稿的等价句 ——「新增里程碑只要 title，不用用户批准」。
+  assert.match(
+    toolText,
+    /Adding a milestone needs only title \(workItemId and acceptance are optional\), with no user approval\./u,
+    '★★ 要写准：add 不用等批准（英文确认稿逐字）',
+  );
   const acceptanceText = String(milestone.parameters?.properties?.acceptance?.description ?? '');
   assert.doesNotMatch(acceptanceText, /带验收条目 = 新增一条验收承诺 ⇒ 要用户批准/u, '★ 参数说明同样不许留旧口径');
-  assert.match(acceptanceText, /任何 add 都要用户批准/u, '★ 参数说明要写准');
+  assert.doesNotMatch(acceptanceText, /任何 add 都要用户批准/u, '★ 参数说明不许再留旧口径（add 已不用等批准）');
+  assert.match(acceptanceText, /add 不用等批准/u, '★ 参数说明要写准');
 
   // ★ approvedBy 那段：前半句「你填的不算」与后半句「填进 approvedBy 再来」不许并存
   const approvedText = String(milestone.parameters?.properties?.approvedBy?.description ?? '');
@@ -5261,8 +5284,11 @@ test('★★★ t184 F5：goal_milestone 的说明要与实现对齐（judge=mod
   const description = defs.find((one) => one.name === 'goal_milestone').description;
   assert.doesNotMatch(description, /声明了判据（checks \/ judge）时/u,
     '★★ 说明不许承诺「声明了 judge 就免证据」（judge=model 仍要 evidence）');
-  assert.match(description, /judge=model/u, '★★ 说明必须写清 judge=model 仍要交 evidence');
-  assert.match(description, /machine\/human/u, '★★ 说明必须写清免证据的判据（judge 是 machine/human）');
+  // ★ t17：英文确认稿的等价句 —— 有冻结判据按冻结判据判；没有冻结判据就必须交 evidence。
+  assert.match(description, /Judge by the frozen checks when present; without frozen checks you must supply evidence/u,
+    '★★ 说明必须写清「有冻结判据按冻结判据判；没有冻结判据就要交 evidence」（英文确认稿逐字）');
+  assert.match(description, /how to write it is in the parameter description/u,
+    '★★ 说明必须把「怎么写 evidence」指向参数说明（参数说明里仍有 judge=model 的旧口径）');
   // ★ 参数表里那一段也要对齐（模型读参数说明的时间不比读 description 少）。
   const milestoneParam = defs.find((one) => one.name === 'goal_milestone').parameters.properties.milestone;
   assert.match(String(milestoneParam?.description ?? ''), /judge=model/u,
@@ -5438,8 +5464,12 @@ test('★★★ t191 N1：证据规则写成一条（三处同源）· 形状A j
   // ① **三处文案说的是同一条规则**（工具说明 / milestone 参数说明 / 收尾闸的拒绝文案）。
   const tool = defs.find((one) => one.name === 'goal_milestone');
   const RULE_MARK = '要交 evidence ⇔ 这条没有冻结判据';
-  assert.match(tool.description, new RegExp(RULE_MARK, 'u'),
-    '★★ 工具说明必须写清那条唯一规则');
+  // ★ t17：工具说明换成英文确认稿 ⇒ 用它的英文等价句断言「同一条规则」。
+  assert.match(
+    tool.description,
+    /Judge by the frozen checks when present; without frozen checks you must supply evidence \(how to write it is in the parameter description\)\./u,
+    '★★ 工具说明必须写清那条唯一规则（英文确认稿：有冻结判据按冻结判据判；没有就必须交 evidence）',
+  );
   assert.match(String(tool.parameters.properties.milestone?.description ?? ''), new RegExp(RULE_MARK, 'u'),
     '★★ milestone 参数说明必须写同一条规则');
   // ★ 旧的两句**都不许再出现**（它们与实现相反 ⇒ 照做的模型必被拒）。
@@ -5694,8 +5724,12 @@ test('★★★ t191：rubric-only 的指引写清「按规则不用交，但评
   const exec = { agent: { session: { id: 't191-honest' } } };
   const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
   const tool = defs.find((one) => one.name === 'goal_milestone');
-  assert.match(tool.description, /评审员.*机器输出.*判得过/u,
-    '★★ 工具说明也要带上这句诚实提示');
+  // ★ t17：工具主描述换成英文确认稿（不再带这句中文诚实提示）；它仍在**参数说明**里
+  //   （milestone 参数的 description 仍拼着同一条规则常量 EVIDENCE_REQUIRED_SENTENCE）⇒ 断言改看那一份。
+  assert.match(String(tool.parameters.properties.milestone?.description ?? ''), /评审员.*机器输出.*判得过/u,
+    '★★ 参数说明（milestone 参数）也要带上这句诚实提示');
+  assert.match(tool.description, /without frozen checks you must supply evidence/u,
+    '★★ 英文主描述必须写清「没有冻结判据就必须交 evidence」');
   await call('goal_lifecycle', {
     action: 'declare',
     objective: 't191：诚实口径也要进收尾闸',

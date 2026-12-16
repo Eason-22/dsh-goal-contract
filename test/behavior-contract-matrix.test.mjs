@@ -52,9 +52,9 @@ import { toolStatusSets } from './_mechanism-scan.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 
-/** 施工总纲 §4：4 个工具 × 13 个动作。 */
+/** 施工总纲 §4：4 个工具 × 14 个动作（0.5.3 起 goal 多一条 restart）。 */
 const EXPECTED_SURFACE = Object.freeze({
-    goal_lifecycle: ['declare', 'amend', 'complete', 'status'],
+    goal_lifecycle: ['declare', 'amend', 'complete', 'restart', 'status'],
     goal_milestone: ['add', 'accept', 'waive', 'list'],
     goal_note: ['add', 'list', 'settle'],
     goal_ask: ['ask', 'void'],
@@ -181,13 +181,16 @@ const MATRIX = [
     },
     {
         id: 'goal_lifecycle/complete/成功',
-        tool: 'goal_lifecycle', action: 'complete', path: '成功', env: 'default',
+        tool: 'goal_lifecycle', action: 'complete', path: '成功', env: 'confirmed',
         setup: [
             ['goal_lifecycle', {
                 action: 'declare', objective: '收尾那条路',
                 milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
             }],
             ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            // ★★★ t32（高-1）：没有确认通道只能「申请完成」（fail-closed）⇒ 先把申请挂出来，
+            //   再由本格的 complete 带着「用户已点头」的答复真的收尾。
+            ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
         ],
         args: { action: 'complete', reason: '收尾：验收条目都判完了' },
         expect: {
@@ -231,6 +234,68 @@ const MATRIX = [
                 ['debts', /还有 1 条欠账没清/u],
                 ['message', /还有 1 条欠账没清/u],
             ],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ 0.5.3（第二块）：**complete 只算「申请完成」** —— 还没有人答复 ⇒ 不是完成。
+        //   ★ 这一格钉住那条**真实返回路径**（status='pending_confirmation'）。
+        id: 'goal_lifecycle/complete/申请完成·等确认',
+        tool: 'goal_lifecycle', action: 'complete', path: '申请完成·等确认', env: 'pending-confirm',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+        ],
+        args: { action: 'complete', reason: '收尾：验收条目都判完了' },
+        expect: {
+            status: 'pending_confirmation', ok: true,
+            critical: [['message', /申请完成/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ 0.5.3（第二块）：**用户说还没完** ⇒ 目标继续进行中（没有完成记录）。
+        // ★★★ 第五轮（R4-F3）：reject 也绑定「这一次申请」（答复时刻必须晚于最近一次申请）
+        //   ⇒ 这一格先走一步「申请完成」（setup 里那次 complete），用户**之后**说「还没完」，
+        //   这一格自己的 complete 才是「拒绝·用户说还没完」那条真实返回路径。
+        id: 'goal_lifecycle/complete/拒绝·用户说还没完',
+        tool: 'goal_lifecycle', action: 'complete', path: '拒绝·用户说还没完', env: 'declined',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            ['goal_lifecycle', { action: 'complete', reason: '第一次：申请完成（等用户确认）' }],
+        ],
+        args: { action: 'complete', reason: '收尾：验收条目都判完了' },
+        expect: {
+            status: 'completion_declined', ok: true,
+            critical: [['message', /继续进行中/u]],
+            mustNot: [/验收条件/u],
+        },
+    },
+    {
+        // ★★★ 0.5.3（第二块）：**恢复**（免用户确认；已打勾的进度一条不丢）。
+        id: 'goal_lifecycle/restart/成功',
+        tool: 'goal_lifecycle', action: 'restart', path: '成功', env: 'confirmed',
+        setup: [
+            ['goal_lifecycle', {
+                action: 'declare', objective: '收尾那条路',
+                milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+            }],
+            ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            // ★ 先收尾（t32 高-1：第一次申请完成；第二次带用户已点头的答复 ⇒ 真的完成），再恢复。
+            ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
+            ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
+        ],
+        args: { action: 'restart', reason: '还有活没干完，重新开工' },
+        expect: {
+            status: 'ok', ok: true,
+            critical: [['message', /恢复为「进行中」/u]],
             mustNot: [/验收条件/u],
         },
     },
@@ -335,16 +400,22 @@ const MATRIX = [
         },
     },
     {
-        id: 'goal_milestone/add/拒绝·没批准',
-        tool: 'goal_milestone', action: 'add', path: '拒绝·没批准', env: 'no-approval',
+        // ★★★ B+C（2026-12-13 用户拍板）：**新增里程碑不再走宿主批准闸** ——
+        //   这一格现在**必须成功**（没有批准也要落账）；删 / 改 / 降级的闸原样不动
+        //   （下面「waive / 拒绝·没批准」那一格仍然要红）。
+        id: 'goal_milestone/add/成功·没批准也落账',
+        tool: 'goal_milestone', action: 'add', path: '成功·没批准也落账', env: 'no-approval',
         setup: [['goal_lifecycle', {
             action: 'declare', objective: '把导出功能做完',
             milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
         }]],
         args: { action: 'add', title: '里程碑二' },
         expect: {
-            status: 'error', ok: false,
-            critical: [['message', /需要用户批准/u]],
+            status: 'milestone_added', ok: true,
+            critical: [
+                ['message', /已新增里程碑/u],
+                ['nextStep', /下一步：判这条里程碑下面的验收条目/u],
+            ],
             mustNot: [/验收条件/u],
         },
     },
@@ -643,6 +714,14 @@ const RENDER_WHITELIST = [
     { cell: 'goal_lifecycle/amend/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
     { cell: 'goal_lifecycle/complete/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
     { cell: 'goal_lifecycle/complete/成功', key: 'state', why: '收尾后的状态名：render 已用「目标已标记完成」表达' },
+    // ★★★ 0.5.3（第二块）：申请完成 / 用户说还没完 / 恢复 —— 三格的状态名与条目类型
+    //   同样由 render 的中文表达（枚举字面量不必出现在文本里）。
+    { cell: 'goal_lifecycle/complete/申请完成·等确认', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/complete/申请完成·等确认', key: 'state', why: '申请完成时目标仍是「进行中」：render 已用中文说明' },
+    { cell: 'goal_lifecycle/complete/拒绝·用户说还没完', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/complete/拒绝·用户说还没完', key: 'state', why: '用户说还没完时目标仍是「进行中」：render 已用中文说明' },
+    { cell: 'goal_lifecycle/restart/成功', key: 'kind', why: '账本条目类型：render 已用中文说明这一档（枚举字面量不必出现在文本里）' },
+    { cell: 'goal_lifecycle/restart/成功', key: 'state', why: '恢复后目标是「进行中」：render 已用「目标已恢复为「进行中」」表达' },
     { cell: 'goal_lifecycle/status/成功', key: 'message', why: 'render 把 message 拆成分行口径（完成度 / 明细 / 下一步），不是逐字照抄' },
     { cell: 'goal_lifecycle/status/成功', key: 'doneBasis', why: '计数口径的**说明**：render 的完成度行只给数字，口径说明在 message 里' },
     { cell: 'goal_lifecycle/status/成功', key: 'percentBasis', why: '百分比口径说明：与 doneBasis 同理，只在 message 里' },
@@ -740,6 +819,22 @@ function makeEnv(kind) {
         userSpokeAtLookup: () => (kind === 'no-approval' ? 0 : Date.now()),
         // 结算写入器：'no-writer' 那一档**不注入** ⇒ 走「作废没有落账」那条路。
         ...(kind === 'no-writer' ? {} : { appendPendingSettle: () => true }),
+        // ★★★ 0.5.3（第二块）：**「完成确认」通道**的三档（0.5.3 起 complete 只算「申请完成」）。
+        //   · 'pending-confirm' —— 还没有人答复 ⇒ 只发起申请（目标仍在进行中）；
+        //   · 'declined'        —— 用户说还没完 ⇒ 目标继续进行中；
+        //   · 'confirmed'       —— 用户点头了 ⇒ 真的收尾。
+        //   ★ 别的档位**不注入**这条通道 ⇒ fail-closed：只能申请完成、目标先挂着等你（t32 高-1 起不再直接结案）。
+        ...(['pending-confirm', 'declined', 'confirmed'].includes(kind)
+            ? {
+                // ★★★ 第五轮（R4-F3）：approve / reject 都要晚于最近一次申请才作数 ⇒ 这里的答复时刻取
+                //   「现在 + 60 秒」（表示用户是在申请挂出之后才说的；同毫秒会被严格 `>` 判成「申请之前」）。
+                confirmCompletion: async () => (kind === 'confirmed'
+                    ? { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' }
+                    : (kind === 'declined'
+                        ? { confirmed: false, rejected: true, at: Date.now() + 60_000, quote: '还没完', question: '要收尾吗？' }
+                        : { confirmed: false, rejected: false, at: 0, quote: '', question: '' })),
+            }
+            : {}),
     });
     return { defs, byName: new Map(defs.map((one) => [one.name, one])), ledger };
 }
@@ -798,6 +893,14 @@ const CALL_SHAPE = /(?<![\w-])(goal|milestone|note|ask)\s*\(\s*(?:\{|action\b)/g
  */
 const SHORT_NAME = /(?<![\w-])(goal|milestone|note|ask)(?![\w-])/g;
 const TOOL_CONTEXT = /(?:工具|入口|description)/;
+/**
+ * ★★ 2026-12-15（t17）：四条主描述换成英文确认稿之后，goal / milestone / note / ask 是**普通英文词**
+ *   （"a milestone", "a goal", "a note"）—— 不是把短名当工具名用。
+ *   ⇒ 「短名后面跟着工具语境」这条只在**中文提示词语境**里判（文本里有中文才判）；
+ *     纯英文文本不按这条误报。真·伪入口（短名调用形状 / 注册名.动作 / 中文动词+短名）
+ *     仍三种语言都抓（CALL_SHAPE / DOTTED_ACTION / VERB_SHORT_NAME 一条都没动）。
+ */
+const CJK_CHAR = /[\u3400-\u9fff]/u;
 /** 检测 ③：中文动词 + 短名（「用 milestone 勾上」这种拿它当工具用的写法）。 */
 const VERB_SHORT_NAME = /(?:用|调|调用|走|改用|请用|换成)\s*[`'"]?(goal|milestone|note|ask)(?![\w-])/g;
 /** 检测 ④：注册名 + 点号 + 动作名（`goal_note.list` 这种伪入口）。 */
@@ -835,6 +938,8 @@ function findTextZoneHits(text, where) {
     }
     for (const m of text.matchAll(SHORT_NAME)) {
         if (isLegitimateShortName(text, m.index, m[0].length)) continue;
+        // ★ t17：英文稿里短名是普通英文词 ⇒ 纯英文文本不走这条中文语境的「短名+工具语境」判据。
+        if (!CJK_CHAR.test(text)) continue;
         const after = text.slice(m.index + m[0].length).replace(/^[`'"“”\s]{0,3}/u, '');
         if (TOOL_CONTEXT.test(after)) {
             hits.push({ where, why: `短工具名「${m[0]}」后面跟着工具语境`, text: m[0] });
@@ -930,7 +1035,37 @@ test('★★★ t195：行为契约矩阵（4 工具 × 13 动作 × 每条真�
     assert.ok(cells.length >= MATRIX.length, '★ 矩阵格子必须都真跑过（不许跳过）');
 });
 
-test('★★★ t195：矩阵**必须覆盖 13 个对外动作 + N 条负例格**（漏一个动作 = 那个面没人量）', () => {
+test('★★★ B+C：goal_milestone(action:"add") 没有用户批准也**直接落账**（里程碑真的多了一条）', async () => {
+    // ★ 为什么单独一格：矩阵那一格只验回执（status / ok / 关键信息），
+    //   这一格验**账本** —— 「回执说加上了」不等于「账本里真多了一条」。
+    const goalId = 't195-milestone-add-no-approval';
+    const { byName, ledger } = makeEnv('no-approval');
+    const exec = { agent: { session: { id: goalId } }, callId: 'call-t195-add' };
+    const declared = await byName.get('goal_lifecycle').execute({
+        action: 'declare',
+        objective: '把导出功能做完',
+        milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
+    }, exec);
+    assert.equal(declared.ok, true, '★ 前置：契约要先立起来');
+    const before = (await ledger.read(goalId))?.milestones ?? [];
+    assert.equal(before.length, 1, '★ 前置：契约里先有一条里程碑');
+
+    const added = await byName.get('goal_milestone').execute({ action: 'add', title: '里程碑二' }, exec);
+    assert.equal(added.ok, true, `★ 没有用户批准时新增里程碑也要成功（实际：${added?.message ?? added?.error ?? ''}）`);
+    assert.equal(added.status, 'milestone_added', '★ status 必须是 milestone_added');
+
+    const after = (await ledger.read(goalId))?.milestones ?? [];
+    assert.equal(after.length, before.length + 1, '★ 里程碑清单必须真的多了一条');
+    assert.equal(String(after[after.length - 1]?.title ?? ''), '里程碑二', '★ 多出来的那条就是刚加的');
+    // ★ 留痕不许断：撤掉的是「闸」，不是「审计链」—— 账本里必须有这次修订。
+    const history = await ledger.history(goalId);
+    assert.ok(
+        history.some((entry) => entry?.kind === 'amend'),
+        '★ 新增里程碑必须写一条 amend 记录（撤掉的是批准闸，不是留痕）',
+    );
+});
+
+test('★★★ t195：矩阵**必须覆盖 14 个对外动作 + N 条负例格**（漏一个动作 = 那个面没人量）', () => {
     const covered = new Set(MATRIX.map((cell) => `${cell.tool}/${cell.action}`));
     const expected = [];
     for (const [tool, actions] of Object.entries(EXPECTED_SURFACE)) {
@@ -939,12 +1074,12 @@ test('★★★ t195：矩阵**必须覆盖 13 个对外动作 + N 条负例格*
     // ★★★ t218（F4）：读数是「**13 个对外动作 + N 条负例格**」——
     //   以前笼统写「13/14 个动作」，把「动作」与「返回路径格子」混成一个数了。
     const negativeCells = MATRIX.filter((cell) => !cell.path.startsWith('成功') && cell.path !== '空会话');
-    console.log(`  ✔ t218 读数：13 个对外动作 / ${MATRIX.length} 格（其中负例路径 ${negativeCells.length} 格）`);
-    assert.equal(expected.length, 13, '★ 对外就是 13 个动作（负数格不算动作）');
+    console.log(`  ✔ t218 读数：14 个对外动作 / ${MATRIX.length} 格（其中负例路径 ${negativeCells.length} 格）`);
+    assert.equal(expected.length, 14, '★ 对外就是 14 个动作（负数格不算动作）');
     assert.deepEqual(
         expected.filter((one) => !covered.has(one)),
         [],
-        '★ 13 个动作每个都必须在矩阵里有格子（漏掉的动作 = 没验到）',
+        '★ 14 个动作每个都必须在矩阵里有格子（漏掉的动作 = 没验到）',
     );
     // ★ 还要覆盖**每条真实返回路径**：成功 / 拒绝 / 读失败 / 空会话 / 无待答。
     const paths = new Set(MATRIX.map((cell) => cell.path));
@@ -1220,6 +1355,485 @@ const SHORT_NAME_EXEMPTIONS = Object.freeze([
 ]);
 
 /**
+ * ★★★ B+C（2026-12-13 用户拍板）：**「新增里程碑要用户批准」这套旧口径 0 处**。
+ *
+ * ★ 为什么要有这把尺：撤掉 add 的闸以后，**模型可见的引导文案**如果还写着
+ *   「新增里程碑 ⇒ 要用户批准 / 一律要用户批准」，模型照样每回合先问一句 ——
+ *   闸撤了、行为没变 ⇒ 这次改动等于白做（正是 C 要治的那个病）。
+ * ★ 扫**活文案**（字符串字面量），注释里的历史留痕不算（口径与 M5 那把尺一致）。
+ *
+ * ★★★ t5（F1）：**从「4 条逐字短语」升级为「同义规则」** ——
+ *   原来的 4 条短语只能抓到那 4 句**逐字**写法；审查真机发现了一个**变体**：
+ *   `goal_ask` 正文里写「③ 方案要用户**拍板**才能开工（改范围 / 验收、**新增里程碑**、豁免验收条目）」
+ *   —— 逐字短语一条都不匹配，但意思**一样**（把新增里程碑算进「要用户拍板」）。
+ *   ⇒ 现在的判据是**同义规则**：活文案**同一句**里同时出现
+ *   「说的是 add / 新增里程碑」与「要用户批准 | 点头 | 拍板」⇒ 判命中。
+ *   （新口径「新增里程碑**不用等批准**」带否定式 ⇒ 豁免。）
+ *   ★ 逐字短语那 4 条**也留着**（同义规则抓不到「句子里压根没提 add」的那种）——
+ *     两条是**并集**：同义规则抓变体，逐字短语兜住剩下的。
+ */
+const STALE_ADD_APPROVAL_PHRASES = Object.freeze([
+    '一律要用户批准',
+    '带验收条目要用户批准',
+    '新增里程碑 = 新增一条验收承诺 ⇒ 要用户点头',
+    '任何 add 都要用户批准',
+]);
+
+/** 「说的是 add / 新增里程碑」的中文说法（同一句里出现任一个即算「这一句在说它」）。 */
+const ADD_SUBJECT_TERMS = Object.freeze([
+    '新增里程碑',
+    '新增一条里程碑',
+    '加一条里程碑',
+    '新增一条验收承诺',
+    '加一条验收承诺',
+]);
+/**
+ * 裸 token `add`（`action:"add"` / `**add**` / ` add `）—— 指的也是「add 这一路」。
+ *
+ * ★ 连字符不算边界（`add-to-contract` 是**面板审批卡**的另一个选项，不是里程碑 add）
+ *   —— 不然面板那张卡的文案会被误判成旧口径。
+ */
+const ADD_SUBJECT_TOKEN = /(?<![A-Za-z-])add(?![A-Za-z-])/u;
+/** ★ t8：同一条规则的可全局匹配版（要拿匹配位置）。 */
+const ADD_SUBJECT_TOKEN_G = /(?<![A-Za-z-])add(?![A-Za-z-])/gu;
+/**
+ * ★★★ t8（F1）：**要求词表扩到本仓真实句式**。
+ *
+ * ★ 为什么必须扩：t5 的 `APPROVAL_DEMAND = /批准|点头|拍板|要用户/` 太窄 ——
+ *   本仓**自己的历史旧文案**就是这个句式（旧 rules.js 与 docs/implementation-notes.md:320
+ *   都是「新增里程碑 = 新增一条验收承诺 ⇒ 要用户点头（**先问一句，用户答应了再调**）」），
+ *   而 docs 那份旧口径还开着单没改 ⇒ 下一个人照着它改回来，守卫抓不到 ⇒
+ *   C 的新口径被静默撤回（正是这次要治的病）。
+ * ★ 所以这里补上本仓真实用过的那些要求词：先问 / 问一句 / 问用户 / 要问 / 答应 / 同意 /
+ *   等用户 / 用户答复 / 等回复 / 再调。
+ */
+const APPROVAL_DEMAND_TERMS = Object.freeze([
+    '批准',
+    '点头',
+    '拍板',
+    '要用户',
+    // ★ t8：下面这批是本仓历史旧文案里的真实句式（docs/implementation-notes.md:320 那句就是这个形状）。
+    '先问',
+    '问一句',
+    '问用户',
+    '要问',
+    '答应',
+    '同意',
+    '等用户',
+    '用户答复',
+    '等回复',
+    '再调',
+]);
+
+/** t5 那一版（窄）的要求词表 —— 留着是为了**证明这把尺的升级不是摆设**。 */
+const APPROVAL_DEMAND_NARROW = Object.freeze(['批准', '点头', '拍板', '要用户']);
+
+/**
+ * 否定式（新口径：明说「不用批准」⇒ 允许）。
+ *
+ * ★★★ t8（F2 ②）：**否定式只豁免它所否定的那一个要求词**（不再整句豁免）——
+ *   旧写法是「整句里有否定式 ⇒ 整句放行」，于是
+ *   『★ 新增里程碑不用等批准，但加之前要用户点头。』这种**自相矛盾**的句子被放过。
+ *   现在的做法：看要求词**前面**那一点上下文里有没有否定式；
+ *   否定式与要求词之间若夹着别的要求词（说明那个否定式管的是别的词）⇒ 不豁免。
+ */
+const NEGATION_MARKERS = Object.freeze([
+    '不用',
+    '不需要',
+    '无需',
+    '不必',
+    '无须',
+    '不许',
+    '不再',
+    '别',
+]);
+
+/** 句界：否定式**不许**跨过它（跨句的否定式管不到下一个要求词）。 */
+const CLAUSE_BREAK = /[。；！？，,、\n]/u;
+
+/**
+ * 这个要求词**是不是被否定式管住了**？
+ *
+ * @param {string} text 整条消息（已去掉 markdown 粗体标记）。
+ * @param {number} at 要求词出现的位置。
+ * @param {string} term 这个要求词。
+ * @returns {boolean} true = 被否定（豁免）。
+ */
+function isNegatedDemand(text, at, term) {
+    const window = text.slice(Math.max(0, at - 14), at);
+    // ★ 跨了句界 ⇒ 前面的否定式管不到它。
+    if (CLAUSE_BREAK.test(window)) return false;
+    for (const marker of NEGATION_MARKERS) {
+        const m = window.lastIndexOf(marker);
+        if (m < 0) continue;
+        const between = window.slice(m + marker.length);
+        // 否定式与要求词之间夹太多字 ⇒ 管的不是这个要求词。
+        if (between.length > 5) continue;
+        // ★ 中间若夹着**别的**要求词 ⇒ 那个否定式管的是别的词 ⇒ 本词不算被否定
+        //   （这正是 t8（F2 ②）要的：『不用等批准，但要用户点头』仍判命中）。
+        if (APPROVAL_DEMAND_TERMS.some((one) => one !== term && between.includes(one))) continue;
+        return true;
+    }
+    return false;
+}
+
+/**
+ * 扫一份源码里的**字符串字面量**（带位置）。
+ *
+ * ★ 与 {@link stringLiteralsOf} 的区别：那个只给内容（给 M5 旧词守卫用），
+ *   这个给**位置**（给 t8 的「消息分组」用 —— 要知道两个字面量之间隔着什么）。
+ *
+ * @param {string} text 源码。
+ * @returns {{body: string, start: number, end: number}[]} 字面量（按出现顺序）。
+ */
+function stringLiteralSpansOf(text) {
+    const spans = [];
+    let state = 'code';
+    let buf = '';
+    let start = -1;
+    let prev = '';
+    let i = 0;
+    while (i < text.length) {
+        const ch = text[i];
+        const next = text[i + 1];
+        if (state === 'code') {
+            if (ch === '/' && next === '/') { state = 'line'; i += 2; continue; }
+            if (ch === '/' && next === '*') { state = 'block'; i += 2; continue; }
+            // ★ 正则字面量：里面可能有引号（不当作字符串开始）—— 少了这一步，
+            //   遇到 `/'/` 这种就会把后面的代码当成字符串，扫出**假的字面量**。
+            if (ch === '/' && (prev === '' || '(,=:[!&|?{};+-*%~^<>'.includes(prev))) {
+                state = 'regex';
+                i += 1;
+                continue;
+            }
+            if (ch === "'") { state = 'single'; buf = ''; start = i; i += 1; continue; }
+            if (ch === '"') { state = 'double'; buf = ''; start = i; i += 1; continue; }
+            if (ch === '`') { state = 'template'; buf = ''; start = i; i += 1; continue; }
+            if (!/\s/u.test(ch)) prev = ch;
+            i += 1;
+            continue;
+        }
+        if (state === 'line') {
+            if (ch === '\n') state = 'code';
+            i += 1;
+            continue;
+        }
+        if (state === 'block') {
+            if (ch === '*' && next === '/') { state = 'code'; i += 2; continue; }
+            i += 1;
+            continue;
+        }
+        if (state === 'regex') {
+            if (ch === '\\') { i += 2; continue; }
+            if (ch === '[') { state = 'regexClass'; i += 1; continue; }
+            if (ch === '/') { state = 'code'; prev = '/'; i += 1; continue; }
+            i += 1;
+            continue;
+        }
+        if (state === 'regexClass') {
+            if (ch === '\\') { i += 2; continue; }
+            if (ch === ']') state = 'regex';
+            i += 1;
+            continue;
+        }
+        if (ch === '\\') { buf += text.slice(i, i + 2); i += 2; continue; }
+        if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'template' && ch === '`')) {
+            spans.push({ body: buf, start, end: i + 1 });
+            state = 'code';
+            prev = ch;
+            i += 1;
+            continue;
+        }
+        buf += ch;
+        i += 1;
+    }
+    return spans;
+}
+
+/**
+ * 把源码里的字面量按「**同一条模型可见消息**」分组。
+ *
+ * ★★★ t8（F2 ①）：相邻两个字面量之间若只隔着「**黏合字符**」（空白、`,`、`+`、括号），
+ *   它们就是**同一条消息**（数组的元素、或 `+` 拼接链的一段）⇒ 归一组。
+ *   中间隔着标识符 / 方括号 / 其它代码 ⇒ 是**两条不同的消息** ⇒ 不归一组。
+ *   例（rules.js 的 routeGatePrompt，是个数组）：
+ *     '   ★ 新增里程碑 = 新增一条验收承诺',      ← 一行
+ *     '   ⇒ 要用户点头（先问一句，用户答应了再调）。', ← 下一行
+ *   这两行是**同一条消息**的两行 ⇒ 跨行的冲突必须能被抓到（t5 就是在这儿漏的）。
+ *
+ * @param {string} source 源码。
+ * @returns {{literals: {body: string, start: number, end: number}[], text: string}[]} 消息分组。
+ */
+function stringLiteralGroupsOf(source) {
+    const spans = stringLiteralSpansOf(source);
+    const groups = [];
+    let current = null;
+    for (const span of spans) {
+        if (current === null) {
+            current = { literals: [span] };
+            continue;
+        }
+        const prev = current.literals[current.literals.length - 1];
+        const between = source.slice(prev.end, span.start);
+        if (/^[\s,+()]*$/u.test(between)) current.literals.push(span);
+        else { groups.push(current); current = { literals: [span] }; }
+    }
+    if (current !== null) groups.push(current);
+    return groups.map((group) => ({
+        literals: group.literals,
+        // ★ 按拼接顺序拼起来（数组元素之间原本靠 `\n` 连、拼接链之间靠 `+` 连 ——
+        //   这里都还原成**连续文本**，好让「主体词在上一行、要求词在下一行」也落进同一句）。
+        text: group.literals.map((one) => one.body).join(''),
+    }));
+}
+
+/**
+ * 判一条**分句**里有没有「说的是 add 却要用户批准」的冲突。
+ *
+ * @param {string} clause 一句（已去掉 markdown 粗体标记）。
+ * @param {string} where 位置说明。
+ * @param {string} rule 判据名（报错了要说清是哪条判据命中的）。
+ * @returns {string|null} 命中描述（null = 没命中）。
+ */
+function staleConflictInClause(clause, where, rule) {
+    const plain = clause.trim();
+    if (plain === '') return null;
+    // ── 主体词出现的位置（说的是 add / 新增里程碑） ──
+    const subjects = [];
+    for (const term of ADD_SUBJECT_TERMS) {
+        let at = plain.indexOf(term);
+        while (at >= 0) { subjects.push(at); at = plain.indexOf(term, at + term.length); }
+    }
+    for (const m of plain.matchAll(ADD_SUBJECT_TOKEN_G)) subjects.push(m.index);
+    if (subjects.length === 0) return null;
+    // ── 要求词出现的位置（要用户批准 / 点头 / 拍板 / 先问一句…） ──
+    const demands = [];
+    for (const term of APPROVAL_DEMAND_TERMS) {
+        let at = plain.indexOf(term);
+        while (at >= 0) { demands.push({ at, term }); at = plain.indexOf(term, at + term.length); }
+    }
+    if (demands.length === 0) return null;
+    // ── 冲突 = 主体词与要求词落在同一句里，且那个要求词**没被否定式管住** ──
+    for (const s of subjects) {
+        for (const d of demands) {
+            if (isNegatedDemand(plain, d.at, d.term)) continue;
+            const from = Math.min(s, d.at);
+            const to = Math.max(s, d.at);
+            return `${where}: 「${plain.slice(Math.max(0, from - 20), to + 24).trim().slice(0, 120)}」`
+                + `（${rule}：说的是 add 却要用户「${d.term}」）`;
+        }
+    }
+    return null;
+}
+
+/**
+ * 扫一份源码里**活文案**的「add 还要用户批准」那套旧口径。
+ *
+ * ★★★ t8（F2 ①）：**匹配单位提到「同一条模型可见消息」级** ——
+ *   t5 是「逐个字符串字面量 + 按 。；\n 切句」，于是：
+ *     · 本仓的模型可见文案几乎都是**多行数组 / 多段拼接**（rules.js 的 routeGatePrompt 是数组、
+ *       index.js 的 CAPTURE_NOTICE_TEMPLATE 是数组、tools.js 的 description 是十几段拼接）——
+ *       主体词在第 3 行、要求词在第 6 行时，两段被当成互不相干的字面量 ⇒ 结构上看不见这种冲突；
+ *     · 连**同一个字面量内**分句的情况（『新增一条里程碑。★ 它要用户批准。』）也会漏。
+ *   现在改成**两条互补的判据**：
+ *     ① **消息级**：相邻字面量按拼接顺序拼成一条消息，再按句（。；）切 ——
+ *        抓**跨行 / 跨拼接段**的冲突（rules.js 数组第 3 行与第 6 行那种）。
+ *     ② **字面量级**：同一个字面量内按分号（；）切（**`。` 不算断句**）——
+ *        抓『新增一条里程碑。★ 它要用户批准。』这种**同一条里分句**的冲突。
+ *
+ * @param {string} source 源码。
+ * @param {string} where 位置说明（报错了要知道是哪一块）。
+ * @returns {string[]} 命中（空数组 = 干净）。
+ */
+function findStaleAddApprovalHits(source, where) {
+    const hits = [];
+    const seen = new Set();
+    const push = (hit) => {
+        if (hit === null || seen.has(hit)) return;
+        seen.add(hit);
+        hits.push(hit);
+    };
+    // ── 判据①：消息级（跨行 / 跨拼接段） ──
+    for (const group of stringLiteralGroupsOf(source)) {
+        // ★ 抹掉 markdown 粗体标记（`**不用等批准**` → `不用等批准`）——
+        //   否则否定式与主体词之间会隔着一堆 `*`，同义规则就抓不准了。
+        const plain = group.text.replace(/\*/gu, '');
+        for (const clause of plain.split(/[。；]/u)) {
+            push(staleConflictInClause(clause, where, '同义规则·消息级'));
+        }
+    }
+    // ── 判据②：字面量级（同一个字面量内分句，`。` 不算断句） ──
+    for (const span of stringLiteralSpansOf(source)) {
+        const plain = span.body.replace(/\*/gu, '');
+        for (const clause of plain.split(/[；]/u)) {
+            push(staleConflictInClause(clause, where, '同义规则·字面量级'));
+        }
+    }
+    // ── 判据三：逐字短语（句子里压根没提 add 的那种） ──
+    for (const span of stringLiteralSpansOf(source)) {
+        const plain = span.body.replace(/\*/gu, '');
+        for (const phrase of STALE_ADD_APPROVAL_PHRASES) {
+            if (plain.includes(phrase)) {
+                push(`${where}: 「${plain.slice(0, 120)}」（逐字短语：${phrase}）`);
+                break;
+            }
+        }
+    }
+    return hits;
+}
+
+test('★★★ B+C / t5：src 的活文案里「新增里程碑要用户批准」那套旧口径 0 处（同义规则 + 反证）', async () => {
+    const names = await listSrcFiles();
+    const scannedCount = names.length;
+    assert.ok(scannedCount >= 30, `★ src 下至少扫 30 个 .js（实际扫了 ${scannedCount} 个）—— 扫太少等于没扫`);
+    for (const name of names) {
+        const source = await readFile(new URL(name, new URL('../src/', import.meta.url)), 'utf8');
+        // 反证①：把旧口径**逐字**注入最后一行（不改原文的配对 ⇒ 扫描口径不变）⇒ 必须报出命中。
+        const injected = `${source}\nconst __bc_probe = '新增里程碑一律要用户批准';\n`;
+        assert.ok(
+            findStaleAddApprovalHits(injected, `${name} · 注入旧口径的副本`).length > 0,
+            `★ 守卫必须能抓到旧口径（反证：注入后同一套扫描必须报出命中；文件 ${name}）`,
+        );
+        // ★ 真文件：0 命中。
+        const hits = findStaleAddApprovalHits(source, name);
+        assert.deepEqual(hits.slice(0, 8), [],
+            `★★ src/${name} 的活文案里不许再出现「新增里程碑要用户批准」那套旧口径：\n${hits.join('\n')}`);
+    }
+    // ★★★ t5（F1）反证②：**逐字短语抓不到的变体，同义规则必须抓到** ——
+    //   ★★ 2026-12-15（t17）：goal_ask 主描述换成英文确认稿之后，中文的「拍板」判据句只在
+    //      **参数说明**里还有对应中文文案（schema 这次不动）。把 `MILESTONE_TOOL_PARAMS.acceptance`
+    //      里那句「新增里程碑直接落账」改回「新增里程碑要用户拍板」——它不在 4 条逐字短语里，
+    //      同义规则（主体词 + 要求词同句且未否定）必须抓到。
+    const toolsSource = await readFile(new URL('../src/tools.js', import.meta.url), 'utf8');
+    const newWording = '新增里程碑直接落账';
+    const oldVariant = '新增里程碑要用户拍板';
+    assert.ok(toolsSource.includes(newWording), '★ 前置：tools.js 的参数说明里确实是新措辞（这一条已改）');
+    const mutated = toolsSource.replace(newWording, oldVariant);
+    assert.notEqual(mutated, toolsSource, '★ 前置：变异真的发生了');
+    // ① 逐字短语**抓不到**它（这就是它当初漏网的原因）。
+    assert.ok(
+        !STALE_ADD_APPROVAL_PHRASES.some((phrase) => oldVariant.includes(phrase)),
+        '★ 前置：这条变体确实不在 4 条逐字短语里（否则这把尺的升级就没有意义）',
+    );
+    // ② 同义规则**必须抓到**它。
+    const mutatedHits = findStaleAddApprovalHits(mutated, 'src/tools.js · 变异');
+    assert.ok(mutatedHits.length > 0, '★★ 同义规则必须抓到「新增里程碑」与「拍板」同句的变体');
+    assert.ok(
+        mutatedHits.some((one) => one.includes('新增里程碑')),
+        `★★ 变异命中要指名「新增里程碑」那一句（实际：${mutatedHits.join(' | ')}）`,
+    );
+    // ★ 新口径必须真的在**活文案**里（不许只是把旧口径删了）。
+    const indexSource = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+    assert.match(indexSource, /不用等批准/u, '★ 捕获提醒模板里要写「不用等批准」（模型每回合都读它）');
+    const rulesSource = await readFile(new URL('../src/rules.js', import.meta.url), 'utf8');
+    assert.match(rulesSource, /新增里程碑\*\*不用等批准\*\*/u, '★ 路由闸提示里要写「新增里程碑不用等批准」');
+    console.log(`  ✔ B+C / t5 / t8 旧口径守卫读数：扫描 ${names.length} 个 src/*.js；同义规则下「新增里程碑 + 要用户批准」0 处；`
+        + `注入逐字旧口径后全部报出命中；把 goal_ask 那条改回旧措辞（逐字短语抓不到）⇒ 同义规则报出命中`);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t8：同义守卫的**覆盖面**反证（要求词表 / 匹配单位 / 否定式作用域）
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * t8 的三条反证句（**审查实测漏检的那几类**）。
+ *
+ * ★ V6 / V9 是本仓**历史旧文案**的真实句式（旧 rules.js 与 docs/implementation-notes.md:320
+ *   都是「新增里程碑 = 新增一条验收承诺 ⇒ 要用户点头（先问一句，用户答应了再调）」形状）——
+ *   docs 那份还开着单没改 ⇒ 下一个人照着它改回来，守卫抓不到 ⇒ C 的新口径被静默撤回。
+ * ★ V5 是**同一个字面量内分句**的形状（t5 的「按字面量逐个处理 + 按 。；\n 切句」看不见它）。
+ * ★ V4 是**自相矛盾**的形状（否定式只管住了「批准」，「要用户点头」没人管）。
+ */
+const T8_VARIANTS = Object.freeze([
+    { id: 'V6', text: '★ 新增里程碑 ⇒ 先问一句，用户答应了再调。', expectInHit: '先问一句' },
+    { id: 'V9', text: '★ goal_milestone(action:"add") 这步要先问用户。', expectInHit: '这步要先问用户' },
+    { id: 'V5', text: '新增一条里程碑。★ 它要用户批准。', expectInHit: '它要用户批准' },
+    { id: 'V4', text: '★ 新增里程碑不用等批准，但加之前要用户点头。', expectInHit: '要用户点头' },
+    // ★ V4b：**没有句界隔开**的那一种（否定式紧挨着另一个要求词）——
+    //   它专门钉「否定式只豁免它否定的那一个要求词」这条规则本身
+    //   （若把否定式改成「整句豁免」，这一句会被放过 ⇒ 守卫红）。
+    { id: 'V4b', text: '★ 新增里程碑不用等批准要用户答复。', expectInHit: '要用户答复' },
+]);
+
+test('★★★ t8 F1：要求词表扩到本仓真实句式（V6 / V9 窄词表抓不到 ⇒ 修完必须抓到）', () => {
+    // ① 先钉住「这把尺升级前是瞎的」：t5 的窄词表对 V6 / V9 一条都不匹配。
+    const narrow = new RegExp(APPROVAL_DEMAND_NARROW.join('|'), 'u');
+    for (const one of T8_VARIANTS.filter((v) => v.id === 'V6' || v.id === 'V9')) {
+        assert.equal(
+            narrow.test(one.text),
+            false,
+            `★ 前置：窄词表本来就抓不到 ${one.id}（否则这把尺的升级就没有意义）：${one.text}`,
+        );
+    }
+    // ② 修完的守卫：V6 / V9 **必须**被判命中。
+    for (const one of T8_VARIANTS.filter((v) => v.id === 'V6' || v.id === 'V9')) {
+        const hits = findStaleAddApprovalHits(`const __probe = '${one.text}';`, one.id);
+        assert.ok(hits.length > 0, `★★ ${one.id} 必须被判命中：${one.text}`);
+        assert.ok(
+            hits.some((hit) => hit.includes(one.expectInHit)),
+            `★★ ${one.id} 的命中要指名那一句里的「${one.expectInHit}」（实际：${hits.join(' | ')}）`,
+        );
+    }
+    // ③ 命中原因要能说清是哪个要求词（不许是「碰巧命中」）。
+    const v6Hits = findStaleAddApprovalHits(`const __probe = '${T8_VARIANTS[0].text}';`, 'V6');
+    assert.ok(v6Hits.some((hit) => /先问|答应|再调/u.test(hit)),
+        `★★ V6 的命中原因要指名要求词（实际：${v6Hits.join(' | ')}）`);
+    const v9Hits = findStaleAddApprovalHits(`const __probe = '${T8_VARIANTS[1].text}';`, 'V9');
+    assert.ok(v9Hits.some((hit) => /问用户|要问/u.test(hit)),
+        `★★ V9 的命中原因要指名要求词（实际：${v9Hits.join(' | ')}）`);
+    // ③ 另两类形状（**同一个字面量内分句** / **自相矛盾**）也必须抓到 ——
+    //   这两类是 t5「逐个字面量 + 按 。；\n 切句」和「整句豁免」分别漏掉的。
+    for (const one of T8_VARIANTS.filter((v) => v.id === 'V5' || v.id === 'V4' || v.id === 'V4b')) {
+        const hits = findStaleAddApprovalHits(`const __probe = '${one.text}';`, one.id);
+        assert.ok(hits.length > 0, `★★ ${one.id} 必须被判命中：${one.text}`);
+        assert.ok(
+            hits.some((hit) => hit.includes(one.expectInHit)),
+            `★★ ${one.id} 的命中要指名那一句里的「${one.expectInHit}」（实际：${hits.join(' | ')}）`,
+        );
+    }
+});
+
+test('★★★ t8 F2：匹配单位提到「消息级」+ 否定式只豁免它否定的那一个要求词', async () => {
+    // ① 跨行（旧口径分处两行）必须被抓到 ——
+    //   把 rules.js 那一行改回旧措辞，并**让主体词与要求词分处两行**
+    //   （这正是 t5「逐个字面量处理」看不见的形状）。
+    const rulesSource = await readFile(new URL('../src/rules.js', import.meta.url), 'utf8');
+    const rulesLines = rulesSource.split('\n');
+    const at = rulesLines.findIndex((one) => one.includes('新增里程碑**不用等批准**'));
+    assert.ok(at >= 0, '★ 前置：rules.js 里确实有「新增里程碑**不用等批准**」那一行');
+    const mutatedLines = [...rulesLines];
+    mutatedLines.splice(at, 1,
+        "            '   ★ 新增里程碑 = 新增一条验收承诺',",
+        "            '   ⇒ 要用户点头（先问一句，用户答应了再调）。',");
+    const mutated = mutatedLines.join('\n');
+    // ★ 前置：主体词与要求词**确实分处两个字面量**（t5 的口径因此必然漏检）。
+    const spans = stringLiteralSpansOf(mutated);
+    const subjectSpan = spans.find((one) => one.body.includes('新增里程碑 = 新增一条验收承诺'));
+    const demandSpan = spans.find((one) => one.body.includes('要用户点头'));
+    assert.ok(subjectSpan && demandSpan, '★ 前置：变异后两个字面量都在');
+    assert.notEqual(subjectSpan.start, demandSpan.start,
+        '★ 前置：主体词与要求词必须分处两个字面量（否则这条反证证明不了「匹配单位太小」这件事）');
+    // ② 修完的守卫必须抓到它。
+    const hits = findStaleAddApprovalHits(mutated, 'src/rules.js · 跨行变异');
+    assert.ok(hits.length > 0, '★★ 跨行冲突（主体词与要求词分处两行）必须被判命中');
+    assert.ok(
+        hits.some((hit) => hit.includes('新增里程碑')),
+        `★★ 命中要指名「新增里程碑」那一句（实际：${hits.join(' | ')}）`,
+    );
+
+    // ③ 否定式只豁免**它否定的那一个要求词** ——
+    //   『不用等批准，但加之前要用户点头』自相矛盾 ⇒ 仍须判命中（旧写法整句豁免 ⇒ 漏检）。
+    const v4 = T8_VARIANTS.find((one) => one.id === 'V4');
+    const v4Hits = findStaleAddApprovalHits(`const __probe = '${v4.text}';`, 'V4');
+    assert.ok(v4Hits.length > 0, `★★ 自相矛盾句（否定式只管住了一个要求词）必须判命中：${v4.text}`);
+    // ★ 反向：真口径（新口径明说不用等批准）**不许**被误判 ——
+    //   src/ 的 0 命中那条已经盖住了真文件，这里再钉一条单句。
+    const legit = '★ 新增里程碑**不用等批准**（直接加进清单即可）；要用户点头的是**豁免 waive**。';
+    assert.deepEqual(findStaleAddApprovalHits(`const __probe = '${legit}';`, '新口径'),
+        [], '★★ 新口径（明说不用等批准）不许被误判成旧口径');
+});
+
+/**
  * 旧词守卫的**豁免清单**（注释里的旧词：文件 + 处数 + 理由）。
  * ★ 从 test/tools.test.mjs 搬来（那一整段已删）—— 口径一条没改。
  */
@@ -1328,6 +1942,8 @@ test('★★★ t195 M4：源码里的短名 / 伪入口（注册名.动作 / �
             for (const m of liveLines[i].matchAll(CALL_SHAPE)) reasons.push(`调用形状「${m[0].trim()}」`);
             for (const m of liveLines[i].matchAll(SHORT_NAME)) {
                 if (isLegitimateShortName(liveLines[i], m.index, m[0].length)) continue;
+                // ★ t17：英文稿里 goal / milestone / note / ask 是普通英文词 ⇒ 纯英文行不走这条中文语境判据。
+                if (!CJK_CHAR.test(liveLines[i])) continue;
                 const after = liveLines[i].slice(m.index + m[0].length).replace(/^[`'"“”\s]{0,3}/u, '');
                 if (TOOL_CONTEXT.test(after)) reasons.push(`短工具名「${m[0]}」后面跟着工具语境`);
             }

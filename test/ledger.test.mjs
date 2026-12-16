@@ -474,7 +474,7 @@ test('★ 回归：contractsSnapshot —— 两个目标各自取最后一条 de
   }
 });
 
-test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 null，快照是空 Map 且不抛', async (t) => {
+test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 null，快照返回 null（不可枚举 ≠ 空）且不抛', async (t) => {
   // ★ S2b：这条路径虽然走的是 domain-table（不读盘），但**也必须给一个临时 stateDir** ——
   //   不给的话 stateDir 会落到 DSH home（真机账本就在那儿），S2b 的迁移逻辑会在真账本上跑一遍。
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-port-'));
@@ -506,16 +506,32 @@ test('账本端口：domain-table 形态不可枚举 —— listGoalIds 返回 n
   assert.equal(ids, null, '不可枚举 → 显式返回 null（不是空数组，也不是抛错）');
 
   const ledger = createLedger(port);
-  let snapshot = null;
+  let snapshot = 'NOT-CALLED';
   await assert.doesNotReject(async () => { snapshot = await ledger.contractsSnapshot(); });
-  assert.ok(snapshot instanceof Map, '不可枚举 → 快照是空 Map');
-  assert.equal(snapshot.size, 0, '空 Map');
+  // ★★★ t31（F1）：**不可枚举 ≠ 空** —— 以前这里返回**空 Map**，
+  //   调用方（目标变更闸）分不出「枚举不了」与「账本里确实没有契约」
+  //   ⇒ 把「枚举不了」当成「首次 declare」⇒ 放行了一次本该被拒的重复 declare。
+  //   现在按账本已有的约定（listGoalIds / port.snapshotSync 都用 null 表示「不支持枚举」）
+  //   返回 **null**；**空 Map 继续表示「枚举到了，确实没有契约」**。
+  assert.equal(snapshot, null, '不可枚举 → 显式返回 null（不是空 Map：那是「真的没有契约」）');
 
-  // 同步那条也一样：不可枚举 → 空 Map，不抛错。
-  let syncSnapshot = null;
+  // 同步那条也一样：不可枚举 → null，不抛错。
+  let syncSnapshot = 'NOT-CALLED';
   await assert.doesNotReject(async () => { syncSnapshot = ledger.contractsSnapshotSync(); });
-  assert.ok(syncSnapshot instanceof Map);
-  assert.equal(syncSnapshot.size, 0, '同步快照也是空 Map');
+  assert.equal(syncSnapshot, null, '同步快照：不可枚举 → null（不是空 Map）');
+});
+
+test('★ t31（F1）：**能枚举但真的没有契约** ⇒ 快照是空 Map（不是 null）—— 两者的区别必须分得开', async () => {
+  // ★ 这条是 F1 的另一半：改完「不可枚举 → null」之后，
+  //   **「账本是空的」必须仍然是空 Map** —— 否则调用方会把「空的」也当成「判不出来」，
+  //   于是「首次 declare 免闸」这条正常的路也被堵死（那比原来的洞更糟）。
+  const ledger = createLedger(memoryLedgerPort());
+  const syncSnapshot = ledger.contractsSnapshotSync();
+  assert.ok(syncSnapshot instanceof Map, '能枚举 ⇒ 快照是 Map');
+  assert.equal(syncSnapshot.size, 0, '能枚举但账本里没有契约 ⇒ 空 Map');
+  const asyncSnapshot = await ledger.contractsSnapshot();
+  assert.ok(asyncSnapshot instanceof Map, '异步那条同一个口径：能枚举 ⇒ Map');
+  assert.equal(asyncSnapshot.size, 0, '能枚举但账本里没有契约 ⇒ 空 Map');
 });
 
 test('★ 回归（缺陷 A）：同步快照与异步快照口径一致（同一份账本、同一套过滤）', async () => {

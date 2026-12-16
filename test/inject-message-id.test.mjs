@@ -16,9 +16,9 @@ import {
     captureAdjudicatedIn,
     createCaptureReminderStore,
 } from '../src/index.js';
-// ★★★ t31：这份用例里有「老通道（捕获提醒）注入」的端到端场景，
-//   必须显式把它切到 legacy 再挂插件（默认模式已是 active —— 提醒通道归新检测器）。
-import { writeSentinelMode } from '../src/state-route.js';
+// ★★★ t31：这份用例里有「老通道（捕获提醒）注入」的端到端场景；
+//   ★★ t34/t35：老判定（legacy）已下架 ⇒ **不再切模式**（捕获提醒按 v5 的口径**不注入**，
+//   静默落 note + 按线索召回 —— 这份用例验的就是「一条都不许有」）。
 
 test('注入消息带非空字符串 id，形状仍是 user + system 来源', () => {
     const message = injectedSessionMessage('测试文本');
@@ -81,7 +81,7 @@ test('源码里每条注入通道都收敛到 helper', () => {
 const EXPECTED_CAPTURE_NOTICE = [
     '【捕获】你这一轮没处理用户的话：「{{quote}}」',
     '用户说过的话不该凭空丢掉。先判它属于哪种情况，然后落到工具上：',
-    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑=新增一条验收承诺 ⇒ **一律要用户批准**，不管带不带验收条目）',
+    '- 用户要的是**一件新东西** → goal_milestone(action:"add") 加一条里程碑（新增里程碑**不用等批准**，直接加进清单）',
     '- **某条验收其实已经做完了**（以前坏的，这一轮跑通了）→ goal_milestone(action:"accept") 标完成',
     '- 用户**改了口径或推翻了原计划** → goal_lifecycle(action:"amend") 修正验收；这种优先于「要新东西」——先改口径再加东西',
     '- **以上都不是**（纠正事实细节、改代码里的某个值）→ goal_note(action:"add") 记入未完结事项；只有改变了「什么算做完」才属于「改口径」',
@@ -294,11 +294,9 @@ test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注
         // ★ near 留空 → 模型判断这句话挂不到现有目标下 → 这句话进队列（兜底会结算它）。
         const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
         const { ctx, handlers, registered } = makeCtx({ reply });
-        // ★★★ t31：这份用例测的是**老通道**（捕获提醒）—— 必须先显式切到 legacy。
-        //   默认模式已是 **active**（用户 2026-12-08 拍板），active 下提醒通道归新检测器，
-        //   老捕获提醒按契约不注入（施工总纲 §5.2「注入权唯一」）。
-        //   ★ 用生产用的那个写盘函数（不是手工拼 JSON）：顺带把「配置读得回来」也验了。
-        writeSentinelMode(dir, 'legacy', { logger: { warn() {}, debug() {}, info() {}, error() {} } });
+        // ★★★ t34：老判定（legacy）已下架 ⇒ 不再切模式；
+        //   捕获提醒（v5 P3-3）本来就**不注入**（静默落 note + 按线索召回）——
+        //   这份用例验的就是「它一条都不许有」。
         // ★★★ t202：默认档位改成规则版（不调模型）；这条钉的是**模型版**抽取结果 ⇒ 显式切 model。
         apply(ctx, { stateDir: dir, card: { mode: 'model' } });
 
@@ -411,7 +409,12 @@ test('★★ 纯引导不是闸：捕获提醒**不许**拦模型的工具调用
 // **任何 goal_milestone(action:"add") 都要用户批准**（新增里程碑 = 新增一条验收承诺）。
 // t147 只改了工具描述，模板在 src/index.js，没人扫 ⇒ 两套口径又漂了。
 // 所以这条守卫**直接扫 src/index.js 的模板源码**（不只扫工具文案），下次谁再只改一半，这里当场红。
-test('★★★ t154：提醒模板不许再说「带验收条目才要批准」——任何 add 都要批准', () => {
+//
+// ★★★ B+C（2026-12-13 用户拍板）：实现翻成「**新增里程碑不用等批准**」⇒
+//   模板那一行必须**跟着翻**（否则模型每回合读到的还是「要批准」——撤闸白做）。
+//   ★ 判据不许放宽：旧口径（「要用户批准」那几种说法）**一个字都不许留**，
+//     新口径（「不用等批准」）**必须出现** —— 两头都钉住。
+test('★★★ t154 / B+C：提醒模板的 add 那一条必须写「不用等批准」，旧口径一个字都不许留', () => {
     const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     // ★ 只看**模板正文**那几行（模板是数组字面量，每行以单引号开头）；
     //   源码里别的注释也提到 add，那些不是「给用户看的提醒」，不该被这条守卫管。
@@ -421,15 +424,18 @@ test('★★★ t154：提醒模板不许再说「带验收条目才要批准」
     });
     assert.ok(addLines.length > 0, '★ 模板里必须有 add 那一条（一条都没有说明模板被删了，本守卫失去意义）');
     for (const line of addLines) {
-        assert.doesNotMatch(
-            line,
-            /带验收条目要用户批准/u,
-            `★ 不许再说「带验收条目要用户批准」（实现是任何 add 都要批准）：${line.trim()}`,
-        );
+        // ★ 旧口径三句全部禁掉（实现已翻成「不用等批准」⇒ 三句都是过时的）。
+        for (const stale of [/带验收条目要用户批准/u, /一律要用户批准/u, /新增里程碑.*要用户批准/u]) {
+            assert.doesNotMatch(
+                line,
+                stale,
+                `★ add 那一条不许再说旧口径「${stale.source}」（实现是新增里程碑不用等批准）：${line.trim()}`,
+            );
+        }
         assert.match(
             line,
-            /一律要用户批准/u,
-            `★ add 那一条必须写「一律要用户批准」（实际：${line.trim()}）`,
+            /不用等批准/u,
+            `★ add 那一条必须写「不用等批准」（实际：${line.trim()}）`,
         );
     }
 });

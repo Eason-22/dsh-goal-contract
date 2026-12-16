@@ -592,6 +592,10 @@ export function isWriteTool(tool) {
  * 这个工具是不是**团队派活类**（把活派给子代理/团队）。
  *
  * ★ 口径见 {@link TEAM_DISPATCH_SUFFIXES} 与 {@link TEAM_NON_DISPATCH_SUFFIXES} 的注释。
+ * ★★ 2026-12-16（t28）：这个判定（以及采集层记的 `dispatched` / `newDispatch`）**只用于**
+ *   「这一轮有没有推进 / 是不是派了活」的统计与消息分类，**不是等待态的判据**。
+ *   等待态只看宿主给的子代理运行状态（还有子代理实时 `running` 才算等待）——
+ *   调过派活工具不代表还有子代理在跑。
  *
  * @param {string} tool 工具名。
  * @returns {boolean} 是派活类返回 true。
