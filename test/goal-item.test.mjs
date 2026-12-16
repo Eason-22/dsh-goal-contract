@@ -34,7 +34,7 @@ import {
     MILESTONE_ACTION_KEYS,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
-import { READONLY_TOOL_NAMES, shouldSyncChangelog } from '../src/index.js';
+import { READONLY_TOOL_NAMES } from '../src/index.js';
 import {
     ACK_GATE_PASS_TOOLS,
     OWN_TOOL_NAMES,
@@ -273,26 +273,16 @@ test('★★ t118：对外可见名单恰好 4 个新名（goal_lifecycle / goal
     }
 });
 
-test('★ goal_item 不是只读工具，也不同步调整记录（它不改契约）', () => {
+test('★ goal_milestone 不是只读工具（它会写账本、改契约与状态）', () => {
     assert.equal(
         READONLY_TOOL_NAMES.includes('goal_milestone'),
         false,
-        '★ goal_item 会写账本，绝不能进 READONLY_TOOL_NAMES',
+        '★ goal_milestone 会写账本，绝不能进 READONLY_TOOL_NAMES',
     );
-    assert.equal(
-        shouldSyncChangelog('goal_milestone', { action: 'accept' }),
-        false,
-        '★ goal_item 的三个动作都不改契约 → 不该触发调整记录落盘',
-    );
-    assert.equal(
-        shouldSyncChangelog('goal_milestone', { action: 'milestone' }),
-        false,
-        '★ milestone 不改契约',
-    );
-    assert.equal(
-        shouldSyncChangelog('goal_milestone', { action: 'round' }),
-        false,
-        '★ round 不改契约',
+    assert.deepEqual(
+        [...MILESTONE_ACTION_KEYS.add],
+        ['title', 'acceptance', 'approvedBy'],
+        '★ add 白名单不再接受已移除的 workItemId',
     );
 });
 

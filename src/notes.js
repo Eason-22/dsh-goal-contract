@@ -18,6 +18,9 @@
  * @module dsh-goal-contract/notes
  */
 
+import os from 'node:os';
+import path from 'node:path';
+
 /** note 的状态（唯一真相）。 */
 export const NOTE_STATUSES = Object.freeze(['open', 'done', 'dropped']);
 
@@ -479,4 +482,85 @@ export function notesFromEntries(entries, legacyDebts = []) {
         byId.set(one.id, one);
     }
     return [...byId.values()].sort((a, b) => (Number(a.at) - Number(b.at)));
+}
+
+/** 系统临时目录里的验证脚本临时物：自动结清时写进账本的理由（固定文案）。 */
+export const TEMP_DIR_ARTIFACT_CLEAR_REASON =
+  '系统临时目录里的验证脚本不是待办，自动结清留痕';
+
+/**
+ * 这个路径是否在系统临时目录「里面」。
+ * - target 必须是非空字符串、且是绝对路径（相对路径一律 false，不按 cwd 猜）。
+ * - tmpDir 默认 os.tmpdir()；两边先 path.resolve 再 path.relative。
+ * - 严格在目录下：target === tmpDir → false；rel 为 '' 或路径越界 → false。
+ * - 坏输入一律 false，不抛错。
+ *
+ * @param {any} target
+ * @param {{tmpDir?: string}} [options]
+ * @returns {boolean}
+ */
+export function isUnderSystemTempDir(target, options = {}) {
+    try {
+        const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+        const tmpDir = opts.tmpDir === undefined ? os.tmpdir() : opts.tmpDir;
+        if (typeof target !== 'string') return false;
+        const trimmed = target.trim();
+        if (trimmed === '') return false;
+        if (typeof tmpDir !== 'string' || tmpDir.trim() === '') return false;
+        if (!path.isAbsolute(trimmed)) return false;
+        const base = path.resolve(tmpDir);
+        const resolved = path.resolve(trimmed);
+        const rel = path.relative(base, resolved);
+        if (rel === '') return false;
+        if (rel.startsWith('..')) return false;
+        if (path.isAbsolute(rel)) return false;
+        return true;
+    } catch {
+        // degrade: 坏输入或坏路径降级为 false，不抛错
+        return false;
+    }
+}
+
+/**
+ * 这条 note 是不是「系统临时目录里的临时物」：
+ *   note.source === 'temp-artifact'
+ *   AND cue.paths 里至少有一条非空路径
+ *   AND 所有非空路径都满足 isUnderSystemTempDir(path)。
+ * 非对象 / 坏形状一律 false，不抛错。
+ *
+ * @param {any} note
+ * @param {{tmpDir?: string}} [options]
+ * @returns {boolean}
+ */
+export function isSystemTempArtifactNote(note, options = {}) {
+    try {
+        const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+        const tmpDir = opts.tmpDir === undefined ? os.tmpdir() : opts.tmpDir;
+        if (!note || typeof note !== 'object' || Array.isArray(note)) return false;
+        if (note.source !== 'temp-artifact') return false;
+        const paths = Array.isArray(note.cue?.paths) ? note.cue.paths : [];
+        const nonEmpty = paths
+            .map((one) => (typeof one === 'string' ? one.trim() : String(one ?? '').trim()))
+            .filter((one) => one !== '');
+        if (nonEmpty.length === 0) return false;
+        return nonEmpty.every((one) => isUnderSystemTempDir(one, { tmpDir }));
+    } catch {
+        // degrade: 坏输入或坏路径降级为 false，不抛错
+        return false;
+    }
+}
+
+/**
+ * 「还需要用户处理的未结事项」：
+ *   filterOpenNotes(notes).filter((note) => !isSystemTempArtifactNote(note, options))
+ * 保留既有顺序；不改入参；非数组按 [] 处理。
+ *
+ * @param {any[]} notes
+ * @param {{tmpDir?: string}} [options]
+ * @returns {any[]}
+ */
+export function actionableOpenNotes(notes, options = {}) {
+    const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+    const tmpDir = opts.tmpDir === undefined ? os.tmpdir() : opts.tmpDir;
+    return filterOpenNotes(notes).filter((note) => !isSystemTempArtifactNote(note, { tmpDir }));
 }

@@ -1,6 +1,6 @@
 /**
  * 自证脚本：把 A 仪表盘**实际渲染出来的结构**打出来，让验收员看到
- * 顶部通栏 / 三列 / 状态点无障碍 / 现有卡片仍在 / 自适应列宽 这几件真事。
+ * 顶部通栏 / 两列（目标里程碑详情 + 未完结事项）/ 改动记录入口 / 状态点无障碍 / 窄屏自适应 这几件真事。
  *
  * 不是测试用例（文件名不带 .test.mjs，避免被 test/index.js 的
  * 「未注册测试文件」检查拦下）。
@@ -27,7 +27,9 @@ const preset = {
   contract: CONTRACT,
   revision: 2,
   entries: ENTRIES,
+  notes: [],
   debts: [],
+  queue: [],
   critic: {},
 };
 
@@ -39,6 +41,7 @@ const React = {
     return [hooks.length === 1 ? preset : initial, () => {}];
   },
   useEffect: () => {},
+  useRef: () => ({ current: null }),
 };
 
 const tree = createGoalPanel(React)({ sessionId: 's1' });
@@ -46,6 +49,8 @@ const queue = [tree];
 const nodes = [];
 while (queue.length > 0) {
   const node = queue.shift();
+  // 数组也要展开（面板里有些子节点是 map 出来的数组）。
+  if (Array.isArray(node)) { for (const item of node) queue.push(item); continue; }
   if (!node || typeof node !== 'object') continue;
   nodes.push(node);
   for (const child of node.children ?? []) queue.push(child);
@@ -53,7 +58,18 @@ while (queue.length > 0) {
 
 const roleOf = (role) => nodes.find((one) => one.props?.['data-role'] === role);
 const has = (role) => Boolean(roleOf(role));
-const textOf = (role) => String(roleOf(role)?.children?.[0] ?? '');
+const textOf = (role) => {
+  const node = roleOf(role);
+  const out = [];
+  const walk = (one) => {
+    if (typeof one === 'string') { out.push(one); return; }
+    if (Array.isArray(one)) { for (const item of one) walk(item); return; }
+    if (!one || typeof one !== 'object') return;
+    for (const child of one.children ?? []) walk(child);
+  };
+  walk(node);
+  return out.join('');
+};
 const styleText = (role) => JSON.stringify(roleOf(role)?.props?.style ?? {});
 
 const checks = [];
@@ -73,39 +89,52 @@ record(
   `文字=「${statusText}」 dot.aria-hidden=${String(dot?.props?.['aria-hidden'] ?? '')} dot.title=${String(dot?.props?.title ?? '')}`,
 );
 
-record('三列容器 panel-dashboard-cols', has('panel-dashboard-cols'), '');
-record('第一列 panel-col-next', has('panel-col-next'), textOf('panel-col-next-title'));
-record('第二列 panel-col-debts', has('panel-col-debts'), textOf('panel-col-debts-title'));
-record('第三列 panel-col-recent', has('panel-col-recent'), textOf('panel-col-recent-title'));
+record('两列容器 panel-dashboard-cols', has('panel-dashboard-cols'), '');
+record('左列 panel-col-next', has('panel-col-next'), textOf('panel-col-next-title'));
+record('中列 panel-col-debts', has('panel-col-debts'), textOf('panel-col-debts-title'));
+record('第三列 panel-col-recent 已删除', !has('panel-col-recent'), '');
+record('顶栏无「执行方案」按钮 panel-plan-btn', !has('panel-plan-btn'), '');
+record('左卡标题右侧有改动记录入口 panel-changes-btn', has('panel-changes-btn'), textOf('panel-changes-btn'));
+record('中卡标题右侧有召回记录入口 panel-recall-btn', has('panel-recall-btn'), textOf('panel-recall-btn'));
+record('顶栏有设置入口 panel-dashboard-settings', has('panel-dashboard-settings'), textOf('panel-dashboard-settings'));
+
+const cols = roleOf('panel-dashboard-cols');
+const directCols = (cols?.children ?? []).filter((one) => one && typeof one === 'object').map((one) => one.props?.['data-role']);
+record('两列容器直接子列恰是左 / 中两卡', JSON.stringify(directCols) === JSON.stringify(['panel-col-next', 'panel-col-debts']), JSON.stringify(directCols));
 
 const colsStyle = styleText('panel-dashboard-cols');
 const adaptive = /auto-fit|auto-fill/.test(colsStyle) && /minmax/.test(colsStyle);
 record('窄屏塌一列用自适应 CSS（auto-fit/auto-fill + minmax）', adaptive, colsStyle);
 
-// 本份数据下必然渲染的卡片。
+// 本份数据下必然渲染的卡片 / 结构。
 const kept = [
-  'status-badges',
   'contract-card',
-  'ledger-card',
-  'critic-card',
-  'idea-queue',
-  'completed-goals',
+  'acceptance-list',
+  'goal-page-contract',
+  'panel-col-next-title',
+  'panel-col-debts-title',
 ];
 const missing = kept.filter((role) => !has(role));
 record(
-  `本份数据下必然出现的卡片都在（${kept.length} 张）`,
+  `本份数据下必然出现的结构都在（${kept.length} 项）`,
   missing.length === 0,
-  missing.length ? `缺：${missing.join(', ')}` : '一张不缺',
+  missing.length ? `缺：${missing.join(', ')}` : '一项不缺',
 );
 
-// 按数据渲染的卡片（没欠账 / 没原生目标时本来就不该出现）→ 用源码静态证据证明没被删。
 const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
-const conditional = ['acceptance-list', 'native-goal', 'debt-card'];
-const gone = conditional.filter((role) => !source.includes(`'${role}'`));
+const removed = ['panel-col-recent', 'panel-plan-btn', 'goal-page-plan', 'panel-plan-', 'PANEL_PLAN_BUTTON_LABEL', 'PANEL_CHANGE_LEDGER_CARD_TITLE'];
+const leftover = removed.filter((token) => source.includes(token));
 record(
-  `按数据渲染的卡片未被删除（${conditional.length} 张，源码里有注册）`,
-  gone.length === 0,
-  gone.length ? `源码里找不到：${gone.join(', ')}` : '都在',
+  `执行方案 / 第三列的源码残留为零（${removed.length} 项）`,
+  leftover.length === 0,
+  leftover.length ? `源码里仍有：${leftover.join(', ')}` : '零残留',
+);
+const conditional = ['debt-card', 'goal-page-settings', 'panel-overlay'];
+const absent = conditional.filter((token) => !source.includes(`'${token}'`) && !source.includes(token));
+record(
+  `按数据渲染的卡片 / 浮层未被误删（${conditional.length} 项，源码里有注册）`,
+  absent.length === 0,
+  absent.length ? `源码里找不到：${absent.join(', ')}` : '都在',
 );
 
 const lines = [];

@@ -7,7 +7,8 @@
  *   ① **14 行都在**，且每行都以 `[n.m] ✔` 开头（判据式格式真的被遵守）；
  *   ② **exit 0**（全过时退出码必须是 0，否则验收员的机器读法永远判不过）；
  *   ③ **判据式退出的反证**：把源码改坏一处 ⇒ 必须有 `✘` 行且**非零退出**
- *     （否则「全 ✔」是假的，脚本只是在打印固定文本）。
+ *     （否则「全 ✔」是假的，脚本只是在打印固定文本）；对迁移后的新验收项
+ *     （[2.1] 执行方案移除、[2.3] 里程碑更新提醒冷却阈值）同样有独立反证。
  *   ④ **干净检出可跑**：只把 src / scripts / test / package.json 复制到一个**没有
  *     .git / .work / data** 的空目录里跑，同样 exit 0（不依赖任何本地残留）。
  */
@@ -101,6 +102,50 @@ test('★★★ t225 反证：把源码改坏一处 ⇒ 必须有 ✘ 行且**�
             `★★ 报红的必须就是被改坏的那一条（4 工具 13 动作），实际：${failed.join(' / ')}`);
         assert.notEqual(after.code, 0,
             '★★ 有 ✘ 时退出码必须非零（否则「判据式退出」就是句空话）');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★★ t225 反证：破坏迁移后的新验收（方案标识符回流 / 冷却阈值改坏）⇒ [2.1] 与 [2.3] 必须红且非零退出', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t225-migrate-'));
+    try {
+        for (const name of ['src', 'scripts', 'test']) {
+            fs.cpSync(path.join(ROOT, name), path.join(dir, name), { recursive: true });
+        }
+        fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
+        const script = path.join(dir, 'scripts', 'evidence-0.5.0.mjs');
+
+        const baseline = runEvidence(dir, script);
+        assert.equal(readingLines(baseline.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 14,
+            `★ 前置：干净副本必须 14 条全 ✔（实际输出：\n${baseline.stdout}\n${baseline.stderr}）`);
+        assert.equal(baseline.code, 0, '★ 前置：干净副本必须 exit 0');
+
+        // ① 迁移验收 [2.1]：往 src 里塞回已移除机制的标识符（注释也算残留）⇒ 源码零残留判据必须红。
+        const notesPath = path.join(dir, 'src', 'notes.js');
+        const notesOrig = fs.readFileSync(notesPath, 'utf8');
+        fs.writeFileSync(notesPath, notesOrig + '\n// workItemId\n', 'utf8');
+        const planRun = runEvidence(dir, script);
+        const planFailed = readingLines(planRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
+        assert.ok(planFailed.some((line) => line.startsWith('[2.1]')),
+            `★★ 已移除标识符回流 ⇒ [2.1] 必须报红（实际失败行：${planFailed.join(' / ') || '（无）'}）`);
+        assert.notEqual(planRun.code, 0, '★★ [2.1] 有 ✘ 时退出码必须非零');
+        fs.writeFileSync(notesPath, notesOrig, 'utf8');
+
+        // ② 迁移验收 [2.3]：把里程碑提醒的 step 冷却阈值改坏（24 → 0）⇒ 23 步冷却判据必须红。
+        const reminderPath = path.join(dir, 'src', 'milestone-reminder.js');
+        const reminderOrig = fs.readFileSync(reminderPath, 'utf8');
+        const mutated = reminderOrig.replace(
+            'export const MILESTONE_REMINDER_MIN_STEPS = 24;',
+            'export const MILESTONE_REMINDER_MIN_STEPS = 0;',
+        );
+        assert.notEqual(mutated, reminderOrig, '★ 变异必须真的改到源码（锚点没变才说明反证有效）');
+        fs.writeFileSync(reminderPath, mutated, 'utf8');
+        const reminderRun = runEvidence(dir, script);
+        const reminderFailed = readingLines(reminderRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
+        assert.ok(reminderFailed.some((line) => line.startsWith('[2.3]')),
+            `★★ 冷却阈值被改坏 ⇒ [2.3] 必须报红（实际失败行：${reminderFailed.join(' / ') || '（无）'}）`);
+        assert.notEqual(reminderRun.code, 0, '★★ [2.3] 有 ✘ 时退出码必须非零');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

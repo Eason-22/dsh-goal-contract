@@ -1715,8 +1715,8 @@ export async function registerGoalContractProjection(ctx, { logger = console, la
 /**
  * 算状态的**指纹**（用来判「状态是不是真的变了」）。
  *
- * ★ 只取**稳定字段**：`debts` 里带 `severity` / `ageText`（按当前时刻算的），
- *   `execDoc` 也可能随文件变化 —— 把它们算进指纹，等于「每次读都不一样」，
+ * ★ 只取**稳定字段**：`debts` 里带 `severity` / `ageText`（按当前时刻算的）——
+ *   把它们算进指纹，等于「每次读都不一样」，
  *   于是每个工具调用都会写一条事件（**会爆炸**）。这里只取真正决定面板的数据。
  *
  * @param {any} payload `buildStatePayload()` 的结果。

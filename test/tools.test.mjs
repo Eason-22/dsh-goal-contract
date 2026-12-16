@@ -3665,28 +3665,25 @@ test('★★★ t126：只改验收 + 宿主批准 → 放行，且凭据读回�
   assert.equal(saved.includes('导出格式支持 CSV'), true, '★ 验收确实落库了（读契约原文）');
 });
 
-test('★★★ t126：纯信息类改动（只写执行文档正文）→ 不弹卡、不需要批准、不 +版本', async () => {
+test('★★★ t126：纯信息类改动（只改 objective 措辞）→ 不弹卡、不需要批准', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const logger = { warn() {}, info() {}, debug() {} };
   const defs = buildGoalToolDefinitions({ ledger, logger, now: () => 1700000000000, downgradeApproved: async () => false });
   const exec = { agent: { session: { id: 't126-info' } } };
   const call = (name, args) => defs.find((d) => d.name === name).execute(args, exec);
-  // ★★★ t127：这里的**声明**原来用的是「老键 acceptance + 0.5.0 的条目」（`acceptance:[{id,claim}]`）——
-  //   那正是 t127 修的那个形状（老迁移按「验收条」读它 ⇒ claim 静默丢成空验收），
-  //   现在写侧**当场拒**（账本一字不写）⇒ 夹具改用 canonical 形状。
-  //   ★ 本用例要验的是「纯信息类改动不弹卡」，断言一个字没动。
   await call('goal_lifecycle', { action: 'declare', objective: '把导出功能做完', milestones: [{ id: 'm1', title: '入口', acceptance: [{ id: 'a1', claim: '导出入口能打开' }] }] });
   const before = await ledger.read('t126-info');
-  // ★ 纯信息类 = **只写执行文档正文**（不动 allow / deny / milestones / acceptance / plan）。
-  //   ★ 注意：改里程碑措辞在本仓**不属于** info（t30 逐字钉着「改措辞要走批准」），所以不拿它当 info 的例子。
+  // ★ 纯信息类 = 只改 objective 措辞（不动 allow / deny / milestones / acceptance）。
   const amended = await call('goal_lifecycle', {
     action: 'amend',
-    reason: '把执行文档正文补完整一点',
-    execDoc: ['## 背景与目标','x','## 讨论过的方案','x','## 最终定案','x','## 排除项与原因','x','## 关键约束','x'].join('\n'),
+    reason: '把目标措辞说得更清楚一点',
+    objective: '把导出功能做完（含 CSV）',
   });
   assert.equal(amended.ok, true, `★ 纯信息类改动不许弹卡（实际：${amended.message}）`);
   const after = await ledger.read('t126-info');
-  assert.equal(after?.plan?.version ?? null, before?.plan?.version ?? null, '★ 信息类改动不 +版本');
+  assert.equal(after?.objective, '把导出功能做完（含 CSV）');
+  assert.equal(Object.prototype.hasOwnProperty.call(after ?? {}, 'plan'), false, '★ 运行时契约不带 plan');
+  assert.equal(before?.objective, '把导出功能做完');
 });
 
 // ── t127：老形状 acceptance 静默丢 claim（真 bug：看起来写进去了，实际丢了）──────
@@ -3825,8 +3822,7 @@ test('★★★ t129：工具文案不许说「appendMilestones 不需要问用�
     assert.match(description, /Changing scope or acceptance needs user approval/u,
         '★ 工具描述要写清「改范围 / 验收要用户批准」（英文等价句）');
     // ★ 参数说明（紧贴着 appendMilestones 那个参数的那份）才放「追加验收 = 改验收」。
-    //   ★ 不许塞进工具 description —— goal_lifecycle 的 description 有码点硬预算（语言换算后 1000）
-    //   （test/lane-execdoc-write.test.mjs），塞进去就会把那个守卫顶爆。
+    //   ★ 不许塞进工具 description —— goal_lifecycle 的 description 有码点硬预算（见 test/tool-descriptions.test.mjs）。
     const appendText = String(goal.parameters?.properties?.appendMilestones?.description ?? '');
     assert.match(appendText, /追加验收/u, '★ appendMilestones 的参数说明要写清「追加验收 = 改验收」');
     assert.match(appendText, /批准/u, '★ appendMilestones 的参数说明要写清「照样要用户批准」');
@@ -4099,72 +4095,7 @@ test('★★★ t133 ①e：叶子底下带着 0.5.0 的 acceptance 子项 ⇒ *
     assert.equal(child.judge, 'machine', '★★ 子项的 judge 也不许被静默降级');
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ★★★ t136（第五次真机复验）：**amend 丢 execDoc 却回「已写入」**
-//   有方案时落盘走的是「方案渲染」，手写正文被整份丢弃，返回却照样说已写入。
-//   口径：**一份来源**（有方案 ⇒ 由方案渲染）⇒ 手写 execDoc 直接拒，文案说清后果。
-// ═══════════════════════════════════════════════════════════════════════════
-import { planExecDocConflictMessage } from '../src/tools.js';
 import { readFileSync as t136ReadFileSync } from 'node:fs';
-
-test('★★★ t136：amend 带 execDoc + 契约里有 plan ⇒ 拒，账本与文档都不动（不许说「已写入」）', async () => {
-  const ledger = createLedger(memoryLedgerPort());
-  const logger = { warn() {}, info() {}, debug() {} };
-  const docs = [];
-  const defs = buildGoalToolDefinitions({
-    ledger,
-    logger,
-    now: () => 1700000000000,
-    downgradeApproved: async () => true,
-    execDocWriter: (goalId, content) => { docs.push({ goalId, content }); return `/tmp/${goalId}/exec-doc.md`; },
-  });
-  const exec = { agent: { session: { id: 't136-tools-a' } } };
-  const call = (name, args) => defs.find((d) => d.name === name).execute(args, exec);
-
-  const declared = await call('goal_lifecycle', {
-    action: 'declare',
-    objective: '把导出功能做完',
-    acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
-    plan: {
-      objective: '把导出功能做完',
-      background: '用户要求把导出功能做完（含 CSV）。',
-      scope: { in: ['src/**'], out: ['面板改版'] },
-      constraints: ['不改 src/index.js'],
-      workItems: [{ id: 'w1', title: '导出' }],
-      decisions: [{ id: 'd1', decision: '先做 CSV', why: '用户先要它', alternatives: ['先做 XLSX'], status: 'accepted' }],
-    },
-  });
-  assert.equal(declared.ok, true, `★ 声明必须成功：${declared.message}`);
-  const docsAfterDeclare = docs.length;
-  const revisionBefore = await ledger.currentRevision('t136-tools-a');
-
-  // ★ 只传 execDoc（方案在契约里，不在这次参数里）。
-  const rejected = await call('goal_lifecycle', {
-    action: 'amend',
-    reason: '把执行文档正文补上模型自己写的细节（用户要求）',
-    execDoc: ['## 背景与目标', 'x', '## 讨论过的方案', 'x', '## 最终定案', 'x', '## 排除项与原因', 'x', '## 关键约束', 'x'].join('\n'),
-  });
-
-  assert.equal(rejected.ok, false, '★★ 必须被拒（否则手写正文被静默丢弃、返回还说已写入）');
-  assert.match(String(rejected.message ?? ''), /plan 与 execDoc 只能给一个/u, '★ 文案要点名互斥');
-  assert.doesNotMatch(String(rejected.message ?? ''), /已写入/u, '★★ 被拒时一个字都不许说「已写入」');
-  assert.equal(docs.length, docsAfterDeclare, '★★ 被拒 ⇒ 文档一次都不许写（旧正文不许被覆盖）');
-  assert.equal(await ledger.currentRevision('t136-tools-a'), revisionBefore, '★ 被拒 ⇒ 账本一字不动');
-});
-
-test('★★★ t136：互斥文案只有一处（同一个决定不许两套说法）', () => {
-  const source = t136ReadFileSync(new URL('../src/tools.js', import.meta.url), 'utf8');
-  const hits = (source.match(/plan 与 execDoc 只能给一个：/gu) ?? []).length;
-  assert.equal(hits, 1, `★ 互斥文案只能有一处（实际 ${hits} 处）—— 两套说法会让下一单照着旧话改`);
-
-  const message = planExecDocConflictMessage('amend');
-  assert.match(message, /plan 与 execDoc 只能给一个/u, '★ 要点名互斥');
-  assert.match(message, /整份覆盖/u, '★ 要说清手写正文会被整份覆盖');
-  assert.match(message, /没有写入账本/u, '★ 要说清「拒绝了就不算执行」');
-  assert.doesNotMatch(message, /已写入/u, '★ 文案里不许出现「已写入」这四个字（那正是这次要修的病）');
-  assert.match(planExecDocConflictMessage('declare'), /action:"declare"/u, '★ declare 那条路要按自己的动作名报');
-  assert.match(planExecDocConflictMessage('amend'), /action:"amend"/u, '★ amend 那条路要按自己的动作名报');
-});
 
 // ═══════════════════════════════════════════════════════════════════════
 // ★★★ t146（blocker + high，t145 合并前独立审查挖出来的）
@@ -4388,7 +4319,7 @@ test('★★★ t147 F2/F10 源码守卫：探针必须挂在开关后面（不�
   assert.equal(tempWrites.length, 5, `★ TEMP 调试写入应有 5 处且都在开关后面（实际 ${tempWrites.length}）`);
 });
 
-test('★★★ t147 F8：执行文档写失败 ⇒ 必须明说「没写进去」（不许静默回 ok）', async () => {
+test('★★★ t147 F8（改）：declare / amend 不再接 execDoc：未知字段明确拒绝、零写入、不写任何文档', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const logger = { warn() {}, info() {}, debug() {} };
   const defs = buildGoalToolDefinitions({
@@ -4396,27 +4327,25 @@ test('★★★ t147 F8：执行文档写失败 ⇒ 必须明说「没写进去�
     logger,
     now: () => 1700000000000,
     downgradeApproved: async () => true,
-    // ★ 模拟写盘失败（磁盘满 / 权限）：写入器返回 null = 没写成。
-    execDocWriter: () => null,
   });
   const exec = { agent: { session: { id: 't147-f8' } } };
   const call = (name, args) => defs.find((d) => d.name === name).execute(args, exec);
   const doc = ['## 背景与目标', 'x', '## 讨论过的方案', 'x', '## 最终定案', 'x', '## 排除项与原因', 'x', '## 关键约束', 'x'].join('\n');
 
   const declared = await call('goal_lifecycle', { action: 'declare', objective: 't147 F8', execDoc: doc });
-  assert.equal(declared.ok, true, `账本写成功 ⇒ ok 仍是 true：${declared.message}`);
-  assert.match(
-    String(declared.message ?? ''),
-    /没写进去/u,
-    `★★ 写失败必须明说「文档没写进去」（实际）：${declared.message}`,
-  );
-  assert.match(String(declared.message ?? ''), /旧的/u, '★ 要说明磁盘上还是旧正文');
+  assert.equal(declared.ok, false, 'declare 带 execDoc 必须失败');
+  assert.match(String(declared.message ?? ''), /execDoc/u, '文案要点名 execDoc');
+  assert.match(String(declared.message ?? ''), /没有写入账本/u, '要说明零写入');
+  assert.doesNotMatch(String(declared.message ?? ''), /已写入|没写进去/u, '不再承诺写或不写执行文档');
+  assert.equal(await ledger.currentRevision('t147-f8'), 0, '账本一字不动');
 
+  const okDeclared = await call('goal_lifecycle', { action: 'declare', objective: 't147 F8 正路' });
+  assert.equal(okDeclared.ok, true, `不带 execDoc 的 declare 正常：${okDeclared.message}`);
   const amended = await call('goal_lifecycle', {
-    action: 'amend', reason: '再补一次执行文档正文（写盘会失败）', execDoc: doc,
+    action: 'amend', reason: '再补一次修订（不带已移除的 execDoc）', execDoc: doc,
   });
-  assert.equal(amended.ok, true, `账本写成功 ⇒ ok 仍是 true：${amended.message}`);
-  assert.match(String(amended.message ?? ''), /没写进去/u, '★★ amend 同样要明说没写进去');
+  assert.equal(amended.ok, false, 'amend 带 execDoc 必须失败');
+  assert.equal(await ledger.currentRevision('t147-f8'), 1, '被拒的 amend 不推进修订号');
 });
 
 test('★★★ t147 F9：goal_ask(void) 落账失败 ⇒ 不许回 voided（要如实报失败）', async () => {
@@ -4462,7 +4391,7 @@ test('★★★ t147 F5/F6：add 的批准口径与 approvedBy 文案不许自�
   // ★ t17：英文确认稿的等价句 ——「新增里程碑只要 title，不用用户批准」。
   assert.match(
     toolText,
-    /Adding a milestone needs only title \(workItemId and acceptance are optional\), with no user approval\./u,
+    /Adding a milestone needs only title \(acceptance is optional\), with no user approval\./u,
     '★★ 要写准：add 不用等批准（英文确认稿逐字）',
   );
   const acceptanceText = String(milestone.parameters?.properties?.acceptance?.description ?? '');

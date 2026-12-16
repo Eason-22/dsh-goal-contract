@@ -208,26 +208,6 @@ phaseOfEntries,
 } from './rules.js';
 // ★★ #85 补充：收尾时把「后来已经做过了」的那批**另列一区**（只标注，不销账 —— 账本状态一个字都不动）。
 import { annotateDoneIdeas } from './queue-done.js';
-// ★★ 目标执行文档的**落盘**（原子写 + 覆盖写；本仓唯一的写入口）。
-//   ★ changelog-store.js 不依赖 tools.js（单向依赖，不会成环）。
-import { writeExecDoc } from './changelog-store.js';
-// ★★★ v5（0.5.0）/ P1-1：执行方案（Plan）—— 纯函数叶子模块（不依赖仓内任何文件）。
-//   ★ 方案是**契约的一个字段**（与里程碑写在同一条账本记录里），不是第 5 个工具。
-//   ★ 这里的四个函数各管一件事：规范化 / 变更分类 / 版本+变更记录 / 渲染执行文档。
-import {
-    PLAN_EXEC_DOC_SECTIONS,
-    PLAN_STATUSES,
-    applyPlanVersion,
-    classifyContractChange,
-    normalizePlan,
-    planExecDocMissingMessage,
-    planExecDocMissingSections,
-    planImpactOf,
-    planPatchInto,
-    planProgressOf,
-    planScopeOf,
-    renderPlanExecDoc,
-} from './plan.js';
 // ★★★ v5（0.5.0）/ P2-1：未完结事项（note）—— **一条 note，不分类型**（纯函数叶子模块）。
 //   ★ 类型降级成内部 `source` 标签（只做归类，不参与任何判定与召回）。
 import {
@@ -252,6 +232,8 @@ import {
     reduceNotes,
     // ★ v5 / P3-3：老欠账投影成 note 的归约口（notes.js 那一份，工具层不另写一套）。
     notesFromEntries,
+    // 可处理的未结事项（读侧排除系统临时目录里的验证脚本临时物）。
+    actionableOpenNotes,
 } from './notes.js';
 
 export { COORDINATION_TOOL_NAMES, COORDINATION_TOOL_PREFIXES, isCoordinationTool };
@@ -380,126 +362,6 @@ export function debtItemOf(debt, { covered = false, coveredBy = '' } = {}) {
 function strictObject(properties, required = []) {
     return { type: 'object', properties, required, additionalProperties: false };
 }
-
-// ── ★★ 目标执行文档（exec-doc）────────────────────────────────────────────────
-//   ★ 用户原话（口径不能偏）：
-//     「前者'目标执行文档'负责把最初的沟通细节详细记录下来，并且后续有变化的时候也更新进去，保持是最新的状态」
-//     「是不是还可以做成固定格式的二审代码检验，少了这部分就不行」
-//   ⇒ **固定五个小节**（标题逐字）：缺任何一节 → **拒绝这次调用**（二审）。
-//   ⇒ **不传 execDoc = 完全不参与**：不写、不报错（存量调用一个字都不受影响）。
-//   ⇒ 落盘位置：`<插件目录>/data/<目标id>/exec-doc.md`（与调整记录同一个家）。
-
-/** 目标执行文档必须包含的小节（标题**逐字**；这是二审的依据）。 */
-export const EXEC_DOC_SECTIONS = Object.freeze([
-    '## 背景与目标',
-    '## 讨论过的方案',
-    '## 最终定案',
-    '## 排除项与原因',
-    '## 关键约束',
-]);
-
-/**
- * 目标执行文档**缺了哪几个小节**（返回缺的小节标题，逐字）。
- *
- * ★ 判定口径：**整行**等于小节标题才算数（`## 关键约束` 独占一行）。
- *   正文里写「见 ## 关键约束」不算 —— 那种写法就是「见对话」，等于当场丢弃细节。
- *
- * @param {string} content 文档正文。
- * @returns {string[]} 缺的小节（按固定顺序）。
- */
-export function missingExecDocSections(content) {
-    const text = typeof content === 'string' ? content : '';
-    const lines = new Set(text.split(/\r?\n/).map((line) => line.trim()));
-    return EXEC_DOC_SECTIONS.filter((section) => !lines.has(section));
-}
-
-/**
- * 「目标执行文档缺小节」的**拒绝文案**。
- *
- * ★ 必须说清三件事（缺哪几节 / 为什么必须写全 / 可照抄的骨架）——
- *   只说「格式不对」等于把调用方推回去猜，猜不对就会原样再试一次。
- *
- * @param {string[]} missing 缺的小节标题。
- * @returns {string} 人话（能直接读的拒绝原因）。
- */
-export function execDocRejectionMessage(missing) {
-    const list = (Array.isArray(missing) ? missing : []).filter((s) => typeof s === 'string' && s !== '');
-    const named = list.map((section) => `「${section}」`).join('、');
-    return '拒绝：目标执行文档缺 ' + list.length + ' 个小节 —— 缺 ' + named
-        + '（本次没有写入账本，也没有写文档）。'
-        + '\n★ 为什么必须写全：这份文档是**上下文压缩后唯一的细节来源** ——'
-        + '压缩一旦发生，对话里的细节会被丢掉；写「见对话」「同上」等于当场丢弃，'
-        + '压缩发生后**无法复原**。'
-        + '\n★ 可照抄的骨架（五个小节标题**逐字**照抄，内容自己写）：'
-        + '\n  ## 背景与目标'
-        + '\n  <为什么做这件事、要达成什么>'
-        + '\n  ## 讨论过的方案'
-        + '\n  <考虑过哪些做法、为什么考虑>'
-        + '\n  ## 最终定案'
-        + '\n  <最后选了哪个、为什么>'
-        + '\n  ## 排除项与原因'
-        + '\n  <哪些做法没选、为什么排除>'
-        + '\n  ## 关键约束'
-        + '\n  <不许碰的东西、必须遵守的条件>';
-}
-
-/**
- * ★★★ t136（第五次真机复验：**文案骗人**）：契约里**已经有方案**时，手写 `execDoc` 一律收不了。
- *
- * ★ 病根（真机现象）：模型用 `amend` 传 `execDoc`，工具回「目标执行文档已写入」，
- *   但磁盘上 `exec-doc.md` 正文**还是旧的**（时间戳变了、内容没变）。
- *   落盘那一行是 `finalNext?.plan ? renderPlanExecDoc(...) : execDocInput` ——
- *   契约里有方案时，手写正文被**整份丢弃**，返回却照样说「已写入」。
- *   而 `declare` 那条互斥闸只拦得住「**这次**同时给了 plan」，拦不住「契约里早就已经有方案」。
- *
- * ★ 口径（与 declare 的互斥闸**同一条**，不许两套说法）：**一份来源** ——
- *   有方案 ⇒ 执行文档由方案渲染；手写正文不再接受
- *   （收下就会被渲染结果覆盖 = 对模型说假话）。
- *   ★ 为什么选「拦住」而不是「把手写正文合并进渲染结果」：
- *     ① v5 的设计就是 exec-doc = 方案的投影（单一真相）；合并会让「方案 + 手写」变成两份来源，
- *        正是 v5 要消除的那种「两份对不上」；
- *     ② 合并还得猜「这段手写正文该插进五节里的哪一节」—— 模型没说要插哪儿，猜就是替用户改内容。
- *
- * @param {string} action `declare` / `amend`（文案点名是哪条路拒的）。
- * @returns {string} 人话（说清为什么拒、怎么改、以及「拒绝了就不算执行」）。
- */
-export function planExecDocConflictMessage(action = 'amend') {
-    const act = String(action ?? '').trim() === 'declare' ? 'declare' : 'amend';
-    return 'plan 与 execDoc 只能给一个：这个目标**已经有方案**，执行文档由方案自动渲染'
-        + '（手写 markdown 会被渲染结果**整份覆盖** —— 收下它就是对你说假话）。'
-        + '\\n★ 要改执行文档里的文字，就改**方案里的字段**'
-        + '（background / decisions / constraints / risks / scope），执行文档会跟着重新渲染。'
-        + `\\n★ 本次 goal_lifecycle（action:"${act}"）**没有写入账本、也没有写文档**（拒绝了就不算执行）。`;
-}
-
-/**
- * 本插件自己的根目录（`.../dsh-goal-contract`）。
- *
- * ★ 目标执行文档落在它下面的 `data/` 里（用户原话：「存放要在插件目录……就属于这个插件的/data」）。
- * ★ 从 `import.meta.url` 推（`src/tools.js` 的上一级就是插件根）——
- *   不靠宿主注入：宿主那边不用多接一处，单测也能直接用。
- */
-const PLUGIN_ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '..');
-
-/**
- * `execDoc` 参数的 schema 描述。
- *
- * ★ 放这里（**参数说明**）而不是工具 description 里：工具 description 每轮都进模型上下文，
- *   有 700 码点预算；参数说明不占那个预算，可以把话说全。
- *
- * @type {string}
- */
-const EXEC_DOC_PARAM_DESCRIPTION = '目标执行文档正文（可选）：把最初的沟通细节详细记下来。'
-    + '★ 必须含这五个小节标题（**逐字**，每条独占一行）：'
-    + '## 背景与目标 / ## 讨论过的方案 / ## 最终定案 / ## 排除项与原因 / ## 关键约束。'
-    + '缺任何一节 → 这次调用会被拒（这份文档是**上下文压缩后唯一的细节来源**，'
-    + '写「见对话」「同上」等于当场丢弃，压缩发生后无法复原）。'
-    + '★ 落在 <插件目录>/data/<目标id>/exec-doc.md，**覆盖写**'
-    + '（后续有变化的时候再传一次，就保持成最新的状态）。'
-    // ★★★ t136：**已经有方案时不要传 execDoc** —— 传了会被拒（否则只能把手写正文整份丢弃、
-    //   再对模型说「已写入」）。这句写在参数说明里，模型读得到，省得它白试一次。
-    + '★ **这个目标已经有 plan 时不要传 execDoc**（plan 与 execDoc 只能给一个）：'
-    + '有方案 ⇒ 执行文档由方案渲染；要改文字请改方案字段，传 execDoc 会被拒。';
 
 // ── 占用看板：**整套已删除**（t150，2026-12-11 用户明确要求「这三个都删掉」）──────────
 //   ★ 原来这里是一张**进程内的占用登记表**（Map）+ 四个导出（登记 / 查有没有 / 读全部 / 清空），
@@ -848,10 +710,6 @@ const MILESTONES_SCHEMA = {
                 description: '这个里程碑要做什么 —— ★ 必须写成**可观察的行为**，且**能被一条命令直接证明**。',
             },
             trigger: { type: 'string', description: '用户原话（可选；面板显示用）。' },
-            workItemId: {
-                type: 'string',
-                description: '挂在方案的哪一条 workItem 上（追溯；给了就必须能在 plan.workItems 里找到）。',
-            },
             acceptance: {
                 type: 'array',
                 description: '这条里程碑下面的**验收条目**（子；claim + checks + judge + rubric）。',
@@ -881,110 +739,6 @@ const MILESTONES_SCHEMA = {
         additionalProperties: false,
     },
 };
-
-/** ★ v5：PLAN_SCHEMA */
-const PLAN_SCHEMA = {
-    type: 'object',
-    description: '★ 执行方案（Plan）：契约的一个字段。'
-        + '版本号 / 变更记录由工具层按变更类别自动维护（范围·验收·WBS 变了才 +1）。',
-    properties: {
-        id: { type: 'string', description: '方案 id（不给就自动补 plan-1）。' },
-        version: { type: 'integer', description: '方案版本（一般不用手写 —— 工具层自己算）。' },
-        status: {
-            type: 'string',
-            enum: [...PLAN_STATUSES],
-            description: '方案状态：draft（草案）/ approved（已批准）/ complete（已完成）/ superseded（被取代）。',
-        },
-        objective: { type: 'string', description: '一句话目标（方案自己的目标；不给就用契约的 objective）。' },
-        background: { type: 'string', description: '为什么做（用户原话 / 背景）。' },
-        scope: {
-            type: 'object',
-            description: '做什么 / 明确不做什么。',
-            properties: {
-                in: { type: 'array', items: { type: 'string' }, description: '这次要做的。' },
-                out: { type: 'array', items: { type: 'string' }, description: '这次明确不做的。' },
-            },
-            additionalProperties: false,
-        },
-        constraints: { type: 'array', items: { type: 'string' }, description: '约束（不许碰什么 / 兼容性 / 时间）。' },
-        workItems: {
-            type: 'array',
-            description: '工作分解（WBS）—— 里程碑靠 workItemId 挂到这里（追溯）。',
-            items: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: 'workItem id（不给就自动补 w1、w2…）。' },
-                    title: { type: 'string', description: '这一条工作是什么。' },
-                    detail: { type: 'string', description: '怎么做（可选）。' },
-                    dependsOn: { type: 'array', items: { type: 'string' }, description: '依赖哪几条（workItem id）。' },
-                },
-                required: ['title'],
-                additionalProperties: false,
-            },
-        },
-        decisions: {
-            type: 'array',
-            description: '决策记录（ADR 风格：定了什么 / 为什么 / 备选方案）。',
-            items: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: '决策 id（不给就自动补 d1、d2…）。' },
-                    at: { type: 'integer', description: '决定时刻（epoch 毫秒）。' },
-                    decision: { type: 'string', description: '定了什么。' },
-                    why: { type: 'string', description: '为什么这么定。' },
-                    alternatives: { type: 'array', items: { type: 'string' }, description: '考虑过但没选的方案。' },
-                    status: {
-                        type: 'string',
-                        enum: ['proposed', 'accepted', 'superseded', 'deprecated'],
-                        description: '这条决策的状态（默认 proposed）。',
-                    },
-                },
-                required: ['decision'],
-                additionalProperties: false,
-            },
-        },
-        openQuestions: {
-            type: 'array',
-            description: '还没定的问题（挂着等用户）。',
-            items: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: '问题 id（不给就自动补 q1、q2…）。' },
-                    question: { type: 'string', description: '要问什么。' },
-                    status: {
-                        type: 'string',
-                        enum: ['open', 'answered', 'dropped'],
-                        description: '这条问题的状态（默认 open）。',
-                    },
-                },
-                required: ['question'],
-                additionalProperties: false,
-            },
-        },
-        risks: {
-            type: 'array',
-            description: '风险（是什么 / 影响什么 / 怎么兜）。',
-            items: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: '风险 id（不给就自动补 r1、r2…）。' },
-                    risk: { type: 'string', description: '风险是什么。' },
-                    impact: { type: 'string', description: '影响什么。' },
-                    mitigation: { type: 'string', description: '怎么兜。' },
-                },
-                required: ['risk'],
-                additionalProperties: false,
-            },
-        },
-        changelog: {
-            type: 'array',
-            description: '变更记录（一般不用手写 —— 工具层自己写；旧版本不删）。',
-            items: { type: 'object' },
-        },
-    },
-    additionalProperties: false,
-};
-
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★★ t14（task-14）：**替换不许悄悄冲掉已打勾的条目**
@@ -3101,11 +2855,8 @@ export const DECLARE_ALLOWED_KEYS = Object.freeze([
     //   ★ 与老键 `acceptance` **并存**：两个都传且不一致 ⇒ 拒收并点名冲突字段
     //     （真相只有 `milestones` 一份，`acceptance` 是派生只读投影）。
     'milestones',
-    // ★★★ v5 / P1-1：执行方案（Plan）—— 契约的一个字段。
-    'plan',
     'confirmReplace',
     'plainReason',
-    'execDoc',
 ]);
 
 /**
@@ -3125,8 +2876,7 @@ export const COMPLETE_ALLOWED_KEYS = Object.freeze(['reason', 'summary']);
 /**
  * ★★★ v5（0.5.0）/ P2-1：complete 独有的**紧急出口**字段。
  *
- * ★ force:true ⇒ 有未结 note 也允许收尾（未结的写进执行文档的「未完结事项」段，
- *   并在账本里各记一条 kind='note'（status='open'）留给下一轮接手）。
+ * ★ force:true ⇒ 有未结 note 也允许收尾（并在账本里各记一条 carryover 留痕留给下一轮接手）。
  */
 export const COMPLETE_FORCE_KEYS = Object.freeze(['force']);
 
@@ -3369,7 +3119,7 @@ export const ASK_ACTIONS = Object.freeze(['ask', 'void']);
 /** `milestone` 每个动作各自认哪些字段（白名单外的键一律拒）。 */
 export const MILESTONE_ACTION_KEYS = Object.freeze({
     // ★ add：新增一条里程碑（= 新增一条验收承诺）⇒ **不用等用户批准**（删 / 改 / 降级才要）。
-    add: Object.freeze(['title', 'workItemId', 'acceptance', 'approvedBy']),
+    add: Object.freeze(['title', 'acceptance', 'approvedBy']),
     // ★ accept：**老的 index / milestone 写法继续认**（老账本与老测试都靠它定位），
     //   同时认总纲 §4.3.2 的 milestoneId / acceptanceId（一次只判一条验收条目）。
     accept: Object.freeze([...ACCEPT_ALLOWED_KEYS, 'milestoneId', 'acceptanceId']),
@@ -3400,12 +3150,6 @@ const GOAL_TOOL_PARAMS = {
     acceptance: ACCEPTANCE_SCHEMA,
     // ★★★ v5（0.5.0）/ P1-1：canonical 新形状（里程碑为父、验收条目为子）。
     milestones: MILESTONES_SCHEMA,
-    // ★★★ v5 / P1-1：执行方案（Plan）—— 契约的一个字段。
-    plan: PLAN_SCHEMA,
-    planPatch: {
-        ...PLAN_SCHEMA,
-        description: '★ amend 用：**只给要改的那几项**（没给的沿用现有方案）。改范围 / 验收要用户批准 —— 见 approvedBy。',
-    },
     approvedBy: APPROVED_BY_SCHEMA,
     appendMilestones: {
         type: 'array',
@@ -3425,7 +3169,6 @@ const GOAL_TOOL_PARAMS = {
             + '不给 → 会被拒（账本一笔都不写、契约和修订号都不变）。',
     },
     plainReason: { type: 'string', description: '给非程序员看的一句话（可选，面板默认显示它）。' },
-    execDoc: { type: 'string', description: '★ declare / amend 用：更新「目标执行文档」。' + EXEC_DOC_PARAM_DESCRIPTION },
     // —— complete 用 ——
     reason: { type: 'string', description: `为什么这个目标算完成（至少 ${REASON_MIN_LENGTH} 个字符，会原样记进台账）。` },
     summary: { type: 'string', description: '一句话收尾说明（可选，进台账给面板显示）。' },
@@ -3433,7 +3176,7 @@ const GOAL_TOOL_PARAMS = {
     force: {
         type: 'boolean',
         description: '★ **紧急出口**（仅 action="complete"）：还有未完结事项也要收尾 ⇒ 带 force:true。'
-            + '未结的会写进执行文档的「未完结事项」段，并在账本里各记一条留给下一轮接手。',
+            + '未结的会在账本里各记一条 carryover 留痕留给下一轮接手。',
     },
 };
 
@@ -3524,7 +3267,6 @@ const MILESTONE_TOOL_PARAMS = {
     },
     // —— add 用 ——
     title: { type: 'string', description: '★ add 用：**title 必填** —— 这条里程碑做完什么？（一句话，写可观察的行为）。' },
-    workItemId: { type: 'string', description: '★ add 用：挂到方案里的哪一条工作项（没有方案就留空）。' },
     // ★★★ t140（真机功能缺陷：**模型照可见参数表根本不知道能传**）：
     //   `MILESTONE_ACTION_KEYS.add` 里一直认 `acceptance`，但这张**模型可见**的参数表里没有它
     //   ⇒ 模型只能先加一条空里程碑、再逐条补验收（承诺的能力缺一半）。
@@ -3635,12 +3377,9 @@ export const AMEND_ALLOWED_KEYS = Object.freeze([
     'acceptance',
     // ★★★ v5（0.5.0）/ P1-1：canonical 新形状 + 方案 + 用户批准标记。
     'milestones',
-    'plan',
-    'planPatch',
     'approvedBy',
     'appendMilestones',
     'confirmReplace',
-    'execDoc',
     'plainReason',
 ]);
 
@@ -3934,15 +3673,13 @@ const GOAL_QUERY_OUTPUT = {
             // ★★★ v5（0.5.0）/ P3-1 / N2：**scope 只剩「对象」这一种形状**。
             //   老 `goal_query` 的 debts 那条路给的是**会话范围字符串**，
             //   随 8 个老工具定义一起删掉了 ⇒ 字符串分支**收回**（不许同键两义）：
-            //   {allow, deny} = **生效范围**；有执行方案时另带 planScope
-            //   （方案自己的范围 —— 两者可以不同，各说各的）。
+            //   {allow, deny} = **生效范围**。
             scope: {
-                description: '★ 生效范围：{allow, deny}（有方案时另带 planScope）。',
+                description: '★ 生效范围：{allow, deny}。',
                 type: 'object',
                 properties: {
                     allow: { type: 'array', items: { type: 'string' } },
                     deny: { type: 'array', items: { type: 'string' } },
-                    planScope: { type: 'object' },
                 },
                 additionalProperties: true,
             },
@@ -3965,58 +3702,6 @@ const GOAL_QUERY_OUTPUT = {
             notesReadable: { type: 'boolean', description: '★ 未完结事项那一册读得出来吗（false = 读不到，不代表没有）。' },
             readDegraded: { type: 'boolean', description: '★ 部分读不到（上面两册之一失败）：true 时那两路数字不作结论。' },
             newGoalPrompt: { type: 'string' },
-            // ★★★ v5（0.5.0）/ P1-1：**方案与进度汇总**（模型读的是这些字段，不是那份 md）。
-            //   ★ 方案是契约的一个字段 ⇒ 真相只有一份（`contract.plan`）。
-            plan: {
-                type: 'object',
-                description: '执行方案（**永远是对象**：老契约没有方案时是一份空的，'
-                    + 'hasPlan=false —— 契约里不会被臆造出一份空方案，但回执里字段形状要稳定）。',
-                properties: {
-                    present: { type: 'boolean', description: '这个目标到底有没有方案。' },
-                    id: { type: 'string' },
-                    version: { type: 'integer' },
-                    status: { type: 'string' },
-                    objective: { type: 'string' },
-                    scope: {
-                        type: 'object',
-                        properties: {
-                            in: { type: 'array', items: { type: 'string' } },
-                            out: { type: 'array', items: { type: 'string' } },
-                        },
-                        required: ['in', 'out'],
-                        additionalProperties: false,
-                    },
-                    workItems: {
-                        type: 'array',
-                        items: {
-                            type: 'object',
-                            properties: {
-                                id: { type: 'string' },
-                                title: { type: 'string' },
-                                detail: { type: 'string' },
-                                dependsOn: { type: 'array', items: { type: 'string' } },
-                            },
-                            required: ['id', 'title', 'detail', 'dependsOn'],
-                            additionalProperties: false,
-                        },
-                    },
-                },
-                required: ['present', 'id', 'version', 'status', 'objective', 'scope', 'workItems'],
-                additionalProperties: false,
-            },
-            hasPlan: { type: 'boolean', description: '这个目标有没有执行方案（没有就是 false）。' },
-            planVersion: { type: 'integer', description: '方案版本（没有方案就是 0）。' },
-            planProgress: {
-                type: 'object',
-                description: '方案的进度（**里程碑级**：done / total / percent）。',
-                properties: {
-                    done: { type: 'integer' },
-                    total: { type: 'integer' },
-                    percent: { type: 'integer' },
-                },
-                required: ['done', 'total', 'percent'],
-                additionalProperties: false,
-            },
             // ★★★ t183（R4）：**产出键与 schema 双向对齐** ——
             //   `openNotes` 这个键名**已退休**（它当年装的是「未清欠账数」⇒ 同名两义），
             //   产出侧早就不产它了 ⇒ 留着就是**死声明面**（让人以为还有这个键）。
@@ -4027,11 +3712,6 @@ const GOAL_QUERY_OUTPUT = {
             notesOpen: { type: 'integer', description: '★ 未结 note 数（未完结事项）——与 debtsOpen（未清欠账数）是两件事。' },
             notes: { type: 'array', items: { type: 'object' }, description: '★ 全部 note（含 done / dropped），每条带 surfacedCount。' },
             debtsOpen: { type: 'integer', description: '未清欠账数（0.4.0 的欠账：承诺 / 欠交付 / 尾巴 / 临时文件）。' },
-            recentChanges: {
-                type: 'array',
-                description: '方案最近的变更记录（最多 5 条；没有方案就是空数组）。',
-                items: { type: 'object' },
-            },
             nextStep: { type: 'string', description: '下一步的一句人话建议。' },
             // ★★ 第九组：goal_history 下线后，它的返回字段必须在这里声明——
             //   goal_query(what:"history") 与它共用同一个 handler，产出照样带这两个键；
@@ -4343,23 +4023,21 @@ const NOTE_OUTPUT = {
             duplicate: { type: 'boolean', description: '★ 同指纹 + 24h 内已经记过 ⇒ 没新建（返回已有那条的 id）。' },
             notesOpen: { type: 'integer', description: '★ 未结 note 数（未完结事项）。' },
             // ★★★ v5 / P3-1 / t18 M3：**生效范围读回**（0.4.0 的 goal_query 就有 allow / deny 这一对键；
-            //   4 工具 13 动作之后不能把它弄丢）—— allow / deny 是**生效范围**，
-            //   planScope 是方案自己的范围（两者可以不同）。
+            //   4 工具 13 动作之后不能把它弄丢）—— allow / deny 是**生效范围**。
             // ★★★ v5（0.5.0）/ P3-1 / N2：**scope 只剩「对象」这一种形状**
             //   （老 debts 那条路的「会话范围字符串」随 8 个老工具定义一起删掉了 —— 不许同键两义）。
             scope: {
-                description: '★ 生效范围：{allow, deny}（有方案时另带 planScope）。',
+                description: '★ 生效范围：{allow, deny}。',
                 type: 'object',
                 properties: {
                     allow: { type: 'array', items: { type: 'string' } },
                     deny: { type: 'array', items: { type: 'string' } },
-                    planScope: { type: 'object' },
                 },
                 additionalProperties: true,
             },
             // ★★★ v5（0.5.0）/ P3-1 / N2：**会话范围**改名 `sessionScope` ——
             //   老 goal_query(what:"debts") 给的 `scope` 是**会话 id 字符串**；
-            //   `scope` 现在是**生效范围对象**（allow / deny / planScope）——
+            //   `scope` 现在是**生效范围对象**（allow / deny）——
             //   同键两义 ⇒ 宿主按 schema 判 invalid output ⇒ 整只工具报废。
             sessionScope: {
                 // ★★ v5（0.5.0）/ t59：这条 description **模型看得见**，不许再写老工具名。
@@ -4757,7 +4435,7 @@ const GOAL_CONTRACT_OUTPUT = {
  * ★★★ v5（0.5.0）/ P3-1：**goal** 的输出契约（声明 / 修订 / 收尾 / 查状态四条路共用一份）。
  *
  * ★ 为什么是**并集**而不是新写一份：四条路返回的键本来就不同（status 有 progress/history/
- *   notes，complete 有 summary/execDocPath……），写成「严格一份」就得给每条路单开 schema ——
+ *   notes，complete 有 summary……），写成「严格一份」就得给每条路单开 schema ——
  *   而宿主那边一个工具只有**一份** output.schema ⇒ 只能是宽松并集（additionalProperties:true）。
  * ★ 声明过的键**全部来自老三份 schema 的并集**（不许另写一份：另写就会漂）。
  */
@@ -6286,10 +5964,6 @@ function changeTargetsOf(from, to, change) {
         ]);
         for (const one of after) if (!before.has(one)) targets.push(String(one));
         for (const one of before) if (!after.has(one)) targets.push(String(one));
-        const scopeBefore = planScopeOf(from?.plan);
-        const scopeAfter = planScopeOf(to?.plan);
-        for (const one of scopeAfter.in) if (!scopeBefore.in.includes(one)) targets.push(String(one));
-        for (const one of scopeAfter.out) if (!scopeBefore.out.includes(one)) targets.push(String(one));
     }
     if (change?.acceptanceChanged === true) {
         // ★ 粒度 = **验收条目的标题**（人话层面「改了哪一条」）。
@@ -6307,6 +5981,38 @@ function changeTargetsOf(from, to, change) {
         }
     }
     return [...new Set(targets.map((one) => String(one).trim()).filter((one) => one !== ''))];
+}
+
+/**
+ * 一次契约变更的分类（**确定性**：只看字段）。
+ *   · scopeChanged      —— allow / deny 变了；
+ *   · acceptanceChanged —— 承诺面变了（增删里程碑 / 验收条目，或 claim/checks/judge/rubric 变了）；
+ *   · requiresApproval  —— scopeChanged || acceptanceChanged（只在改范围 / 验收时需要用户批准）。
+ */
+function contractChangeOf(from, to) {
+    const scopeBefore = {
+        allow: Array.isArray(from?.allow) ? from.allow.map((one) => String(one)) : [],
+        deny: Array.isArray(from?.deny) ? from.deny.map((one) => String(one)) : [],
+    };
+    const scopeAfter = {
+        allow: Array.isArray(to?.allow) ? to.allow.map((one) => String(one)) : [],
+        deny: Array.isArray(to?.deny) ? to.deny.map((one) => String(one)) : [],
+    };
+    const scopeChanged = JSON.stringify(scopeBefore) !== JSON.stringify(scopeAfter);
+    const structureOf = (milestones) => JSON.stringify((Array.isArray(milestones) ? milestones : []).map((milestone) => ({
+        acceptance: (Array.isArray(milestone?.acceptance) ? milestone.acceptance : []).map((entry) => ({
+            claim: String(entry?.claim ?? ''),
+            checks: Array.isArray(entry?.checks) ? entry.checks : [],
+            judge: String(entry?.judge ?? ''),
+            rubric: Array.isArray(entry?.rubric) ? entry.rubric : [],
+        })),
+    })));
+    const acceptanceChanged = structureOf(contractMilestones(from)) !== structureOf(contractMilestones(to));
+    return {
+        scopeChanged,
+        acceptanceChanged,
+        requiresApproval: scopeChanged || acceptanceChanged,
+    };
 }
 
 export function buildGoalToolDefinitions({
@@ -6339,10 +6045,6 @@ downgradeApproved = null,
     //   只是**优先项**：返回的不是可用目录时自动忽略，退回 exec 自带字段与 fallback。
     //   签名：(exec) => string | {root: string} | null
     sessionWorkspace = null,
-    // ★★ 目标执行文档的**写入器**（可注入，便于测试把文件写到临时目录）。
-    //   签名：(goalId, content) => string|null（写到的绝对路径；失败 → null）
-    //   ★ 不注入 → 用默认实现：写到**插件自己的** data/<目标id>/exec-doc.md。
-    execDocWriter = null,
     // ★★★ T125：**待答结算记录的写入器**（可注入，便于测试写到临时目录）。
     //   签名：(sessionId, callId, status, answer) => boolean（记进去没有）
     //   ★ 为什么走注入：真正落文件的那套在 src/index.js（插件状态目录 + pending-settle 分文件），
@@ -6468,12 +6170,18 @@ downgradeApproved = null,
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             notesReadError = error;
         }
+        // 可处理的未结项：排除系统临时目录里的验证脚本临时物（已结清留痕仍可见）。
+        const open = notesReadError === null ? actionableOpenNotes(all) : [];
+        const openIds = new Set(open.map((one) => String(one?.id ?? '')));
+        const visibleAll = all.filter((one) => String(one?.status ?? 'open') !== 'open'
+            || openIds.has(String(one?.id ?? '')));
         const filtered = notesReadError === null
             ? (wanted === 'all'
-                ? all
-                : all.filter((one) => String(one?.status ?? 'open') === wanted))
+                ? visibleAll
+                : (wanted === 'open'
+                    ? open
+                    : all.filter((one) => String(one?.status ?? 'open') === wanted)))
             : [];
-        const open = all.filter((one) => String(one?.status ?? 'open') === 'open');
         // ★★★ v5（0.5.0）/ P3-1：**欠账投影也在这里**（总纲 §4.6：goal_query(what:"debts")
         //   归位到 goal_note(action:"list") + goal_lifecycle(action:"status") 的 notes）—— 0.4.0 的欠账读侧那几份
         //   （debts / coveredByMilestone / anomalies / ledgerHealth）原样带出来，老口径不丢。
@@ -6530,7 +6238,7 @@ downgradeApproved = null,
             count: Array.isArray(debtView?.debts) ? Math.min(debtView.debts.length, limit) : 0,
             total: Number(debtView?.total ?? 0),
             // ★★★ v5 / P3-1 / N2：这一路查的是**哪一场会话** ⇒ 键叫 `sessionScope`，
-            //   **不叫** `scope`（`scope` 是生效范围 {allow, deny, planScope}，两者不许同键两义）。
+            //   **不叫** `scope`（`scope` 是生效范围 {allow, deny}，两者不许同键两义）。
             sessionScope: String(debtView?.sessionScope ?? goalId),
             ledgerHealth: String(debtView?.ledgerHealth ?? 'ok'),
             // ★ limit **同一条口径**用在两册上（note 清单 + 欠账投影）：都是「最多列几条」。
@@ -6583,31 +6291,6 @@ downgradeApproved = null,
                 ? `已豁免这一条（${String(args?.id ?? '')}）。未结 ${open.length} 条。`
                 : `已销掉这一条（${String(args?.id ?? '')}）。未结 ${open.length} 条。`,
         };
-    };
-
-    /**
-     * 写目标执行文档（**覆盖写**，保持最新状态）。
-     *
-     * ★ 写不进去**只 warn、不抛**：文档写不进去不该把「声明 / 修订目标契约」这件事一起搞挂。
-     * ★ 注入的写入器抛错也一样按「没写」处理（不许把异常穿到工具外面）。
-     *
-     * @param {string} goalId 目标 id。
-     * @param {string} content 文档正文。
-     * @returns {string|null} 写到的绝对路径；没写成 → null。
-     */
-    const writeExecDocument = (goalId, content) => {
-        try {
-            if (typeof execDocWriter === 'function') {
-                return execDocWriter(goalId, content) ?? null;
-            }
-            return writeExecDoc(goalId, content, { pluginRoot: PLUGIN_ROOT, logger });
-        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
-            logger?.warn?.(
-                `[dsh-goal-contract] 目标执行文档写入失败（按没写处理）: ${error?.message ?? error}`,
-            );
-            return null;
-        }
     };
 
     /**
@@ -7449,21 +7132,6 @@ downgradeApproved = null,
 
     const handleDeclare = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
-        // ★★ 目标执行文档的二审（**先于写账本**）：传了 execDoc 就得五个小节齐。
-        //   ★ 不传 = 完全不参与（不写、不报错）—— 存量调用一个字都不受影响。
-        const execDocInput = typeof args?.execDoc === 'string' ? args.execDoc : null;
-        if (execDocInput !== null) {
-            const missing = missingExecDocSections(execDocInput);
-            if (missing.length > 0) {
-                return failure(goalId, execDocRejectionMessage(missing));
-            }
-        }
-        // ★★★ v5 / P1-1 + t136：方案与手写执行文档**只能给一个**（文案只有一处，见 planExecDocConflictMessage）。
-        //   ★ 这一道是**早退**：这次同时给了 plan 和 execDoc 就当场拒（不用等读完契约）。
-        //   ★ 另一道在读完基线契约之后（契约里**本来就有**方案 —— 重复 declare 走的就是那条）。
-        if (execDocInput !== null && args?.plan !== undefined && args?.plan !== null) {
-            return failure(goalId, planExecDocConflictMessage('declare'));
-        }
         // ★★★ t127（静默丢数据）：老键 `acceptance` 上放着**新形状**时**当场拒** ——
         //   照这样存会把用户的验收**静默存成空的**（用户看到的是「我加的验收没了」）。
         //   ★ 拒在**写账本之前**（账本一字不写，修订号也不动）。
@@ -7504,16 +7172,6 @@ downgradeApproved = null,
                 ),
             };
         }
-        // ★★★ t136（第五次真机复验：**文案骗人**）：**契约里已经有方案**时，手写 execDoc 收不了。
-        //   ★ 为什么在这里（读完基线契约之后、写账本之前）：
-        //     上面那条互斥闸只看 `args.plan`（**这次**有没有给方案），
-        //     而重复 declare 时方案是**从基线契约继承来的** —— 只看 args 拦不住，
-        //     落盘那一步 `contract?.plan ? renderPlanExecDoc(...) : execDocInput` 会把
-        //     手写正文**整份丢弃**，返回却照样说「已写入」（真机现场）。
-        //   ★ 判据按**落库后的实际值**（contract.plan），不是「参数里带没带 plan」。
-        if (execDocInput !== null && contract?.plan !== null && contract?.plan !== undefined) {
-            return failure(goalId, planExecDocConflictMessage('declare'));
-        }
         // ★★ v5 / F7①：**判据不可完成**的契约直接拒（machine 却一条 check 都没有 ⇒
         //   这条验收永远判不了）—— 别把不可完成的契约放进目标里。
         const judgeProblems = contractJudgeProblems(contract.milestones);
@@ -7522,24 +7180,6 @@ downgradeApproved = null,
                 goalId,
                 `目标契约的判据写不了：${judgeProblems.join('；')}（本次没有写入账本）`,
             );
-        }
-        // ★★★ v5（0.5.0）/ P1-1：**方案（Plan）是契约的一个字段** —— 与里程碑写在同一条账本记录里。
-        //   ★ 写侧只认**规范形状**：非法输入一律中文拒绝并点名是哪个字段（plan.workItems[0] 缺 title…）。
-        //   ★ 老契约没有方案就是没有方案（**不臆造**一份空方案）。
-        if (args?.plan !== undefined && args?.plan !== null) {
-            try {
-                contract.plan = normalizePlan(args.plan, current?.plan ?? null);
-            } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                return failure(goalId, `方案写不了：${error?.message ?? error}（本次没有写入账本）`);
-            }
-            // ★★★ v5 / P1-1：**执行文档缺内容 ⇒ 写盘失败**（账本也不写）。
-            //   渲染前先算出缺哪几节：只有「排除项与原因」允许为空（写「（无排除项）」），
-            //   其余四节缺内容就是「方案缺东西」—— 不许拿兜底文案把空洞糊过去。
-            const missing = planExecDocMissingSections(contract.plan, contract);
-            if (missing.length > 0) {
-                return failure(goalId, `${planExecDocMissingMessage(missing)}（本次没有写入账本）`);
-            }
         }
         if (contractIsEmpty(contract)) {
             return failure(goalId, '目标契约不能是空的：至少写 objective，或 allow / deny / acceptance 之一（本次没有写入账本）');
@@ -7623,11 +7263,7 @@ downgradeApproved = null,
             //     同一个语义、两个入口，不该只有一边有守卫。
             //   ★ 必须在**写账本之前**拒（否则修订号已经被噪音污染）。
             const changed = diffContracts(current, contract);
-            // ★ v5（0.5.0）/ P1-1：**方案变了也算一次真变化**（diffContracts 是 0.4.0 的字段表，不含 plan）。
-            const declarePlanChanged = JSON.stringify(current.plan ?? null) !== JSON.stringify(contract.plan ?? null);
-            // ★ 目标执行文档**也算一次真变化**（文档内容真的变了 = 记录变了，不是空转）。
-            //   不带 execDoc 的重复声明照旧拒（那条闸一个字都不动）。
-            if (Object.keys(changed).length === 0 && execDocInput === null && !declarePlanChanged) {
+            if (Object.keys(changed).length === 0) {
                 return failure(
                     goalId,
                     '拒绝：这次重复声明**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
@@ -7636,21 +7272,13 @@ downgradeApproved = null,
                 );
             }
             // ★★★ v5（0.5.0）/ P1-1：**重复 declare 也是一次修订** ——
-            //   它走的是「把整份契约换掉」这条路，所以**变更闸与版本规则一样要生效**：
-            //   ① 改了范围 / 验收 ⇒ 要**宿主记录的批准**（否则「再声明一次」就是绕过 amend 那道闸的后门）；
-            //   ② 改了范围 / 验收 / WBS ⇒ 方案版本 +1 + 写 changelog（口径与 amend 逐字相同）。
-            const declareChange = classifyContractChange({
-                from: current,
-                to: contract,
-                milestonesFrom: contractMilestones(current),
-                milestonesTo: contractMilestones(contract),
-            });
-            const declareHasPlan = (current.plan ?? null) !== null || (contract.plan ?? null) !== null;
+            //   它走的是「把整份契约换掉」这条路，所以变更闸要生效：
+            //   改了范围 / 验收 ⇒ 要**宿主记录的批准**（否则「再声明一次」就是绕过 amend 那道闸的后门）。
+            const declareChange = contractChangeOf(current, contract);
             let declareApproval = { approved: false, source: '', at: 0, question: '' };
-            // ★★★ t28 N5：重复 declare 改范围 / 验收 **同样**要过批准闸（不再按「有没有方案」豁免）。
             if (declareChange.requiresApproval === true) {
                 const reasons = [];
-                if (declareChange.scopeChanged === true) reasons.push('改了范围（allow / deny / 方案 scope）');
+                if (declareChange.scopeChanged === true) reasons.push('改了范围（allow / deny）');
                 if (declareChange.acceptanceChanged === true) reasons.push('改了验收（增删里程碑或验收条目、或改了判据）');
                 const targets = changeTargetsOf(current, contract, declareChange);
                 declareApproval = await resolveHostApproval(
@@ -7679,57 +7307,6 @@ downgradeApproved = null,
                         + '改范围 / 验收就用 goal_lifecycle（action:"amend"，带理由）。',
                     );
                 }
-            }
-            // 版本 +1（只有范围 / 验收 / WBS 变了才发生；进度回写与措辞改动不动版本）。
-            if (contract.plan) {
-                const declareImpact = planImpactOf({
-                    from: current,
-                    to: contract,
-                    milestonesFrom: contractMilestones(current),
-                    milestonesTo: contractMilestones(contract),
-                });
-                const declareBump = applyPlanVersion(contract.plan, declareChange, {
-                    at: now(),
-                    by: 'model',
-                    what: declareChange.scopeChanged === true
-                        ? '改了范围'
-                        : (declareChange.acceptanceChanged === true ? '改了验收' : '改了工作分解（WBS）'),
-                    // ★★★ t28 N6：**why 不许恒空**。
-                    // ★★★ t117 / F3：**why 也不许是一句固定文案** —— 老实现是一句
-                    //   「重复声明：本次改了范围 / 验收 / 工作分解（…）」，三个词全列上去，
-                    //   等于什么都没说：看不出这次到底改了哪一类、动了哪几项。
-                    //   现在：① 有 reason 就用 reason；② 没有就如实说「未提供原因」，
-                    //   ③ **并点名这次实际改了什么**（范围 / 验收 / WBS + 具体条目）。
-                    why: String(args?.reason ?? '').trim()
-                        || `本次由重复声明（declare）触发，未提供原因；`
-                        + `改动明细：${[
-                            declareChange.scopeChanged === true ? '范围' : '',
-                            declareChange.acceptanceChanged === true ? '验收' : '',
-                            declareChange.wbsChanged === true ? '工作分解（WBS）' : '',
-                        ].filter((one) => one !== '').join(' / ') || '（未识别到类别）'}`
-                        + (changeTargetsOf(current, contract, declareChange).length > 0
-                            ? `（具体动了：${changeTargetsOf(current, contract, declareChange).join(' / ')}）`
-                            : '（没有点名到具体条目）'),
-                    impact: [
-                        ...declareImpact.scope,
-                        ...declareImpact.workItems,
-                        ...declareImpact.milestones,
-                        ...declareImpact.acceptance,
-                        // ★ t117 / F5：判据明细（c1 → c1+c2 这种），不再只说「判据变了」。
-                        ...checksDeltaTextOf(contractMilestones(current), contractMilestones(contract))
-                            .map((one) => `判据明细 ${one}`),
-                    ].join('；'),
-                    approvedBy: declareApproval.approved === true ? String(declareApproval.source ?? '') : '',
-                    approval: declareApproval.approved === true
-                        ? {
-                            source: declareApproval.source,
-                            at: declareApproval.at,
-                            // ★ t117 / F1：不许再往改动记录里塞空串（拿不到就写明为什么拿不到）。
-                            question: hostApprovalQuestionOf(approvalLookup, goalId, now()),
-                        }
-                        : null,
-                });
-                if (declareBump.bumped === true) contract.plan = declareBump.plan;
             }
             // ★★★ 2026-11-30（task-1）：**重复 declare 也要过替换闸** —— 与 goal_amend 同一把尺子。
             //   为什么必须补（真机实测挖出来的旁路，不是推测）：重复 declare 走的是**修订**路径，
@@ -7846,21 +7423,6 @@ downgradeApproved = null,
         });
         // 快照同步更新：守卫下一眼就能看到这份契约（不等异步刷新）。
         notifyContractChanged(goalId, entry.to, entry);
-        // ★★ 目标执行文档落盘（**覆盖写**：保持最新状态，不追加）。
-        //   ★ 写在账本成功**之后**：账本写成功 = 这次声明成立；
-        //   文档写不进去只 warn（writeExecDocument 自己吞异常），不把声明搞挂。
-        // ★★★ v5 / P1-1：**有方案 ⇒ 执行文档由方案自动渲染**（模型不用手写 markdown）。
-        //   五节标题逐字不变（面板读盘代码一个字都不用改）。
-        // ★★★ t136：**返回文案必须说清「写进去的是哪一份」**（以前只说「已写入」，
-        //   而实际写进去的可能是渲染结果 —— 文案与磁盘对不上就是说假话）。
-        const declareExecDocFromPlan = Boolean(contract?.plan);
-        const declareExecDoc = declareExecDocFromPlan ? renderPlanExecDoc(contract.plan, contract) : execDocInput;
-        const execDocPath = declareExecDoc === null ? null : writeExecDocument(goalId, declareExecDoc);
-        // ★★★ t147（t145 审查 F8）：**写失败不许静默回 ok**。
-        //   以前写不进去（磁盘满 / 权限 / 注入的写入器抛错）只吞成 null，返回照样是成功，
-        //   一句「执行文档没写」都没有 —— 用户以为文档更新了，其实还是旧正文。
-        //   ★ 不改 ok（账本确实写成功了）；但必须**明说正文没写进去**。
-        const declareExecDocFailed = declareExecDoc !== null && execDocPath === null;
         // 原生目标联动（开关关着 / 没有 goals 服务 / 不是主会话 → 什么都不做）。
         // ★★ 2026-12-01：**这里刻意不写 native-resync 留痕**（与 goal_amend 不同）——
         //   两个原因，都不是「懒得写」：
@@ -7917,16 +7479,6 @@ downgradeApproved = null,
                 + '后续所有改动都要落在这份契约里；要改它请调用 goal_lifecycle（action:"amend"）并写清理由。'
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
-                + (execDocPath
-                    ? (declareExecDocFromPlan
-                        ? `（目标执行文档已按方案渲染并写入：${execDocPath}）`
-                        : `（目标执行文档已写入：${execDocPath}）`)
-                    : '')
-                // ★★★ t147（F8）：写失败要**明说**（否则用户以为文档更新了，其实还是旧正文）。
-                + (declareExecDocFailed
-                    ? '（⚠ 目标执行文档**没写进去**：账本已记，但磁盘上的正文仍是旧的 —— 别对外说「文档已更新」；'
-                        + '原因见日志，检查状态目录权限后重试一次 declare 即可）'
-                    : '')
                 + (wordingHints.length > 0
                     // ★ 措辞提醒**不阻塞**：声明已经成功了，这里只是把「怎么写才对」说清楚。
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次声明已经生效**）：\n`
@@ -7977,21 +7529,6 @@ downgradeApproved = null,
                 'goal_lifecycle（action:"amend"）的目标文本（objective）不能是空串：'
                 + '不改目标就别传它（不传 = 不改）；传空串 = 把目标清空 —— 本次没有写入账本。',
             );
-        }
-        // ★★ 目标执行文档的二审（**先于写账本**）：传了 execDoc 就得五个小节齐。
-        //   ★ 不传 = 完全不参与（不写、不报错）—— 存量调用一个字都不受影响。
-        const execDocInput = typeof args?.execDoc === 'string' ? args.execDoc : null;
-        if (execDocInput !== null) {
-            const missing = missingExecDocSections(execDocInput);
-            if (missing.length > 0) {
-                return failure(goalId, execDocRejectionMessage(missing));
-            }
-        }
-        // ★★★ v5 / P1-1 + t136：方案与手写执行文档**只能给一个**（文案只有一处，见 planExecDocConflictMessage）。
-        //   ★ 这一道是**早退**：这次同时给了 plan 和 execDoc 就当场拒。
-        //   ★ 另一道在算完 next 之后（契约里**本来就有**方案 —— 真机 t134 走的就是那条）。
-        if (execDocInput !== null && (args?.plan !== undefined && args?.plan !== null)) {
-            return failure(goalId, planExecDocConflictMessage('amend'));
         }
         const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
         // ★★★ t78：把 ack 从「自证」变成「可被事后推翻的断言」——
@@ -8051,41 +7588,15 @@ downgradeApproved = null,
                 ? normalizeAcceptanceInput(preparedArgs[field])
                 : preparedArgs[field];
         }
-        // ★★★ v5（0.5.0）/ P1-1：方案（Plan）也是契约的字段 —— 改方案就是改契约
-        //   （同一个动作、同一条账本记录；不另立第 5 个工具，免得「目标改了方案没改」）。
-        //   ★ `plan` = 整份替换；`planPatch` = 只改片段（没给的沿用现有方案）。
-        //   ★ 两个都传 ⇒ 当场拒绝（说不清是要整换还是只改几项）。
-        const planRaw = args?.plan;
-        const planPatchRaw = args?.planPatch;
-        const planGiven = planRaw !== undefined && planRaw !== null;
-        const planPatchGiven = planPatchRaw !== undefined && planPatchRaw !== null;
-        if (planGiven && planPatchGiven) {
-            return failure(goalId, 'plan 与 planPatch 只能给一个：plan 是整份替换，planPatch 是只改其中的几项');
-        }
-        // ★ execDoc 也算「带上了要改的内容」（文档更新本身就是要改的东西）。
-        //   appendMilestones 同样算「带上了要改的内容」（它就是往清单末尾加东西）。
-        //   ★ v5 / P1-1：**方案也算**（只改方案不改别处，也是合法的一次修订）。
-        if (Object.keys(patch).length === 0 && execDocInput === null && !appendProvided && !planGiven && !planPatchGiven) {
-            return failure(goalId, 'goal_lifecycle（action:"amend"） 没有带上任何要改的内容（objective / allow / deny / acceptance / milestones / plan / planPatch / appendMilestones / execDoc 至少给一个）');
+        // appendMilestones 同样算「带上了要改的内容」（它就是往清单末尾加东西）。
+        if (Object.keys(patch).length === 0 && !appendProvided) {
+            return failure(goalId, 'goal_lifecycle（action:"amend"） 没有带上任何要改的内容（objective / allow / deny / acceptance / milestones / appendMilestones 至少给一个）');
         }
         // ★ 读基线（**只读**：上面那些拒都发生在读账本之前 —— 账本一字不写）。
         const current = await ledger.read(goalId);
         if (!current) {
             return failure(goalId, '这个会话还没有目标契约：先用 goal_lifecycle（action:"declare"）声明，再修订');
         }
-        let nextPlan = null;
-        if (planGiven || planPatchGiven) {
-            try {
-                nextPlan = planGiven
-                    ? normalizePlan(planRaw, null)
-                    : planPatchInto(current.plan ?? null, planPatchRaw);
-            } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                return failure(goalId, `方案写不了：${error?.message ?? error}（本次没有写入账本）`);
-            }
-        }
-        // ★ 方案也算「带上了要改的内容」——只改方案不改别处，也是合法的一次修订。
-        if (nextPlan !== null) patch.plan = nextPlan;
         // ★★★ t14（task-14）：**appendMilestones = 只加不删的安全路**。
         //   已有条目一个字节不动（直接沿用 current.acceptance），只把新条目追加到末尾。
         if (appendInput !== null) {
@@ -8110,17 +7621,6 @@ downgradeApproved = null,
                 milestones: applyExplicitCriteria(next.milestones, patch.acceptance),
             };
         }
-        // ★★★ t136（第五次真机复验：**文案骗人**）：**契约里已经有方案** ⇒ 手写 execDoc 收不了。
-        //   真机现场：模型 amend 传 execDoc、工具回「目标执行文档已写入」，
-        //   但磁盘上 exec-doc.md 正文**还是旧的**（时间戳变了、内容没变）——
-        //   因为落盘那一步是 `finalNext?.plan ? renderPlanExecDoc(...) : execDocInput`，
-        //   有方案时手写正文被**整份丢弃**。
-        //   ★ 判据按**落库后的实际值**（next.plan），不是「参数里带没带 plan」——
-        //     上面那条互斥闸只看 args.plan（这次给没给方案），拦不住「契约本来就有方案」。
-        //   ★ 拒在**写账本之前**：账本一个字不写、文档一个字不写，文案也就无从骗人。
-        if (execDocInput !== null && next?.plan) {
-            return failure(goalId, planExecDocConflictMessage('amend'));
-        }
         // ★★ v5 / F7①：**改到了验收段**才查判据可完成性 ——
         //   （只改 objective/allow/deny 时不查：否则一条老契约会永远改不动）。
         if (patch.acceptance !== undefined) {
@@ -8134,29 +7634,13 @@ downgradeApproved = null,
         }
         const changed = diffContracts(current, next);
         // ★★★ v5（0.5.0）/ P1-1：**变更分类**（**确定性**：只看字段，不看模型怎么说）。
-        //   scope      —— allow / deny / plan.scope 变了；
+        //   scope      —— allow / deny 变了；
         //   acceptance —— 承诺面变了（增删里程碑/验收条目，或 claim/checks/judge/rubric 变了）；
-        //   wbs        —— plan.workItems 变了；
-        //   info       —— 其余（目标措辞、里程碑标题措辞、决策/风险追加…）。
         //   ★ `requiresApproval` = scope || acceptance —— **只在改范围/验收时弹卡**（用户 2026-12-09 拍板）。
-        //   ★ `versionBump` = scope || acceptance || wbs —— **进度回写不升版本**。
-        const change = classifyContractChange({
-            from: current,
-            to: next,
-            milestonesFrom: contractMilestones(current),
-            milestonesTo: contractMilestones(next),
-        });
-        // ★ 方案本身变了没有（只改方案不改别处，也是合法的一次修订）。
-        const planChanged = JSON.stringify(current.plan ?? null) !== JSON.stringify(next.plan ?? null);
+        const change = contractChangeOf(current, next);
         // ★★ 空修订硬拒绝（2026-11-06，用户抓到的绕过路径）：
-        //   我用「内容原样再传一遍」的 amend 把修订号 +1，只为触发浮窗 ——
-        //   但实际发生的是「某条里程碑完成了」，不是「目标变了」。
-        //   标准：里程碑完成 / 进展 → goal_milestone；只有目标本身（范围 / 验收 / 方向）
-        //   真的变了才该 goal_amend。**必须在写账本之前拒**，否则修订号会被噪音污染。
-        // ★ 目标执行文档**也算一次真变化**（文档内容真的变了 = 记录变了，不是空转）。
-        //   不带 execDoc 的空修订照旧拒（那条闸一个字都不动）。
-        // ★ v5 / P1-1：**只改方案**也算一次真变化（不是空转）。
-        if (Object.keys(changed).length === 0 && execDocInput === null && !planChanged) {
+        //   内容原样再传一遍不该把修订号 +1。只有目标本身（范围 / 验收 / 方向）真的变了才修订。
+        if (Object.keys(changed).length === 0) {
             return failure(
                 goalId,
                 '拒绝：这次修订**没有任何字段真的变化**（没有写入账本，修订号也不会 +1）。'
@@ -8289,25 +7773,17 @@ downgradeApproved = null,
         //   ★ 批准必须来自**宿主记录**：面板上的用户点击，或用户本人在这 10 分钟内真的发过话。
         //   ★ **模型自己传的 approvedBy 不算** —— 那是模型自己写的；闸只认宿主那一份。
         //   ★ 什么时候进这道闸：
-        //     ① 这次改的是范围 / 验收（change.requiresApproval）**且**这个目标**有执行方案**
-        //        （v5 的变更控制：有方案 ⇒ 范围/验收是「受管的承诺面」）。
-        //        老目标（没有方案）**保持 0.4.0 的既有闸**（替换闸 + 降级记录）——
-        //        不给老会话凭空加一道新锁（本仓铁律：老会话不许突然关不掉）。
+        //     ① 这次改的是范围 / 验收（allow / deny / 验收承诺面）；
         //     ② 模型自己声称带了 approvedBy ⇒ 一定要核（核不实 ⇒ 当场拒）。
         //   ★ 只改措辞 / 顺序（info 那一类）**不进这道闸**（不弹卡）。
         const approvedByArg = args?.approvedBy;
         const approvedByClaimed = approvedByArg !== undefined && approvedByArg !== null;
-        // ★★★ v5（0.5.0）/ P1-1 / t28 N5：**不再按「有没有方案」豁免** ——
-        //   任何目标的 amend 改范围 / 验收（allow / deny / milestones / acceptance / checks / judge / rubric）
-        //   都要过批准闸。新声明故意不写 plan 也**绕不过**；老契约的 amend 同样适用
+        // ★★★ v5（0.5.0）/ P1-1 / t28 N5：任何目标的 amend 改范围 / 验收
+        //   （allow / deny / milestones / acceptance / checks / judge / rubric）都要过批准闸
         //   （收尾 complete / pause / note / ask 不弹卡 ⇒ 不会把关不掉）。
         // ★★★ t126（口径缺口）：**「只改验收」也必须走批准闸**。
         //   用户 2026-12-09 拍板「只在改范围 / 验收时弹卡」—— 改验收必须弹卡。
-        //   但真机（t124/t125 补测）发现：amend 只带 `acceptance`（不动 allow / deny、不动 objective）时
-        //   `classifyContractChange` 判不出「承诺面变了」（它比的是 **canonical milestones**，
-        //   而老形状的顶层 `acceptance` 只是一份派生投影）⇒ `approvalNeeded` 恒 false
-        //   ⇒ **压根没进闸**：无卡、无宿主批准、无凭据。t124 那次「改验收静默通过」有两层原因，
-        //   ① 闸被「闸被调用过」绕过（t125 已修），② 就是这一条。
+        //   判据看**落库后的实际值**：`approvalNeeded` 不能只看参数名。
         //   ★ 这里按**落库后的实际值**判（不是「参数里带没带」）：
         //     只有验收真的变了才要批准 —— 值一样就不算改动，不会把闸扩大到「每次 amend 都弹卡」。
         //   ★ 2026-11-14 的既有铁律**不许破**：「把里程碑标成已完成 / 写证据」是**进展**，不是改验收。
@@ -8328,9 +7804,9 @@ downgradeApproved = null,
                         // ★ 身份用 id；没有 id 的老式纯标题条目用**位置**（不是文字）——
                         //   否则「改措辞」会被当成「改验收」（重开一条就是改措辞，不许弹卡）。
                         String(entry.id ?? '') || `#${rows.length}`,
-                        // ★★★ t244（D2）：**claim 是承诺面本身**（plan.js 的 acceptanceStructureText 也把它算进去）。
-                        //   以前这里漏了 claim ⇒ 只要条目显式写了 rubric（rubric 不再镜像 claim），
-                        //   单改 claim 就能**绕过批准闸**（同一件事两套判据）。现在两边同口径。
+                        // ★★★ t244（D2）：**claim 是承诺面本身**。
+                        //   漏了 claim 的话，只要条目显式写了 rubric（rubric 不再镜像 claim），
+                        //   单改 claim 就能**绕过批准闸**。所以这里包含 claim。
                         String(entry.claim ?? ''),
                         JSON.stringify(entry.checks ?? null),
                         String(entry.judge ?? ''),
@@ -8342,8 +7818,7 @@ downgradeApproved = null,
             return JSON.stringify(rows);
         };
         //   ★ 只用**承诺面比对**判定，**不**直接用 `change.acceptanceChanged`：
-        //     `classifyContractChange` 把「里程碑标题改措辞」也算进 acceptanceChanged，
-        //     而那按既有铁律属于 info 类（重开一条 = 改措辞，不许弹卡）。
+        //     改措辞按既有铁律属于 info 类（重开一条 = 改措辞，不许弹卡）。
         //   ★ 只在**这次调用真的带了验收类参数**时才判（acceptance / milestones / appendMilestones）：
         //     否则派生投影的细微差异（比如只改 objective 时重算出来的投影）会把「只改目标」
         //     误判成「改验收」—— 那会把闸扩大到「每次 amend 都弹卡」，用户明确不许。
@@ -8352,19 +7827,19 @@ downgradeApproved = null,
             || args?.appendMilestones !== undefined;
         const acceptanceTouched = acceptanceArgsGiven
             && acceptanceSurface(current) !== acceptanceSurface(next);
-        //   ★ 判据只用这四条（不直接用 change.requiresApproval —— 它把「里程碑标题改措辞」也算进
-        //     acceptanceChanged，那按既有铁律属于 info 类、不许弹卡；重开一条就是这种改动）：
-        //     ① 改范围（allow / deny / plan.scope）② 改 WBS（plan.workItems）
-        //     ③ 改验收承诺面（条目 id / claim / checks / judge / rubric 变了）④ 模型自称带了批准（要核）。
+        //   ★ 判据只用这三条：
+        //     ① 改范围（allow / deny）
+        //     ② 改验收承诺面（条目 id / claim / checks / judge / rubric 变了）
+        //     ③ 模型自称带了批准（要核）。
         const scopeTouched = change.scopeChanged === true;
-        const wbsTouched = JSON.stringify(current?.plan?.workItems ?? null)
-            !== JSON.stringify(next?.plan?.workItems ?? null);
-        const approvalNeeded = approvedByClaimed || scopeTouched || wbsTouched || acceptanceTouched;
+        const approvalNeeded = approvedByClaimed || scopeTouched || acceptanceTouched;
         let hostApproval = { approved: false, source: '', at: 0, question: '' };
         if (approvalNeeded) {
             const reasons = [];
-            if (change.scopeChanged === true) reasons.push('改了范围（allow / deny / 方案 scope）');
-            if (change.acceptanceChanged === true) reasons.push('改了验收（增删里程碑或验收条目、或改了判据）');
+            if (change.scopeChanged === true) reasons.push('改了范围（allow / deny）');
+            if (change.acceptanceChanged === true || acceptanceTouched) {
+                reasons.push('改了验收（增删里程碑或验收条目、或改了判据）');
+            }
             if (reasons.length === 0) reasons.push('这次声称带了用户批准');
             // ★ 这次**具体动了哪些东西** —— 告诉用户 / 模型到底要批什么。
             const targets = changeTargetsOf(current, next, change);
@@ -8409,8 +7884,8 @@ downgradeApproved = null,
  *
  * @param {any} from 变更前的契约。
  * @param {any} to 变更后的契约。
- * @param {any} change classifyContractChange 的结果。
- * @returns {string[]} 这次动到的条目（allow/deny 的增减项、方案 scope 的增减项、验收条目标题与话）。
+ * @param {any} change 变更分类结果（scopeChanged / acceptanceChanged）。
+ * @returns {string[]} 这次动到的条目（allow/deny 的增减项、验收条目标题与话）。
  */
 
 /**
@@ -8462,51 +7937,11 @@ downgradeApproved = null,
         // ★★ t24（M9）：**目标真的被改写之后**，把旧目标下才成立的验收条标成 waived。
         //   顺序很关键：这段在降级闸**之后** —— 没拿到人类许可的 amend 根本走不到这里，
         //   所以「重算」永远是许可之后的结果，不是绕开许可的捷径。
-        //   只追加验收条（objective 没动）时 plan.recalc === false，一个 waived 都不产生。
+        //   只追加验收条（objective 没动）时不重算，一个 waived 都不产生。
         const recalc = acceptanceRecalcPlan(current, next);
         const waived = recalc.recalc === true && Array.isArray(recalc.waived) ? recalc.waived : [];
         const revision = (await ledger.currentRevision(goalId)) + 1;
         const at = now();
-        // ★★★ v5（0.5.0）/ P1-1：**版本 +1 与变更记录**（只有范围 / 验收 / WBS 变了才发生）。
-        //   ★ 进度回写、措辞改动、决策/风险追加 ⇒ 版本不动、**也不写** changelog。
-        //   ★ 影响分析（受影响哪些 workItem / 里程碑 / 验收条目）写进 changelog 的 impact。
-        if (next.plan) {
-            const impact = planImpactOf({
-                from: current,
-                to: next,
-                milestonesFrom: contractMilestones(current),
-                milestonesTo: contractMilestones(next),
-            });
-            const whatParts = [];
-            if (change.scopeChanged === true) whatParts.push('范围');
-            if (change.acceptanceChanged === true) whatParts.push('验收');
-            if (change.wbsChanged === true) whatParts.push('工作分解（WBS）');
-            const impactText = [
-                ...impact.scope,
-                ...impact.workItems,
-                ...impact.milestones,
-                ...impact.acceptance,
-                // ★ t117 / F5：判据明细（c1 → c1+c2 这种），不再只说「判据变了」。
-                ...checksDeltaTextOf(contractMilestones(current), contractMilestones(next))
-                    .map((one) => `判据明细 ${one}`),
-            ].join('；');
-            const bump = applyPlanVersion(next.plan, change, {
-                at,
-                by: 'model',
-                what: whatParts.length === 0 ? '方案内容更新' : `改了${whatParts.join(' / ')}`,
-                why: reason,
-                impact: impactText,
-                approvedBy: hostApproval.approved === true ? String(hostApproval.source ?? '') : '',
-                // ★ 批准凭据（谁批的 / 什么时候 / 问的是什么）—— 事后可查。
-                approval: hostApproval.approved === true
-                    ? { source: hostApproval.source, at: hostApproval.at, question: hostApproval.question }
-                    : null,
-            });
-            if (bump.bumped === true) {
-                next = { ...next, plan: bump.plan };
-                finalNext = { ...finalNext, plan: bump.plan };
-            }
-        }
         const plain = typeof args?.plainReason === 'string' ? args.plainReason.trim() : '';
         // ★ 「用户同意过」的系统证据：**只标记，不拦截**。
         //   守卫看到问句卡就记一条（卡弹过 + 问题原文 + 时刻）；这里按 30 分钟窗口找最近一张。
@@ -8550,7 +7985,7 @@ downgradeApproved = null,
             to: finalNext,
             reason,
             by: 'model',
-            // ★★★ t125 F2：**批准凭据落进账本本体**（不只在 plan.changelog 里）——
+            // ★★★ t125 F2：**批准凭据落进账本本体**（不只记在别处）——
             //   真机 t124 实测：改验收走通了，账本这一行却 `approvedBy=null / approval=null`，
             //   事后查不出「谁批的、问的是什么」。现在只要有批准就把三件一起写下去。
             ...(hostApproval.approved === true
@@ -8608,16 +8043,6 @@ downgradeApproved = null,
         }
         // 快照同步更新：守卫下一眼就能看到修订后的契约（不等异步刷新）。
         notifyContractChanged(goalId, entry.to, entry);
-        // ★★ 目标执行文档落盘（**覆盖写**：后续有变化时再传一次即可保持最新状态）。
-        //   ★ 写在账本成功**之后**：账本写成功 = 这次修订成立；
-        //   文档写不进去只 warn（writeExecDocument 自己吞异常），不把修订搞挂。
-        // ★★★ v5 / P1-1：**有方案 ⇒ 执行文档由方案自动渲染**（模型不用手写 markdown）。
-        //   五节标题逐字不变（面板读盘代码一个字都不用改）。
-        const amendExecDocFromPlan = Boolean(finalNext?.plan);
-        const amendExecDoc = amendExecDocFromPlan ? renderPlanExecDoc(finalNext.plan, finalNext) : execDocInput;
-        const execDocPath = amendExecDoc === null ? null : writeExecDocument(goalId, amendExecDoc);
-        // ★★★ t147（t145 审查 F8）：同上 —— 写失败必须**明说「正文没写进去」**（不改 ok）。
-        const amendExecDocFailed = amendExecDoc !== null && execDocPath === null;
         if (missingCard && typeof onApprovalMissing === 'function') {
             try {
                 onApprovalMissing({ goalId, at, entry });
@@ -8681,9 +8106,7 @@ downgradeApproved = null,
                 );
             }
         }
-        // ★ v5（0.5.0）/ P1-1：**方案变了也要如实说**（diffContracts 是 0.4.0 的字段表，不含 plan）。
         const changedKeys = [...Object.keys(changed)];
-        if (planChanged === true && !changedKeys.includes('plan')) changedKeys.push('plan');
         const changedText = changedKeys.length > 0
             ? changedKeys.join('、')
             : '无实质变化';
@@ -8764,15 +8187,6 @@ downgradeApproved = null,
                 : '')
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
                 + (nativeNote ? `（${nativeNote}）` : '')
-                + (execDocPath
-                    ? (amendExecDocFromPlan
-                        ? `（目标执行文档已按方案渲染并写入：${execDocPath}）`
-                        : `（目标执行文档已写入：${execDocPath}）`)
-                    : '')
-                + (amendExecDocFailed
-                    ? '（⚠ 目标执行文档**没写进去**：账本已记，但磁盘上的正文仍是旧的 —— 别对外说「文档已更新」；'
-                        + '原因见日志，检查状态目录权限后重试一次 amend 即可）'
-                    : '')
                 + (wordingHints.length > 0
                     // ★ 措辞提醒**不阻塞**：修订已经生效，这里只是把「怎么写才对」说清楚。
                     ? `\n\n⚠ 有 ${wordingHints.length} 条里程碑措辞提醒（**只是提醒，这次修订已经生效**）：\n`
@@ -10627,7 +10041,7 @@ downgradeApproved = null,
         //   ★ 口径：note 是「目标和里程碑之外的小事」，**收尾前必须处理或豁免**。
         //   ★ 三条出路（文案里逐条给）：① 真的做完了 → goal_note(action:"settle") status=done；
         //     ② 决定不追了 → goal_note(action:"settle") status=dropped（必填理由）；③ 紧急出口 → 带 force:true
-        //     强行收尾（未结的会写进执行文档交给下一轮）。
+        //     强行收尾（未结的会在账本里留 carryover 痕交给下一轮）。
         //   ★ **只挡 note**：旧欠账由上面那道闸管（口径各归各，不混）。
         // ★★★ t146（high）：**读不到待办就不许收尾**（fail-closed）。
         //   ★ 真机审查（t145）实测：`ledger.notes` 抛错时以前这里当「没有未结 note」处理 ⇒
@@ -10672,7 +10086,7 @@ downgradeApproved = null,
                     + '三条出路：\n'
                     + '① 真做完了 → goal_note（action:"settle"，status="done"）；\n'
                     + '② 决定不追了 → goal_note（action:"settle"，status="dropped"，**必须写理由**）；\n'
-                    + '③ 紧急出口 → 这次 complete 带 force:true（未结的会写进执行文档，交给下一轮接着做）。\n'
+                    + '③ 紧急出口 → 这次 complete 带 force:true（未结的会在账本里留 carryover 痕，交给下一轮接着做）。\n'
                     + '本次没有写入账本。',
             };
         }
@@ -10941,13 +10355,6 @@ downgradeApproved = null,
             after: 'complete',
             trigger: 'goal_lifecycle',
         });
-        // ★★★ v5（0.5.0）/ P1-1：收尾时把方案的 status 置成 **complete**。
-        //   ★ **不升版本、不写 changelog**（§2.4：status 变化属「不 +1 的改动」——
-        //     它是进度回写，不是「方案变了」）。
-        //   ★ 只改 status 这一个字段（范围 / 验收 / WBS 一个都不动）⇒ 不触发批准闸。
-        const completedContract = current.plan
-            ? { ...current, plan: { ...current.plan, status: 'complete' } }
-            : current;
         const entry = await ledger.append({
             goalId,
             // ★ 完成**不占修订号**（契约四段一个字都没改）。
@@ -10956,7 +10363,7 @@ downgradeApproved = null,
             kind: 'complete',
             state: 'complete',
             from: current,
-            to: completedContract,
+            to: current,
             reason,
             by,
             ...(summary === '' ? {} : { summary }),
@@ -10974,8 +10381,8 @@ downgradeApproved = null,
         // 状态快照同步更新（面板 / 服务立刻能看到「已完成」）。
         notifyStatusChanged(goalId, { state: 'complete', at: entry.at, reason: entry.reason, by });
         // ★★★ v5（0.5.0）/ P2-1（F1）：**紧急出口的留痕** ——
-        //   总纲 §3.4：「带 force:true 收尾 ⇒ 未结 note 全部写进 exec-doc 的『未完结事项』段，
-        //   并在账本记一条 kind='note'（status='open'），下一轮会话接手时可见」。
+        //   带 force:true 收尾 ⇒ 未结 note 在账本里各记一条 kind='note'（event='carryover'，
+        //   status='open'），下一轮会话接手时可见。
         //   ⇒ 每条未结 note 各记一条 carryover 事件（status 仍 open —— 它确实还没做）。
         if (forceComplete && pendingNotes.length > 0) {
             for (const one of pendingNotes) {
@@ -11005,26 +10412,6 @@ downgradeApproved = null,
                         `[dsh-goal-contract] 未结事项的留痕写不进账本（不影响收尾）: ${error?.message ?? error}`,
                     );
                 }
-            }
-        }
-        // ★★★ t28 N3：**complete 时重渲染执行文档** ——
-        //   否则文档里的「方案 v1（状态：draft）」会永远停在 draft，
-        //   跟契约快照 / 状态接口说的「complete」对不上（同一件事三处说法不一致）。
-        //   ★ 渲染用的是**同一个派生来源**（completedContract：status='complete'）⇒ 三处一致。
-        if (completedContract?.plan) {
-            try {
-                // ★★★ v5（0.5.0）/ P2-1（F1/F13）：**带着未结 note 强行收尾**时，
-                //   未结的那些**写进执行文档的「未完结事项」段**（id + 正文，≤300 字）
-                //   ⇒ 下一轮会话接手时看得见（总纲 §3.4 / §3.5）。
-                const carried = forceComplete && pendingNotes.length > 0
-                    ? pendingNotes.map((one) => ({ id: String(one?.id ?? ''), text: String(one?.text ?? '') }))
-                    : [];
-                writeExecDocument(goalId, renderPlanExecDoc(completedContract.plan, completedContract, { openNotes: carried }));
-            } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                logger?.warn?.(
-                    `[dsh-goal-contract] 收尾后重渲染执行文档失败（不影响收尾）: ${error?.message ?? error}`,
-                );
             }
         }
         // ★ 原生目标收尾：看板的完成记录**先写**（append-only，不能反悔），
@@ -11395,7 +10782,7 @@ downgradeApproved = null,
         const rawLimit = Number(args?.limit);
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 50;
         // ★★★ v5（0.5.0）/ P3-1 / N2：**这个键叫 sessionScope，不叫 scope** ——
-        //   `scope` 已经被**生效范围**占住了（{allow, deny, planScope}，见 goal_lifecycle(action:"status") / goal_note(action:"list") 的 schema）。
+        //   `scope` 已经被**生效范围**占住了（{allow, deny}，见 goal_lifecycle(action:"status") / goal_note(action:"list") 的 schema）。
         //   同键两义会让宿主按 schema 判 invalid output ⇒ 整只工具报废。
         //   （老 goal_query 的 debts 那条路给的就是这个「会话范围字符串」—— 随老工具下线后改叫 sessionScope。）
         const sessionScope = sessionFilter === '' ? goalId : sessionFilter;
@@ -11677,14 +11064,6 @@ downgradeApproved = null,
                 message: `账本读不出来（${error?.message ?? error}）——这不代表一条验收都不存在。`,
                 newGoalPrompt: '',
                 items: [],
-                // ★ v5 / P1-1：形状与有契约时一致（读不出来就说读不出来，不猜）。
-                plan: {
-                    present: false, id: '', version: 0, status: '', objective: '',
-                    scope: { in: [], out: [] }, workItems: [],
-                },
-                hasPlan: false,
-                planVersion: 0,
-                planProgress: { done: 0, total: 0, percent: 0 },
                 // ★★★ v5（0.5.0）/ P3-1：**notesOpen**（未结 note 数）——
                 //   `openNotes` 那个键名已退休（它当年装的是欠账数 ⇒ 同名两义）。
                 //   ★ 早退分支也要给**真数**（note 与契约无关）。
@@ -11698,7 +11077,6 @@ downgradeApproved = null,
                 collectors: collectorCoverage([]),
                 history: [],
                 notes: [],
-                recentChanges: [],
                 // ★★★ t172（K3/K5）：读失败一律带 `ledgerHealth='unreadable'`（enum 里已有），
                 //   与 stateReadError / handleDebtsQuery 同一个词。
                 ledgerHealth: 'unreadable',
@@ -11732,14 +11110,6 @@ downgradeApproved = null,
                 message: '这个会话还没有目标契约（账本里没有 declare / amend 记录）。' + noteWarning,
                 newGoalPrompt: '',
                 items: [],
-                // ★ v5 / P1-1：形状与有契约时一致（没有方案就是一份空的）。
-                plan: {
-                    present: false, id: '', version: 0, status: '', objective: '',
-                    scope: { in: [], out: [] }, workItems: [],
-                },
-                hasPlan: false,
-                planVersion: 0,
-                planProgress: { done: 0, total: 0, percent: 0 },
                 // ★★★ v5（0.5.0）/ P3-1：**notesOpen**（未结 note 数）——
                 //   `openNotes` 那个键名已退休（它当年装的是欠账数 ⇒ 同名两义）。
                 //   ★ 没有契约**不代表**没有未完结事项（note 与契约无关）⇒ 这里给真数。
@@ -11753,7 +11123,6 @@ downgradeApproved = null,
                 collectors: collectorCoverage([]),
                 history: [],
                 notes: [],
-                recentChanges: [],
                 // ★★★ t176（N2）：真实入口是 `goal_lifecycle（action:"declare"）`（0.5.0 没有「goal + 点号」那种工具名）。
                 nextStep: '下一步：先声明目标契约（goal_lifecycle（action:"declare"）：写清 objective 与里程碑）',
             };
@@ -11806,13 +11175,6 @@ downgradeApproved = null,
                     + '不代表目标没有进展、也不代表都做完了。先修账本再查。',
                 newGoalPrompt: '',
                 items: [],
-                plan: {
-                    present: false, id: '', version: 0, status: '', objective: '',
-                    scope: { in: [], out: [] }, workItems: [],
-                },
-                hasPlan: false,
-                planVersion: 0,
-                planProgress: { done: 0, total: 0, percent: 0 },
                 ...await (async () => {
                     const read = await countOpenNotes();
                     // ★★★ t172（K6）：主读已经失败（本分支下面固定 ledgerHealth='unreadable'）；
@@ -11827,7 +11189,6 @@ downgradeApproved = null,
                 collectors: collectorCoverage([]),
                 history: [],
                 notes: [],
-                recentChanges: [],
                 // ★ 读侧按这个标记判「结论不可用」（与 handleDebtsQuery / 收尾闸同一个词）。
                 ledgerHealth: 'unreadable',
                 nextStep: '下一步：账本读不出来，先修账本（这次状态/进度读数别信、别猜）',
@@ -11932,67 +11293,14 @@ downgradeApproved = null,
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             pendingNoteCount = 0;
         }
-        // ★★★ v5 / P1-1：**方案（Plan）汇总** —— 版本 / 进度 / 最近变更。
-        //   ★ 方案是契约的一个字段 ⇒ 这里读的是 `contract.plan`（真相只有一份）。
-        //   ★ **收尾后状态要看得见**：收尾那条记录（kind='complete'）的快照里已经把
-        //     plan.status 置成 'complete'，但「当前契约」取的是最后一条 declare/amend 的快照
-        //     （收尾不改契约、不占修订号）⇒ 这里按**账本的状态事件**把它补上
-        //     （口径与验收完成态一致：完成态由事件流归约，不由快照说了算）。
-        let goalState = '';
-        try {
-            if (typeof ledger?.state === 'function') {
-                const state = await ledger.state(goalId);
-                goalState = String(state?.state ?? '');
-            }
-        } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            goalState = '';
-        }
-        const plan = contract?.plan && typeof contract.plan === 'object'
-            ? (goalState === 'complete' ? { ...contract.plan, status: 'complete' } : contract.plan)
-            : null;
-        const planVersion = plan ? (Number(plan.version) || 0) : 0;
-        // ★★★ 方案的进度必须按**账本派生的完成态**算，不能直接读契约里的 done 标志 ——
-        //   契约里的 done 只是「声明时的初始状态」（真机上常年是 false，
-        //   真正的勾都在账本的 accept 记录里）⇒ 直接读它会把「已做完」报成「没做」。
-        //   口径：复用上面已经算好的 `items`（它就是账本派生的：stateItems 优先）。
-        //   `items` 是老形状（验收条目 + 其下里程碑），与新形状**一一对应**（同一顺序、同样条数）。
-        const ledgerMilestones = contractMilestones(contract).map((milestone, index) => {
-            const leaves = Array.isArray(items[index]?.milestones) ? items[index].milestones : [];
-            const entries = Array.isArray(milestone?.acceptance) ? milestone.acceptance : [];
-            return {
-                ...milestone,
-                acceptance: entries.map((entry, entryIndex) => ({
-                    ...entry,
-                    done: leaves[entryIndex]?.done === true,
-                })),
-            };
-        });
-        const planProgress = planProgressOf(ledgerMilestones);
-        const recentChanges = plan
-            ? (Array.isArray(plan.changelog) ? plan.changelog : []).slice(-5).map((one) => ({
-                version: Number(one?.version) || 0,
-                at: Number(one?.at) || 0,
-                by: String(one?.by ?? ''),
-                what: String(one?.what ?? ''),
-                why: String(one?.why ?? ''),
-                impact: String(one?.impact ?? ''),
-                approvedBy: String(one?.approvedBy ?? ''),
-            }))
-            : [];
         // ★ 下一步：一句人话（模型看完就知道该干什么）。
-        const nextStep = planProgress.total > 0 && planProgress.done >= planProgress.total
+        const allDone = totalCount > 0 && doneCount >= totalCount;
+        const nextStep = allDone
             ? (pendingDebts.length > 0
-                // ★★★ t183（口径裁定，第十四轮真机提的）：**四支一律带「下一步：」前缀** ——
-                //   以前这两支没有前缀（其余两支有）⇒ 同一份契约里模型看到两种写法，
-                //   「下一步」这件事没有**一个**固定口径。
-                //   ⇒ 现在补上前缀；并把「未清欠账」的下一步入口也写清（不然又是一句没有出口的话）。
-                ? `下一步：目标内容已做满（${planProgress.done}/${planProgress.total}）；还有 ${pendingDebts.length} 条未清欠账要销`
+                ? `下一步：目标内容已做满（${doneCount}/${totalCount}）；还有 ${pendingDebts.length} 条未清欠账要销`
                     + '（goal_note(action:"list") 看清单 → goal_note(action:"settle") 销掉）'
                 : '下一步：目标内容已做满，可以收尾（goal_lifecycle（action:"complete"））')
-            : (plan
-                ? `下一步：按方案往下做（里程碑 ${planProgress.done}/${planProgress.total}）`
-                : `下一步：按里程碑往下做（${doneCount}/${totalCount}）`);
+            : `下一步：按里程碑往下做（${doneCount}/${totalCount}）`;
         // ★★★ t29（施工总纲 §15.5「偏差单……可读回复审」）：把正式偏差单一起摆出来。
         //   ★ 只读：只调 ledger.history（与上面那次同一个入口），**一个字都不写**。
         //   ★ 读不出来就说读不出来（空数组 ≠ 「从来没有偏差单」，所以带一个 readable 标记）：
@@ -12039,6 +11347,7 @@ downgradeApproved = null,
             allNotes = [];
             notesReadable = false;
         }
+        const actionableOpenIds = new Set(actionableOpenNotes(allNotes).map((one) => String(one?.id ?? '')));
         // ★★★ t172（第六轮审查 K5）：**枚举二选一，这里选「另加字段」** ——
         //   `goal_debts` 的既有用例把 `ledgerHealth` 的 enum 钉死在
         //   `['ok','missing','unreadable']`（严格三值，那个文件不在本单写区）⇒
@@ -12100,29 +11409,6 @@ downgradeApproved = null,
             ...(readDegraded ? { readDegraded: true } : {}),
             debtsReadable,
             notesReadable,
-            // ★★★ v5（0.5.0）/ P1-1：方案与进度汇总（模型读的是这些字段，不是那份 md）。
-            //   ★ `plan` **永远是对象**（没有方案就是一份空的 + present=false）——
-            //     回执里字段形状要稳定（宿主按 schema 校验输出，null 会让形状变来变去）。
-            plan: {
-                present: plan !== null,
-                id: plan ? String(plan.id ?? '') : '',
-                version: planVersion,
-                status: plan ? String(plan.status ?? '') : '',
-                objective: plan ? String(plan.objective ?? '') : '',
-                scope: {
-                    in: plan && Array.isArray(plan.scope?.in) ? plan.scope.in.map((one) => String(one)) : [],
-                    out: plan && Array.isArray(plan.scope?.out) ? plan.scope.out.map((one) => String(one)) : [],
-                },
-                workItems: (plan && Array.isArray(plan.workItems) ? plan.workItems : []).map((one) => ({
-                    id: String(one?.id ?? ''),
-                    title: String(one?.title ?? ''),
-                    detail: String(one?.detail ?? ''),
-                    dependsOn: Array.isArray(one?.dependsOn) ? one.dependsOn.map((x) => String(x)) : [],
-                })),
-            },
-            hasPlan: plan !== null,
-            planVersion,
-            planProgress,
             // ★★★ v5 / P2-1：**两个口径定死，别混**（t8-F9）：
             //   `notesOpen` = **未结 note 数**（未完结事项 —— P2 落地后才有数）；
             //   `debtsOpen` = **未清欠账数**（0.4.0 的欠账：承诺 / 欠交付 / 尾巴 / 临时文件）。
@@ -12132,14 +11418,11 @@ downgradeApproved = null,
             // ★★★ v5（0.5.0）/ P3-1 / t18 M3：**scope（生效范围）读回** ——
             //   0.4.0 的 goal_query(what:'status'/'history') 会回 contract.allow / contract.deny，
             //   4 工具 13 动作之后没有新家 ⇒ 能力丢了。现在 goal_lifecycle（action:"status"）补一个 scope：
-            //   {allow, deny}（**生效范围**，不是 suggestedAllow 那种建议值）；
-            //   有执行方案时同时回 plan.scope（方案自己的范围 —— 两者可以不同，各说各的）。
+            //   {allow, deny}（**生效范围**，不是 suggestedAllow 那种建议值）。
             scope: {
                 allow: Array.isArray(contract?.allow) ? [...contract.allow] : [],
                 deny: Array.isArray(contract?.deny) ? [...contract.deny] : [],
-                ...(plan ? { planScope: planScopeOf(plan) } : {}),
             },
-            recentChanges,
             nextStep,
             // ★★ t30（M14）：四维采集覆盖（contract / debt-lifecycle / phase / capture-sample）。
             //   ★★★ v5（0.5.0）/ P3-1：这一栏**不许随能力归位丢掉** ——
@@ -12171,13 +11454,17 @@ downgradeApproved = null,
                 from: entry?.from ?? null,
                 to: entry?.to ?? null,
             })),
-            notes: allNotes.map((one) => ({
-                id: String(one?.id ?? ''),
-                text: String(one?.text ?? ''),
-                cue: one?.cue ?? {},
-                status: String(one?.status ?? 'open'),
-                surfacedCount: Array.isArray(one?.surfaced) ? one.surfaced.length : 0,
-            })),
+            // 未结 note 里排除系统临时目录的验证脚本临时物；已结清的历史留痕照旧可见。
+            notes: allNotes
+                .filter((one) => String(one?.status ?? 'open') !== 'open'
+                    || actionableOpenIds.has(String(one?.id ?? '')))
+                .map((one) => ({
+                    id: String(one?.id ?? ''),
+                    text: String(one?.text ?? ''),
+                    cue: one?.cue ?? {},
+                    status: String(one?.status ?? 'open'),
+                    surfacedCount: Array.isArray(one?.surfaced) ? one.surfaced.length : 0,
+                })),
         };
     };
 
@@ -12306,7 +11593,6 @@ downgradeApproved = null,
                 unfinishedCount: effectiveUnfinished,
                 // ★ 显式标出「这条没有验收条目」（读侧/渲染能说清它是按整条判的）。
                 noAcceptance: acceptance.length === 0,
-                workItemId: String(owner?.workItemId ?? ''),
                 acceptance,
             };
         });
@@ -12557,7 +11843,6 @@ downgradeApproved = null,
      *   add 直接记账（模型自己就能加）；**删 / 改 / 降级仍然要用户点头**
      *   （豁免 = goal_milestone(action:"waive")、改范围 / 验收 = goal_lifecycle(action:"amend")，
      *   那两道闸原样不动）。
-     * ★ 走**版本 + changelog**：这是 WBS 变更 ⇒ 方案版本 +1 并写 changelog（总纲 §2.4）。
      */
     const handleMilestoneAdd = async (args = {}, exec = {}) => {
         const goalId = goalIdOf(exec);
@@ -12570,10 +11855,7 @@ downgradeApproved = null,
             return failure(goalId, '这个会话还没有目标契约：先 goal_lifecycle（action:"declare"）立一个，再 goal_milestone（action:"add"）');
         }
         const rawEntries = Array.isArray(args?.acceptance) ? args.acceptance : [];
-        // ★★★ B+C（2026-12-13 用户拍板）：**这里原来有一道宿主批准闸，已按用户拍板撤掉** ——
-        //   新增一条里程碑 = 改工作分解，但**加一条不再需要用户点头**（模型自己就能加）。
-        //   ★ 撤掉的是**闸**，不是**留痕**：版本 +1 与 changelog 照旧写（审计链不许断）。
-        //   ★ 批准凭据字段留空 = 「没有人批，也不需要批」——不是漏写。
+        // ★★★ B+C（2026-12-13 用户拍板）：新增里程碑不再需要用户点头（模型自己就能加）。
         //   ★ 口径写在工具 description 的第一句里（「add 不用等批准」），别再留第二套说法。
         const owners = contractMilestones(contract);
         // ★★★ t125 F3：**追加验收不许丢子项 / 不许把父标题当 claim / 不许 id 撞车**。
@@ -12639,7 +11921,6 @@ downgradeApproved = null,
             const nextMilestones = [...owners, {
                 id: milestoneId,
                 title,
-                workItemId: String(args?.workItemId ?? '').trim(),
                 acceptance,
             }];
             next = normalizeContract({
@@ -12658,18 +11939,6 @@ downgradeApproved = null,
         const storedMilestones = contractMilestones(next);
         const storedMilestoneId = String(storedMilestones[storedMilestones.length - 1]?.id ?? '').trim()
             || milestoneId;
-        // ★ 方案版本 +1 + changelog（WBS 变更 —— 总纲 §2.4）。
-        const bump = applyPlanVersion(next.plan, { versionBump: true }, {
-            at: now(),
-            by: 'model',
-            what: `新增里程碑「${title}」`,
-            why: 'goal_milestone(action:"add")',
-            impact: 'wbs',
-            // ★ B+C：add 不再走批准闸 ⇒ 这里没有「谁批的」可写（**留空 = 不需要批**，不是漏写）。
-            approvedBy: '',
-            approval: null,
-        });
-        const withPlan = bump.bumped ? { ...next, plan: bump.plan } : next;
         const revision = await ledger.currentRevision(goalId);
         // ★★★ v5（0.5.0）/ P3-1：**新增里程碑也要重同步原生目标** ——
         //   老 goal_route(add) 会 resync；能力归位到 goal_milestone(action:"add") 之后这一步漏了 ⇒
@@ -12685,7 +11954,7 @@ downgradeApproved = null,
             kind: 'amend',
             state: 'active',
             from: contract,
-            to: withPlan,
+            to: next,
             reason: `新增里程碑「${title}」${acceptance.length > 0 ? `（带 ${acceptance.length} 条验收条目）` : ''}`,
             by: 'model',
         });
@@ -12699,7 +11968,7 @@ downgradeApproved = null,
                     // ★★★ t183（R3，队长追加）：这个标签会**原样写进改动记录的 reason**（用户看得见）⇒
                 //   必须是**注册名**，不许是 `milestone.add` 这种不存在的工具名。
                 action: 'goal_milestone',
-                    objective: String(withPlan?.objective ?? ''),
+                    objective: String(next?.objective ?? ''),
                     exec,
                     fallbackPhase: phaseBefore,
                 });
@@ -12747,12 +12016,10 @@ downgradeApproved = null,
             revision: amended.revision,
             milestoneId: storedMilestoneId,
             acceptanceIds: acceptance.map((one) => one.id),
-            planVersion: Number(withPlan?.plan?.version) || 0,
             notesOpen,
             nextStep: `下一步：判这条里程碑下面的验收条目（goal_milestone(action:"accept")）。`,
             message: `已新增里程碑 ${storedMilestoneId}「${title}」（修订号 ${amended.revision}）`
-                + `${acceptance.length > 0 ? `，带 ${acceptance.length} 条验收条目` : ''}`
-                + `${bump.bumped ? `｜方案版本 ${Number(withPlan?.plan?.version) || 0}` : ''}。`,
+                + `${acceptance.length > 0 ? `，带 ${acceptance.length} 条验收条目` : ''}。`,
         };
     };
 
@@ -12866,25 +12133,13 @@ downgradeApproved = null,
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
             deviation = null;
         }
-        // ★★★ t117 / F2：**豁免必须进改动记录**（用户原话：「每次目标或里程碑的改动，有没有正确地
-        //   记录到改动的记录里面去！」）。以前豁免只落 accept(waived) + deviation 两条账本，
-        //   `plan.changelog` **一条都不写** ⇒ 用户从「改动记录」里根本看不到某条验收被豁免过，
-        //   而代码自己却说「豁免一条验收承诺等于改验收」——自相矛盾。
-        //
-        //   ★ 版本号：**不 +1**。既有规则（施工总纲 §2.4）只在「范围 / 验收**结构** / WBS 变了」时 +1；
-        //     豁免没有增删验收条目、也没改 claim/checks/judge/rubric ⇒ 承诺面结构没变。
-        //     （本单验收也明确「不许改版本号规则本身」。）所以只往 changelog 追加一行，
-        //     `plan.version` 保持原值，记录本身写全 what/why/impact/approvedBy/at 以便事后可查。
-        //   ★ 为什么这条必须落成 kind='amend'：读侧 `contractOfEntries` **只认 declare / amend**
-        //     （accept / deviation 即使带了 to 也会被忽略）——写成别的 kind，这份 changelog 永远读不到。
-        //
         // ★★★ t137（真机复现的真缺陷）：**豁免还必须落进 canonical 契约**。
         //   以前豁免只写 accept(checked:false) + deviation ⇒ 契约里那条仍是 `waived:false`
         //   ⇒ 收尾闸走老形状投影、看不见「已豁免」⇒ `goal_lifecycle(action:"complete")`
         //   永远报「验收还没做完…那条还没完成」，与施工总纲 §4.2.3③
         //   「全部做完 **或 goal_milestone（action:"waive"）显式豁免**」直接冲突。
         //   豁免是「这条不再要求做完」的**契约事实** —— 账本留痕是证据，不是状态。
-        //   ★ 一次 amend 同时干两件事（标 waived + 有方案时写 changelog）：同一个真相不许拆两条记录。
+        //   这次 amend 的 from/to 变化也会进账本的改动记录。
         const waiveTarget = acceptanceId === '' ? milestoneId : `${milestoneId}/${acceptanceId}`;
         const marked = markAcceptanceWaived(contract, { milestoneId, acceptanceId });
         // ★★★ t155：`marked === null` 有两种原因，**不许混成一句「契约没能更新」**：
@@ -12896,32 +12151,8 @@ downgradeApproved = null,
                 ? entries.length > 0 && entries.every((one) => one.waived === true)
                 : target?.waived === true
         );
-        const planNow = contract && contract.plan && typeof contract.plan === 'object' ? contract.plan : null;
-        let waiveChangelog = null;
         let waivedInContract = false;
         if (marked) {
-            if (planNow) {
-                // ★ canonical 形状的验收条目把内容放在 `claim` 里（老形状才是 `title`）——两边都要认。
-                const targetTitle = String(target?.title ?? '').trim()
-                    || String(target?.claim ?? '').trim()
-                    || (acceptanceId === '' ? String(owner?.title ?? '').trim() : '');
-                waiveChangelog = {
-                    version: Number(planNow.version) || 1,
-                    at: now(),
-                    // ★ 船长裁定（t122）：豁免这个**动作由模型发起**（by='model'），
-                    //   批准人是用户（approvedBy='user-approved'）—— 让人能看出「谁提的、谁批的」。
-                    by: 'model',
-                    what: `豁免了 ${waiveTarget}${targetTitle === '' ? '' : `（${targetTitle}）`}`,
-                    why: reason,
-                    impact: `验收：${waiveTarget}（豁免：这条不再要求做完）`,
-                    approvedBy: String(approval?.source ?? ''),
-                    approval: {
-                        source: String(approval?.source ?? ''),
-                        at: Number(approval?.at) || 0,
-                        question: approvalQuestion,
-                    },
-                };
-            }
             try {
                 await ledger.append({
                     goalId,
@@ -12935,17 +12166,6 @@ downgradeApproved = null,
                         // ★ 老形状投影必须**同步**写：账本写入端（freezeEntry → reconcileContractSnapshot）
                         //   会拿它与 milestones 逐字比对；对不上就「以老形状为准」⇒ 刚标上的 waived 会被冲掉。
                         acceptance: legacyAcceptanceOf({ milestones: marked.milestones }),
-                        ...(waiveChangelog
-                            ? {
-                                plan: {
-                                    ...planNow,
-                                    changelog: [
-                                        ...(Array.isArray(planNow.changelog) ? planNow.changelog : []),
-                                        waiveChangelog,
-                                    ],
-                                },
-                            }
-                            : {}),
                     },
                     reason: `豁免 ${waiveTarget}：${reason}`,
                     by: 'user',
@@ -12960,7 +12180,6 @@ downgradeApproved = null,
                 logger?.warn?.(
                     `[dsh-goal-contract] 豁免落进契约失败（账本留痕仍在，豁免本身已生效）: ${error?.message ?? error}`,
                 );
-                waiveChangelog = null;
             }
         }
         // ★★★ t244（D3）：回执里的修订号必须是**本次 amend 之后的真实修订号**。
@@ -12991,17 +12210,13 @@ downgradeApproved = null,
             acceptanceId,
             reason,
             deviations: deviation ? 1 : 0,
-            // ★ t117 / F2：改动记录里到底有没有留下这一笔（0 = 没写进去，模型/用户能当场看见）。
-            changelog: waiveChangelog ? 1 : 0,
             notesOpen,
             nextStep: '下一步：继续判其它验收条目（goal_milestone(action:"accept")）。',
             message: `已豁免 ${milestoneId}${acceptanceId ? `/${acceptanceId}` : ''}（修订号 ${revisionAfter}）：${reason}`
                 + (alreadyWaived
                     ? '（这条**之前就已经是「已豁免」**：契约没变、也不需要变；本次只补了账本留痕 accept(waived) + deviation）'
                     : (waivedInContract
-                        ? (waiveChangelog
-                            ? '（已在「改动记录」里留一条：豁免了哪条、为什么、谁批的；契约里这条已标为「已豁免」，收尾闸认它）'
-                            : '（契约里这条已标为「已豁免」，收尾闸认它；⚠ 这个目标没有执行方案 ⇒ 改动记录里没地方记这一笔，账本里仍有 accept(waived) + deviation 两条）')
+                        ? '（契约里这条已标为「已豁免」，收尾闸认它；改动记录里也能看到这次修订）'
                         : '（⚠ 契约没能更新（原因见日志）⇒ 收尾闸可能还看不见这次豁免；账本里仍有 accept(waived) + deviation 两条）')),
         };
     };
@@ -13151,7 +12366,7 @@ downgradeApproved = null,
             //   （见 registerGoalSystemPromptSection：每轮都在场，不再只藏在工具 description 里）。
             //   ★ 「改现有目标 vs 另起一件事」那条路由判据仍在本描述里（英文等价句，逐字保留）：
             //     To change this goal use amend; for a separate new matter use goal_note(action:"add").
-            description: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing. Use status to read progress.`,
+            description: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), and allow and deny (scope). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing. Use status to read progress.`,
             parameters: strictObject(GOAL_TOOL_PARAMS, ['action']),
             output: GOAL_OUTPUT,
             execute: async (input, ctx) => {
@@ -13187,7 +12402,7 @@ downgradeApproved = null,
             name: 'goal_milestone',
             // ★★★ 2026-12-15（t17）：主描述重写为英文的「正常工具描述」（先说这是什么，再说何时用 / 边界）。
             //   用户逐字确认的稿子，一个字不许改。参数说明（schema）这次不动。
-            description: `Manage milestones and acceptance items: accept judges one acceptance item, add adds a milestone, waive waives one acceptance item, and list reads them. Use accept only when a milestone is truly complete; do not check one you have not finished. Pass milestoneId, plus acceptanceId when the milestone has acceptance items. Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description). Adding a milestone needs only title (workItemId and acceptance are optional), with no user approval. Use waive only when the acceptance criterion itself is wrong: reason is required (at least 8 characters) and the user must approve; ask with goal_ask(action:"ask") first and call again after the answer. Before closing, check every item with list.`,
+            description: `Manage milestones and acceptance items: accept judges one acceptance item, add adds a milestone, waive waives one acceptance item, and list reads them. Use accept only when a milestone is truly complete; do not check one you have not finished. Pass milestoneId, plus acceptanceId when the milestone has acceptance items. Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description). Adding a milestone needs only title (acceptance is optional), with no user approval. Use waive only when the acceptance criterion itself is wrong: reason is required (at least 8 characters) and the user must approve; ask with goal_ask(action:"ask") first and call again after the answer. Before closing, check every item with list.`,
             parameters: strictObject(MILESTONE_TOOL_PARAMS, ['action']),
             output: MILESTONE_OUTPUT,
             execute: async (input, ctx) => {
@@ -13318,8 +12533,8 @@ export function createNoteService({
         const debts = typeof ledger.debts === 'function' ? await ledger.debts(sessionId) : [];
         return notesFromEntries(Array.isArray(history) ? history : [], Array.isArray(debts) ? debts : []);
     };
-    /** 未结的 note（收尾闸看的就是这个）。 */
-    const open = async (sessionId) => filterOpenNotes(await list(sessionId));
+    /** 可处理的未结 note（收尾闸看的就是这个；系统临时目录里的验证脚本临时物不算）。 */
+    const open = async (sessionId) => actionableOpenNotes(filterOpenNotes(await list(sessionId)));
 
     /**
      * 记一条 note。
@@ -14783,44 +13998,6 @@ export async function resolveDowngradeApproval(downgradeApproved, request, hooks
         hooks.warn?.('[dsh-goal-contract] 降级许可查询失败（按未许可处理）: ' + String(error?.message ?? error));
         return false;
     }
-}
-
-/**
- * ★★★ t117 / F5：**改判据时，改动记录要能看出「具体哪个 check 增/删了」**。
- *
- * ★ 老实现只写「判据变了」+ claim 原文（planImpactOf 的口径），
- *   于是事后翻记录只看到「c1 那条判据变了」，**看不出是加了一条还是删了一条**。
- *   这里补一条明细：`m1/a1：c1 → c1+c2`（顺序按 checks 数组顺序，没判据写「（无判据）」）。
- * ★ 只比对**两边都在**的验收条目（新增/删除条目由 planImpactOf 负责，不在这里重复）。
- *
- * @param {any[]} fromMilestones 改前里程碑数组（canonical 形状）。
- * @param {any[]} toMilestones 改后里程碑数组。
- * @returns {string[]} 形如 ['m1/a1：c1 → c1+c2'] 的明细（没变就是空数组）。
- */
-export function checksDeltaTextOf(fromMilestones, toMilestones) {
-    const listFrom = Array.isArray(fromMilestones) ? fromMilestones : [];
-    const listTo = Array.isArray(toMilestones) ? toMilestones : [];
-    const checksTextOf = (entry) => {
-        const checks = Array.isArray(entry?.checks) ? entry.checks : [];
-        const ids = checks.map((one) => String(one?.id ?? '').trim()).filter((one) => one !== '');
-        return ids.length > 0 ? ids.join('+') : '（无判据）';
-    };
-    const out = [];
-    for (const milestone of listTo) {
-        const before = listFrom.find((one) => String(one?.id ?? '') === String(milestone?.id ?? ''));
-        if (!before) continue;
-        const beforeEntries = Array.isArray(before?.acceptance) ? before.acceptance : [];
-        const afterEntries = Array.isArray(milestone?.acceptance) ? milestone.acceptance : [];
-        for (const entry of afterEntries) {
-            const oldEntry = beforeEntries.find((one) => String(one?.id ?? '') === String(entry?.id ?? ''));
-            if (!oldEntry) continue;
-            const beforeText = checksTextOf(oldEntry);
-            const afterText = checksTextOf(entry);
-            if (beforeText === afterText) continue;
-            out.push(`${String(milestone?.id ?? '')}/${String(entry?.id ?? '')}：${beforeText} → ${afterText}`);
-        }
-    }
-    return out;
 }
 
 /**

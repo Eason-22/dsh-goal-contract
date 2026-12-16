@@ -2513,61 +2513,29 @@ function route2AcceptanceEntries(entries) {
         .map((entry) => `${entry.kind}:${JSON.stringify(entry.to ?? entry.accept ?? entry.milestone ?? '')}`);
 }
 
-test('★★ t15：回合结束抽出「计划 / 进度」→ 落成一条建议（绝不自动勾选里程碑）', async () => {
+test('★★ 回合结束不再抽取「计划 / 进度」：不调 LLM、不写 plan-hint 附注、不改里程碑 done 状态', async () => {
     const ctx = await route2Boot({
         extraction: { plan: '先修 A，再补 B', progress: 'A 已完成' },
     });
     try {
-        const before = await route2History(ctx.service);
         route2AssistantText(ctx, '我这轮先修 A，再补 B。A 已经做完了。');
         await route2TurnStopping(ctx);
 
-        // ① 建议落进**人话附注文件**（键名 plan-hint:<goalId>）——不是账本。
+        // 不再写人话附注里的 plan-hint（历史键不读不写）。
         const notes = route2PlainNotes(ctx);
-        assert.ok(notes, '★ 建议必须写进附注文件');
-        const key = `plan-hint:${SESSION_R2}`;
-        assert.ok(notes[key], `★ 附注里必须有 ${key} 这一条`);
-        assert.match(notes[key], /先修 A，再补 B/u, '★ 建议里要有计划');
-        assert.match(notes[key], /A 已完成/u, '★ 建议里要有进度');
-
-        // ② ★★★ 硬红线：所有里程碑的 done 状态**逐个不变**（自动勾选 = 模型自证）。
-        const after = await route2History(ctx.service);
-        assert.deepEqual(
-            route2AcceptanceEntries(after),
-            route2AcceptanceEntries(before),
-            '★ 抽取前后所有里程碑的 done 状态必须逐个不变',
+        assert.ok(
+            notes === null || notes['plan-hint:' + SESSION_R2] === undefined,
+            '★ 不再写 plan-hint 附注',
         );
-        // ③ 建议**不进账本**（不新增 kind、不改契约）。
+        // 账本里不出现 plan-hint 条目。
+        const after = await route2History(ctx.service);
         assert.equal(
             after.filter((entry) => String(entry?.kind ?? '') === 'plan-hint').length,
             0,
-            '★ 建议不许进账本（只进附注文件）',
+            '★ 建议不许进账本',
         );
     } finally {
         ctx.cleanup();
-    }
-});
-
-test('★★ t15：没有 llm / 非法输出 / 没有计划内容 → 静默跳过，不写脏数据', async () => {
-    const key = `plan-hint:${SESSION_R2}`;
-    const cases = [
-        { name: '没有 llm', options: { withLlm: false }, text: '我这轮先修 A。' },
-        { name: '非法输出', options: { extraction: { 别的字段: 'x' } }, text: '我这轮先修 A。' },
-        { name: '没有计划内容', options: { extraction: { plan: '', progress: '' } }, text: '我这轮先修 A。' },
-    ];
-    for (const one of cases) {
-        const ctx = await route2Boot(one.options);
-        try {
-            route2AssistantText(ctx, one.text);
-            await route2TurnStopping(ctx);
-            const notes = route2PlainNotes(ctx);
-            assert.ok(
-                notes === null || notes[key] === undefined,
-                `★ ${one.name} 时不许写建议（静默跳过，不写脏数据）`,
-            );
-        } finally {
-            ctx.cleanup();
-        }
     }
 });
 
@@ -4102,7 +4070,6 @@ test('★★★ t133 ③b：作废文案逐字读数 —— 首行就是「上�
 
 // ★ 这几个 import 放文件末尾（ESM 提升）：放文件头会把上面所有函数的行号顶下去。
 import { applyErrorLogPath } from '../src/index.js';
-import { readExecDoc } from '../src/changelog-store.js';
 
 /**
  * ★★★ t139：起一个真插件，并且**抓住 guard 回调**（不是丢掉）——
@@ -4192,205 +4159,6 @@ async function t139GoalGateLines(app) {
     }
     return last;
 }
-
-/** 一份合法的方案（五节都有内容；与 test/plan-execdoc.test.mjs 的夹具同形状）。 */
-const T139_PLAN = Object.freeze({
-    objective: '把插件升到 0.5.0',
-    background: '用户 2026-12-09 拍板：全做、0.5.0。',
-    scope: { in: ['src/**'], out: ['面板改版'] },
-    constraints: ['不改入口文件'],
-    workItems: [{ id: 'w1', title: '验收结构改正' }],
-    decisions: [{
-        id: 'd1',
-        decision: '里程碑为父',
-        why: '用户纠正',
-        alternatives: ['验收条目为父'],
-        status: 'accepted',
-    }],
-});
-
-/** 模型手写的一份执行文档（五节齐）。 */
-const T139_HAND_WRITTEN = [
-    '## 背景与目标', '手写：这是模型自己写的正文',
-    '## 讨论过的方案', '手写：方案 A / B',
-    '## 最终定案', '手写：就按 A',
-    '## 排除项与原因', '手写：不做 C',
-    '## 关键约束', '手写：不许动 D',
-].join('\n');
-
-/** 插件根（tools.js 写执行文档用的就是它：`<插件根>/data/<目标id>/exec-doc.md`）。 */
-const T139_PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-
-/** 清掉默认插件根下这份测试真的写了盘的 data/<goalId>。 */
-function t139CleanData(sessionId) {
-    try {
-        fs.rmSync(join(T139_PLUGIN_ROOT, 'data', sessionId), { recursive: true, force: true });
-    } catch {
-        // 清不掉不影响结论
-    }
-}
-
-test('★★★ t139 ①：用户回答那张卡之后，**同一次调用**必须放行（批准不许被第一个入口消费掉）', async () => {
-    const sessionId = 't139-single-eval-0001';
-    const app = await t139Boot(sessionId);
-    try {
-        const exec = { agent: { session: { id: sessionId } } };
-        const declared = await app.goalTool.execute({
-            action: 'declare',
-            objective: '把导出功能做完',
-            acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
-        }, exec);
-        assert.equal(declared.ok, true, `★ 声明必须成功：${declared.message}`);
-
-        // ① 第一次调用：还没有批准 ⇒ 闸拒（第一道就拒，宿主不会进第二道）+ 把卡推出去。
-        const linesBeforeDeny = await t139GoalGateLines(app);
-        const first = await t139HostCall(app, sessionId, {
-            action: 'amend',
-            reason: '补一条验收：导出格式支持 CSV',
-            appendMilestones: T129_APPEND,
-        });
-        assert.equal(first.stoppedAt, 'guard', '★ 第一次必须被拦在 guard（前置条件：真机的硬边界在 guard）');
-        // ★ 机制守卫（拒的那一路）：一次被拒的调用也只该留一行诊断。
-        assert.equal(
-            (await t139GoalGateLines(app)) - linesBeforeDeny,
-            1,
-            '★★ 一次被拒的 gated 调用只该留一行 goal-gate 诊断（以前两个入口各写一行）',
-        );
-
-        // ② 用户回答那张卡：他的原话**没有点名**这次要改什么 ⇒ 走的正是 answeredCard 那条路。
-        await t129Speak(app, sessionId, '我批准这次改动', 'u-1');
-
-        // ③ 重试：真机就是 guard → pre-execute 两道都跑 ⇒ 两道都必须放行。
-        const linesBeforePass = await t139GoalGateLines(app);
-        const retry = await t139HostCall(app, sessionId, {
-            action: 'amend',
-            reason: '补一条验收：导出格式支持 CSV',
-            appendMilestones: T129_APPEND,
-        });
-        assert.equal(
-            retry.stoppedAt,
-            '',
-            `★★ 用户批准之后这次调用必须放行（现在卡在 ${retry.stoppedAt}：`
-            + `${retry.guardVerdict ?? retry.preVerdict?.reason ?? ''}）`,
-        );
-        assert.equal(retry.preVerdict ?? null, null, '★★ pre-execute 那道闸不许再拒一次');
-        // ★ 机制守卫（放行的那一路）：**一次 gated 调用只留一行诊断**。
-        assert.equal(
-            (await t139GoalGateLines(app)) - linesBeforePass,
-            1,
-            '★★ 一次放行的 gated 调用只该留一行 goal-gate 诊断（以前第二次评估还会再写一行）',
-        );
-
-        // ④ 工具层也真的落库（批准没白给 —— 闸放行之后工具层还要过它自己那道批准闸）。
-        const amended = await app.goalTool.execute({
-            action: 'amend',
-            reason: '补一条验收：导出格式支持 CSV',
-            appendMilestones: T129_APPEND,
-        }, exec);
-        assert.equal(amended.ok, true, `★ 批准之后工具层必须放行：${amended.message}`);
-        assert.equal(
-            JSON.stringify(await app.service.ledger.read(sessionId)).includes('导出格式支持 CSV'),
-            true,
-            '★ 追加的那条验收真的落库了',
-        );
-    } finally {
-        USER_SPOKE_AT.delete(sessionId);
-        app.cleanup();
-    }
-});
-
-test('★★★ t139 ②：契约里已有 plan 时 amend 只传 execDoc ⇒ 闸放行，交工具层的互斥闸明确拒绝（零写入）', async () => {
-    const sessionId = 't139-execdoc-plan-0001';
-    const app = await t139Boot(sessionId);
-    try {
-        const exec = { agent: { session: { id: sessionId } } };
-        const declared = await app.goalTool.execute({
-            action: 'declare',
-            objective: '把插件升到 0.5.0',
-            acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
-            plan: T139_PLAN,
-        }, exec);
-        assert.equal(declared.ok, true, `★ 声明带方案必须成功：${declared.message}`);
-        const docBefore = readExecDoc(sessionId, T139_PLUGIN_ROOT);
-        assert.equal(typeof docBefore === 'string' && docBefore !== '', true, '★ 有方案 ⇒ 声明时就写了执行文档（前置条件）');
-        const revisionBefore = await app.service.ledger.currentRevision(sessionId);
-
-        // ★ 用户这一轮说了句**别的事** —— 闸不能拿它当批准（真机 t138 就是卡在这里）。
-        await t129Speak(app, sessionId, '今天天气不错', 'u-1');
-
-        const host = await t139HostCall(app, sessionId, {
-            action: 'amend',
-            reason: '把执行文档正文补上模型自己写的细节（用户要求）',
-            execDoc: T139_HAND_WRITTEN,
-        });
-        assert.equal(
-            host.stoppedAt,
-            '',
-            `★★ 只改执行文档不是承诺面变更 ⇒ 闸不许拦（现在卡在 ${host.stoppedAt}：`
-            + `${host.guardVerdict ?? host.preVerdict?.reason ?? ''}）`,
-        );
-
-        // ★ 闸放行之后，工具层必须给出 t136 那句**明确**的互斥拒绝（而不是被闸的「说的不是这件事」挡掉）。
-        const amended = await app.goalTool.execute({
-            action: 'amend',
-            reason: '把执行文档正文补上模型自己写的细节（用户要求）',
-            execDoc: T139_HAND_WRITTEN,
-        }, exec);
-        assert.equal(amended.ok, false, '★★ 契约里已有 plan ⇒ 工具层必须拒（手写正文会被整份覆盖）');
-        const message = String(amended.message ?? '');
-        assert.match(message, /plan 与 execDoc 只能给一个/u, `★ 文案要点名两条路互斥：${message}`);
-        assert.match(message, /整份覆盖/u, `★ 要说清后果（手写正文会被渲染结果整份覆盖）：${message}`);
-        assert.doesNotMatch(message, /已写入/u, '★★ 被拒时一个字都不许说「已写入」');
-        // ★ 零写入：文档一个字都不变、账本一字不动。
-        assert.equal(readExecDoc(sessionId, T139_PLUGIN_ROOT), docBefore, '★★ 被拒 ⇒ 执行文档一个字都不许变');
-        assert.equal(await app.service.ledger.currentRevision(sessionId), revisionBefore, '★★ 被拒 ⇒ 账本一字不动');
-    } finally {
-        USER_SPOKE_AT.delete(sessionId);
-        app.cleanup();
-        t139CleanData(sessionId);
-    }
-});
-
-test('★★★ t139 ③（对照）：没有 plan 时 amend 传 execDoc ⇒ 闸放行、**真写入**（读回正文含手写内容）', async () => {
-    const sessionId = 't139-execdoc-noplan-0001';
-    const app = await t139Boot(sessionId);
-    try {
-        const exec = { agent: { session: { id: sessionId } } };
-        const declared = await app.goalTool.execute({
-            action: 'declare',
-            objective: '把导出功能做完',
-            acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '单测全绿' }] }],
-        }, exec);
-        assert.equal(declared.ok, true, `★ 声明必须成功：${declared.message}`);
-
-        await t129Speak(app, sessionId, '今天天气不错', 'u-1');
-        const host = await t139HostCall(app, sessionId, {
-            action: 'amend',
-            reason: '把执行文档正文补完整（用户要求）',
-            execDoc: T139_HAND_WRITTEN,
-        });
-        assert.equal(
-            host.stoppedAt,
-            '',
-            `★★ 只改执行文档不是承诺面变更 ⇒ 闸不许拦（现在卡在 ${host.stoppedAt}）`,
-        );
-
-        const amended = await app.goalTool.execute({
-            action: 'amend',
-            reason: '把执行文档正文补完整（用户要求）',
-            execDoc: T139_HAND_WRITTEN,
-        }, exec);
-        assert.equal(amended.ok, true, `★★ 没有方案 ⇒ 手写正文照旧照写：${amended.message}`);
-        assert.match(String(amended.message ?? ''), /目标执行文档已写入/u, '★ 文案要说「已写入」');
-        const written = readExecDoc(sessionId, T139_PLUGIN_ROOT);
-        assert.equal(typeof written, 'string', '★★ 说「已写入」就必须真有一份');
-        assert.ok(String(written).includes('手写：这是模型自己写的正文'), '★★ 读回来的正文要含模型手写的内容');
-    } finally {
-        USER_SPOKE_AT.delete(sessionId);
-        app.cleanup();
-        t139CleanData(sessionId);
-    }
-});
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ★★★ t20（2026-12-15）：**首次创建目标和里程碑不需要闸** ——

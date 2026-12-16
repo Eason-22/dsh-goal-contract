@@ -1,0 +1,482 @@
+/**
+ * 里程碑更新提醒（milestone-reminder）—— 纯逻辑模块测试。
+ *
+ * 覆盖（docs/requirements-simplify-20261217.md §2.4 / T-D1~T-D4）：
+ *   · 完成句词表 / 问句 / 否定 / 计划 / 将来 排除；
+ *   · 共有实词线索算法（去停用词 + 泛词 + 话题词 / 拉丁标识符 / 中文二元）；
+ *   · 正例全部命中、反例全部不命中（只凭泛词不命中）；
+ *   · 未勾 / 已勾 / 已豁免 / 已结案 / 老式 acceptance / 无子项里程碑；
+ *   · eligible：仅 active + started + 有未勾项 + 非待确认完成 + 非等你拍板；
+ *   · 双冷却真值表（23/24 步、3/4 turn、从未注入不冷却、两条件 AND）；
+ *   · 文案逐字模板（1 条 / 2 条 / 标题截断 / 空标题回落 / 只取前 2 条）；
+ *   · 状态规整（坏形状降级、白名单键、非负有限数值）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+    MILESTONE_COMPLETION_MARKERS,
+    MILESTONE_GENERIC_CLUES,
+    MILESTONE_REMINDER_CLASS,
+    MILESTONE_REMINDER_HEADLINE,
+    MILESTONE_REMINDER_MAX_ITEMS,
+    MILESTONE_REMINDER_MIN_STEPS,
+    MILESTONE_REMINDER_MIN_TURNS,
+    MILESTONE_REMINDER_STATE_FILE,
+    MILESTONE_REMINDER_STATE_VERSION,
+    MILESTONE_REMINDER_TITLE_MAX,
+    MILESTONE_SENTENCE_EXCLUDE_WORDS,
+    collectPendingMilestoneItems,
+    contentCluesOf,
+    extractCompletionSentences,
+    isMilestoneReminderEligible,
+    matchPendingMilestones,
+    milestoneReminderCoolingDown,
+    milestoneReminderText,
+    normalizeMilestoneReminderState,
+} from '../src/milestone-reminder.js';
+
+const CANONICAL = {
+    objective: '按新方案改造目标契约',
+    allow: ['src/**'],
+    deny: [],
+    milestones: [
+        {
+            id: 'm1',
+            title: '里程碑更新提醒接入统一注入出口',
+            trigger: '',
+            acceptance: [
+                { id: 'a1', claim: '里程碑更新提醒', checks: [], judge: 'model', rubric: [], done: false, doneAt: 0, evidence: '', attempts: 0, waived: false },
+                { id: 'a2', claim: '已豁免的条目', checks: [], judge: 'model', rubric: [], done: false, doneAt: 0, evidence: '', attempts: 0, waived: true },
+            ],
+        },
+        {
+            id: 'm2',
+            title: '面板收成两列',
+            trigger: '',
+            acceptance: [],
+        },
+        {
+            id: 'm3',
+            title: '修复 dist/client.js 构建产物不同步',
+            trigger: '',
+            acceptance: [
+                { id: 'c1', claim: 'dist/client.js 的构建产物不同步问题已修复', checks: [], judge: 'model', rubric: [], done: false, doneAt: 0, evidence: '', attempts: 0, waived: false },
+            ],
+        },
+    ],
+};
+
+const DECLARE = {
+    kind: 'declare',
+    revision: 1,
+    at: 1000,
+    from: null,
+    to: CANONICAL,
+    reason: '首次声明',
+    by: 'model',
+};
+
+const acceptAcceptance = (milestoneTitle, acceptanceId, claim, checked = true, at = 2000) => ({
+    kind: 'accept',
+    revision: 1,
+    at,
+    from: CANONICAL,
+    to: CANONICAL,
+    reason: '验收测试记录',
+    by: 'model',
+    accept: {
+        index: 0,
+        text: milestoneTitle,
+        acceptance: acceptanceId,
+        acceptanceText: claim,
+        milestone: acceptanceId,
+        milestoneText: claim,
+        checked,
+        evidence: 'Evidence: 测试证据',
+        exitCode: 0,
+    },
+});
+
+// ── 常量 ─────────────────────────────────────────────────────────────────────
+
+test('常量：类名 / 冷却阈值 / 标题上限 / 状态文件名与版本 / 抬头逐字', () => {
+    assert.equal(MILESTONE_REMINDER_CLASS, 'milestone-reminder');
+    assert.equal(MILESTONE_REMINDER_MIN_STEPS, 24);
+    assert.equal(MILESTONE_REMINDER_MIN_TURNS, 4);
+    assert.equal(MILESTONE_REMINDER_MAX_ITEMS, 2);
+    assert.equal(MILESTONE_REMINDER_TITLE_MAX, 40);
+    assert.equal(MILESTONE_REMINDER_STATE_FILE, 'milestone-reminder.json');
+    assert.equal(MILESTONE_REMINDER_STATE_VERSION, 1);
+    assert.equal(MILESTONE_REMINDER_HEADLINE, '【里程碑更新提醒】');
+    assert.ok(MILESTONE_COMPLETION_MARKERS.includes('已完成'));
+    assert.ok(MILESTONE_COMPLETION_MARKERS.includes('上线成功'));
+    assert.ok(MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('还没'));
+    assert.ok(MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('接下来'));
+    assert.ok(MILESTONE_GENERIC_CLUES.includes('测试'));
+    assert.ok(MILESTONE_GENERIC_CLUES.includes('全绿'));
+});
+
+// ── 完成句切分与筛选 ─────────────────────────────────────────────────────────
+
+test('extractCompletionSentences：明确完成句保留原文顺序与句末标点', () => {
+    const text = '我先查了一下。已完成：里程碑更新提醒已经接入统一注入出口。接下来再做别的！';
+    assert.deepEqual(extractCompletionSentences(text), ['已完成：里程碑更新提醒已经接入统一注入出口。']);
+    // 多种句末标点与换行都能切。
+    const multi = '面板收成两列，已完成。\n接口修好了！\n已合并；\n未知的一句话。';
+    assert.deepEqual(extractCompletionSentences(multi), ['面板收成两列，已完成。', '接口修好了！', '已合并；']);
+    assert.deepEqual(extractCompletionSentences(''), []);
+    assert.deepEqual(extractCompletionSentences(null), []);
+    assert.deepEqual(extractCompletionSentences(123), []);
+});
+
+test('extractCompletionSentences：各完成表达均能命中（不要求每个词单独成句，但词表内表达是子串命中）', () => {
+    for (const marker of MILESTONE_COMPLETION_MARKERS) {
+        const sentence = `这一项：${marker}`;
+        assert.deepEqual(extractCompletionSentences(sentence), [sentence], `★ 完成表达「${marker}」应被认作明确完成句`);
+    }
+});
+
+test('extractCompletionSentences：问句整句排除（？/?/吗/是否/为什么/怎么/如何…）', () => {
+    const questions = [
+        '已完成：面板收成两列？',
+        '面板收成两列完成了吗？',
+        '面板收成两列是不是已完成。',
+        '是否已完成：面板收成两列。',
+        '已完成的面板收成两列有没有验证通过。',
+        '为什么已完成却还没勾选。',
+        '怎么已完成。',
+        '何时已完成。',
+        '哪些已完成。',
+        '哪一项已完成。',
+        '能不能已完成。',
+        '可不可以已完成。',
+        '已完成：面板完成了吗?',
+    ];
+    for (const one of questions) {
+        assert.deepEqual(extractCompletionSentences(one), [], `★ 问句不许作为完成证据：${one}`);
+    }
+});
+
+test('extractCompletionSentences：否定 / 失败 / 待办 / 计划 / 将来整句排除', () => {
+    const bad = [
+        '还没有完成：面板收成两列。',
+        '面板收成两列的验证未通过。',
+        '这一步并未实现。',
+        '修复失败了。',
+        '测试报错了。',
+        '这样不行。',
+        '不算完成。',
+        '无法完成。',
+        '没有交付。',
+        '仍需验证通过才算。',
+        '接下来完成面板收成两列。',
+        '下一步把接口已修复。',
+        '计划测试通过。',
+        '稍后已合并。',
+        '即将上线成功。',
+        '希望已完成。',
+        '已经修好了接口，还要继续补面板收成两列。',
+    ];
+    for (const one of bad) {
+        assert.deepEqual(extractCompletionSentences(one), [], `★ 否定/计划/待办语境整句排除：${one}`);
+    }
+});
+
+// ── 共有实词线索 ─────────────────────────────────────────────────────────────
+
+test('contentCluesOf：泛词被剔除；话题词 / 拉丁 / 中文二元去重并保序；虚字二元丢弃', () => {
+    const title = contentCluesOf('里程碑更新提醒接入统一注入出口');
+    assert.ok(title.includes('里程碑'), '★ 话题词保留');
+    assert.ok(title.includes('注入'), '★ 话题词保留');
+    assert.ok(title.includes('提醒'), '★ 中文二元实词保留');
+    assert.ok(title.includes('统一'));
+    assert.equal(title.includes('完成'), false);
+    const generic = contentCluesOf('测试已全绿。验证通过，修复实现合并发布上线交付成功');
+    for (const word of ['测试', '全绿', '通过', '验证', '修复', '实现', '合并', '发布', '上线', '交付', '成功', '已通过']) {
+        assert.equal(generic.includes(word), false, `★ 泛词「${word}」不许作线索`);
+    }
+    const latin = contentCluesOf('修复 dist/client.js 构建产物不同步');
+    assert.ok(latin.includes('distclientjs'), '★ 拉丁标识符小写归一（去标点）');
+    assert.equal(latin.includes('修复'), false, '★ 修复是泛词');
+    assert.deepEqual(contentCluesOf(''), []);
+    assert.deepEqual(contentCluesOf(null), []);
+    // 虚字二元不出现在线索里：「提醒已经接入」的「醒已」「已经」被丢弃。
+    assert.equal(title.includes('醒已'), false);
+    assert.equal(title.includes('已经'), false);
+    // 去重保持首次出现顺序。
+    const dup = contentCluesOf('面板面板面板');
+    assert.equal(new Set(dup).size, dup.length, '★ 无重复线索');
+    assert.equal(dup[0], '面板');
+});
+
+// ── 正例 / 反例匹配 ──────────────────────────────────────────────────────────
+
+test('matchPendingMilestones：正例全部命中对应未勾条目', () => {
+    const cases = [
+        {
+            pending: { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '里程碑更新提醒接入统一注入出口' },
+            reply: '已完成：里程碑更新提醒已经接入统一注入出口。',
+            expectAny: ['提醒', '注入', '出口'],
+        },
+        {
+            pending: { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列' },
+            reply: '面板已经收成两列，已完成。',
+            expectAny: ['面板', '收成', '两列'],
+        },
+        {
+            pending: { key: 'm3/c1', kind: 'acceptance', milestoneId: 'm3', acceptanceId: 'c1', title: 'dist/client.js 的构建产物不同步问题已修复' },
+            reply: 'dist/client.js 的构建产物不同步问题已修复。',
+            expectAny: ['distclientjs', '构建', '产物', '同步'],
+        },
+        {
+            pending: { key: 'm1/a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '里程碑更新提醒' },
+            reply: '里程碑更新提醒已实现。',
+            expectAny: ['提醒'],
+        },
+    ];
+    for (const one of cases) {
+        const matches = matchPendingMilestones({ replyText: one.reply, pending: [one.pending] });
+        assert.equal(matches.length, 1, `★ 应命中：${one.pending.title}`);
+        assert.equal(matches[0].key, one.pending.key);
+        assert.equal(matches[0].sentence, one.reply);
+        assert.ok(matches[0].sharedClues.length >= 1, '★ 至少一条共有实词线索');
+        assert.ok(one.expectAny.some((clue) => matches[0].sharedClues.includes(clue)),
+            `★ 共享线索应包含实际实词 ${JSON.stringify(one.expectAny)}：${JSON.stringify(matches[0].sharedClues)}`);
+        for (const clue of matches[0].sharedClues) {
+            assert.ok(Array.from(clue).length >= 2, '★ 每个线索至少 2 码点');
+            assert.equal(MILESTONE_GENERIC_CLUES.includes(clue.toLowerCase()), false, `★ 共享线索不许是泛词：${clue}`);
+        }
+    }
+});
+
+test('matchPendingMilestones：反例全部不命中（泛词 / 无共有实词 / 问句 / 否定 / 计划）', () => {
+    const pending = { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '运行 node --test test/ 全绿' };
+    assert.deepEqual(matchPendingMilestones({ replyText: '测试已全绿。', pending: [pending] }), [], '★ 只有泛词/完成表达不命中');
+    const panel = { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列' };
+    for (const reply of [
+        '已完成。', '都做完了。', '已完成：面板收成两列？', '面板收成两列完成了吗？',
+        '还没有完成：面板收成两列。', '面板收成两列的验证未通过。',
+        '接下来完成面板收成两列。', '已经修好了接口，还要继续补面板收成两列。',
+    ]) {
+        assert.deepEqual(matchPendingMilestones({ replyText: reply, pending: [panel] }), [], `★ 反例不命中：${reply}`);
+    }
+    assert.deepEqual(matchPendingMilestones({ replyText: '', pending: [panel] }), []);
+    assert.deepEqual(matchPendingMilestones({ replyText: '面板收成两列已完成。', pending: [] }), []);
+    assert.deepEqual(matchPendingMilestones(), []);
+    assert.deepEqual(matchPendingMilestones({ replyText: '面板收成两列已完成。', pending: [null, 3, {}] }), []);
+});
+
+test('matchPendingMilestones：同一 pending 取得分最高的一句；多条按 score / 最长线索 / pending 原顺序排序，最多 2 条', () => {
+    const pending = [
+        { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '面板收成两列' },
+        { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '里程碑更新提醒接入统一注入出口' },
+        { key: 'm3', kind: 'milestone', milestoneId: 'm3', acceptanceId: '', title: '面板收成两列并更新提醒' },
+    ];
+    const reply = '已完成：里程碑更新提醒已经接入统一注入出口。\n面板已经收成两列，已完成。';
+    const matches = matchPendingMilestones({ replyText: reply, pending });
+    assert.equal(matches.length, 2, '★ 最多 2 条');
+    assert.equal(matches[0].key, 'm2', '★ 得分最高的排第一');
+    assert.equal(matches[0].sentence, '已完成：里程碑更新提醒已经接入统一注入出口。');
+    assert.ok(matches[0].score > matches[1].score);
+    // 同一 pending 被两句命中时只保留得分最高的一句。
+    const same = [
+        { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '面板收成两列' },
+    ];
+    const best = matchPendingMilestones({
+        replyText: '面板改动已做完。\n面板已经收成两列，已完成。',
+        pending: same,
+    });
+    assert.equal(best.length, 1);
+    assert.equal(best[0].sentence, '面板已经收成两列，已完成。');
+    // 结果对象字段形状。
+    for (const key of ['key', 'kind', 'milestoneId', 'acceptanceId', 'title', 'sentence', 'sharedClues', 'score']) {
+        assert.ok(Object.prototype.hasOwnProperty.call(best[0], key), `★ 命中对象带 ${key}`);
+    }
+});
+
+// ── pending 归约 / 资格 ──────────────────────────────────────────────────────
+
+test('collectPendingMilestoneItems：canonical 两层（里程碑+验收条目）、无子项里程碑、老式 acceptance', () => {
+    const pending = collectPendingMilestoneItems(CANONICAL, [DECLARE]);
+    assert.deepEqual(pending.map((one) => one.key), ['m1/a1', 'm2', 'm3/c1'], '★ 已豁免 a2 不进 pending；一条验收一条 pending');
+    assert.deepEqual(pending[0], {
+        key: 'm1/a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '里程碑更新提醒',
+    });
+    assert.deepEqual(pending[1], {
+        key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列',
+    });
+    // 老式 acceptance（0.4.0 形状）也能归约。
+    const legacy = {
+        objective: '老目标',
+        allow: [],
+        deny: [],
+        acceptance: [{ title: '老验收条', milestones: [{ id: 'l1', title: '老叶子一' }, { id: 'l2', title: '老叶子二' }] }],
+    };
+    const legacyPending = collectPendingMilestoneItems(legacy, [{ kind: 'declare', revision: 1, at: 1, to: legacy }]);
+    assert.deepEqual(legacyPending.map((one) => one.key), ['m1/a1', 'm1/a2']);
+    assert.equal(legacyPending[0].title, '老叶子一');
+    assert.equal(legacyPending[1].title, '老叶子二');
+    // 坏输入不抛。
+    assert.deepEqual(collectPendingMilestoneItems(null, []), []);
+    assert.deepEqual(collectPendingMilestoneItems({}, []), []);
+    assert.deepEqual(collectPendingMilestoneItems(CANONICAL, null).length, 3);
+});
+
+test('collectPendingMilestoneItems：已勾 / 已豁免 / 已结案不进 pending', () => {
+    const accepted = [
+        DECLARE,
+        acceptAcceptance('里程碑更新提醒接入统一注入出口', 'a1', '里程碑更新提醒'),
+        // m2 没有子项：整条勾选。
+        { kind: 'accept', revision: 1, at: 2100, from: CANONICAL, to: CANONICAL, reason: '勾 m2', by: 'model', accept: { index: 0, text: '面板收成两列', checked: true, evidence: 'e', exitCode: 0 } },
+    ];
+    let pending = collectPendingMilestoneItems(CANONICAL, accepted);
+    assert.deepEqual(pending.map((one) => one.key), ['m3/c1'], '★ 已勾的 a1 与 m2 不进 pending；已豁免的 a2 本就不进');
+    // 整条验收（父条）勾上 ⇒ 下面所有条目算完成。
+    const parentWide = {
+        kind: 'accept', revision: 1, at: 2200, from: CANONICAL, to: CANONICAL, reason: '父条勾选', by: 'model',
+        accept: { index: 0, text: '修复 dist/client.js 构建产物不同步', checked: true, evidence: 'e', exitCode: 0 },
+    };
+    pending = collectPendingMilestoneItems(CANONICAL, [DECLARE, parentWide]);
+    assert.equal(pending.some((one) => one.milestoneId === 'm3'), false, '★ 父条已勾 ⇒ 子条目不算 pending');
+    // 已结案（acceptance-closed）：该里程碑整条跳过。
+    const closed = {
+        kind: 'acceptance-closed', at: 2300, reason: '结案',
+        closed: { closedAcceptanceTitles: ['里程碑更新提醒接入统一注入出口'], reason: 'goal-replaced', at: 2300 },
+    };
+    pending = collectPendingMilestoneItems(CANONICAL, [DECLARE, closed]);
+    assert.equal(pending.some((one) => one.milestoneId === 'm1'), false, '★ 已结案里程碑不进 pending');
+    assert.ok(pending.some((one) => one.key === 'm2'));
+    // 全部勾完 ⇒ 空。
+    const all = [
+        DECLARE,
+        acceptAcceptance('里程碑更新提醒接入统一注入出口', 'a1', '里程碑更新提醒'),
+        { kind: 'accept', revision: 1, at: 2100, from: CANONICAL, to: CANONICAL, reason: '勾 m2', by: 'model', accept: { index: 0, text: '面板收成两列', checked: true, evidence: 'e', exitCode: 0 } },
+        acceptAcceptance('修复 dist/client.js 构建产物不同步', 'c1', 'dist/client.js 的构建产物不同步问题已修复'),
+    ];
+    assert.deepEqual(collectPendingMilestoneItems(CANONICAL, all), []);
+});
+
+test('isMilestoneReminderEligible：仅 active + started + 有待提醒项 + 非待确认完成 + 非等你拍板', () => {
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [DECLARE]), true, '★ 活跃且有待提醒项 ⇒ 可评估');
+    assert.equal(isMilestoneReminderEligible(null, [DECLARE]), false, '★ 无契约不评估');
+    assert.equal(isMilestoneReminderEligible(CANONICAL, []), false, '★ 没声明过目标（started=false）不评估');
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [DECLARE, { kind: 'pause', state: 'paused', reason: '歇会儿' }]), false, '★ paused 不评估');
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [{ ...DECLARE, state: 'paused' }]), false, '★ 状态不是 active 不评估');
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [DECLARE, { kind: 'complete', reason: '完成' }]), false, '★ complete 不评估');
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [DECLARE, { kind: 'complete-requested', request: { status: 'pending' }, reason: '申请完成' }]), false, '★ 等你确认完成不评估');
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [DECLARE, { kind: 'pause', state: 'paused', reason: '等你拍板：界面只能人来定' }]), false, '★ 等你拍板不评估');
+    // 全部勾完 ⇒ 无 pending ⇒ 不评估。
+    const all = [
+        DECLARE,
+        acceptAcceptance('里程碑更新提醒接入统一注入出口', 'a1', '里程碑更新提醒'),
+        { kind: 'accept', revision: 1, at: 2100, from: CANONICAL, to: CANONICAL, reason: '勾 m2', by: 'model', accept: { index: 0, text: '面板收成两列', checked: true, evidence: 'e', exitCode: 0 } },
+        acceptAcceptance('修复 dist/client.js 构建产物不同步', 'c1', 'dist/client.js 的构建产物不同步问题已修复'),
+    ];
+    assert.equal(isMilestoneReminderEligible(CANONICAL, all), false, '★ 无 pending 不评估');
+});
+
+// ── 双冷却真值表 ─────────────────────────────────────────────────────────────
+
+test('milestoneReminderCoolingDown：步 23 挡 / 24 放行；turn 3 挡 / 4 放行；两条件 AND', () => {
+    const base = { lastInjectedStep: 100, lastInjectedTurn: 10 };
+    const rows = [
+        [123, 20, true],   // 23 步 < 24
+        [124, 20, false],  // 24 步且 turn 差 10
+        [200, 13, true],   // turn 差 3 < 4
+        [200, 14, false],  // turn 差 4 且步差 100
+        [123, 13, true],   // 两个都不够
+        [100, 10, true],   // 刚注入
+    ];
+    for (const [currentStep, currentTurn, expected] of rows) {
+        assert.equal(
+            milestoneReminderCoolingDown({ ...base, currentStep, currentTurn }),
+            expected,
+            `★ (${currentStep}, ${currentTurn}) 冷却应为 ${expected}`,
+        );
+    }
+    assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 0, lastInjectedTurn: 10, currentStep: 101, currentTurn: 11 }), false, '★ 从未注入不冷却');
+    assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 100, lastInjectedTurn: 0, currentStep: 101, currentTurn: 11 }), false, '★ 从未注入不冷却');
+    assert.equal(milestoneReminderCoolingDown({}), false);
+    assert.equal(milestoneReminderCoolingDown(), false);
+    // 两条件同时满足才放行。
+    assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 10, lastInjectedTurn: 2, currentStep: 34, currentTurn: 5 }), true, '★ 步够 turn 差 3 仍挡');
+    assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 10, lastInjectedTurn: 2, currentStep: 33, currentTurn: 6 }), true, '★ turn 够 步差 23 仍挡');
+    assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 10, lastInjectedTurn: 2, currentStep: 34, currentTurn: 6 }), false, '★ 步差 24 且 turn 差 4 放行');
+    // 上次在 t 注入：t+1/t+2/t+3 不可，t+4 最早（前提步差也够）。
+    for (const turn of [11, 12, 13]) {
+        assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 100, lastInjectedTurn: 10, currentStep: 500, currentTurn: turn }), true, `★ t+${turn - 10} 不注入`);
+    }
+    assert.equal(milestoneReminderCoolingDown({ lastInjectedStep: 100, lastInjectedTurn: 10, currentStep: 500, currentTurn: 14 }), false, '★ t+4 可注入');
+});
+
+// ── 文案逐字 ─────────────────────────────────────────────────────────────────
+
+const item1 = { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '面板收成两列' };
+const item2 = { key: 'm2/a1', kind: 'acceptance', milestoneId: 'm2', acceptanceId: 'a1', title: '里程碑更新提醒' };
+
+test('milestoneReminderText：1 条 / 2 条逐字模板；空 → 空串', () => {
+    assert.equal(
+        milestoneReminderText([item1]),
+        '【里程碑更新提醒】你刚才说的事已完成，但「面板收成两列」还没勾选：请核对后用 goal_milestone(action:"accept") 并附证据（milestoneId="m1"）；不自动勾选，也不阻断。',
+    );
+    assert.equal(
+        milestoneReminderText([item1, item2]),
+        '【里程碑更新提醒】你刚才说的事已完成，但「面板收成两列」和「里程碑更新提醒」还没勾选：请逐条核对后用 goal_milestone(action:"accept") 并附证据（milestoneId="m1"；milestoneId="m2", acceptanceId="a1"）；不自动勾选，也不阻断。',
+    );
+    assert.equal(milestoneReminderText([]), '');
+    assert.equal(milestoneReminderText(null), '');
+    // 最多只取排序后的前 2 条，不列清单。
+    const three = milestoneReminderText([item1, item2, { key: 'm3', kind: 'milestone', milestoneId: 'm3', acceptanceId: '', title: '第三项' }]);
+    assert.equal(three.includes('第三项'), false, '★ 第三条不列');
+    assert.equal((three.match(/还没勾选/g) || []).length, 1);
+});
+
+test('milestoneReminderText：标题按码点截断到 40（39 + …）；空标题回落 milestoneId / （未命名）', () => {
+    const long = '一'.repeat(41);
+    const text = milestoneReminderText([{ ...item1, title: long }]);
+    const shown = '一'.repeat(39) + '…';
+    assert.ok(text.includes(`「${shown}」`), '★ 标题码点 >40 ⇒ 取前 39 码点 + …');
+    assert.equal(text.includes('一'.repeat(40)), false);
+    const exact = '二'.repeat(40);
+    assert.ok(milestoneReminderText([{ ...item1, title: exact }]).includes(`「${exact}」`), '★ 正好 40 码点不截断');
+    // 空标题：回落 milestoneId。
+    assert.ok(milestoneReminderText([{ ...item1, title: '' }]).includes('「m1」'), '★ 空标题回落 milestoneId');
+    // 空标题 + 空 id → （未命名）。
+    assert.ok(milestoneReminderText([{ ...item1, title: '', milestoneId: '' }]).includes('「（未命名）」'));
+    // 含 emoji 的标题按码点而不是 UTF-16 计长。
+    const emoji = '😀'.repeat(41);
+    const emojiText = milestoneReminderText([{ ...item1, title: emoji }]);
+    assert.ok(emojiText.includes(`「${'😀'.repeat(39)}…」`), '★ 按码点截断');
+});
+
+// ── 状态规整 ─────────────────────────────────────────────────────────────────
+
+test('normalizeMilestoneReminderState：坏形状降级；白名单键；非负有限数值', () => {
+    assert.deepEqual(normalizeMilestoneReminderState(null), { version: 1, sessions: {} });
+    assert.deepEqual(normalizeMilestoneReminderState([]), { version: 1, sessions: {} });
+    assert.deepEqual(normalizeMilestoneReminderState('x'), { version: 1, sessions: {} });
+    assert.deepEqual(normalizeMilestoneReminderState({ sessions: [] }), { version: 1, sessions: {} });
+    assert.deepEqual(normalizeMilestoneReminderState({ sessions: { a: 3 } }), { version: 1, sessions: {} });
+    const normalized = normalizeMilestoneReminderState({
+        version: 99,
+        extra: true,
+        sessions: {
+            s1: {
+                stepSeq: 12, lastInjectedStep: 10, lastInjectedTurn: 4, lastInjectedAt: 1234,
+                evil: 'drop', __proto__: { polluted: true },
+            },
+            s2: { stepSeq: -5, lastInjectedStep: 'abc', lastInjectedTurn: NaN, lastInjectedAt: Infinity },
+            s3: null,
+            __proto__: { x: 1 },
+        },
+    });
+    assert.equal(normalized.version, 1, '★ 版本恒为 1');
+    assert.equal(normalized.extra, undefined);
+    assert.deepEqual(Object.keys(normalized.sessions).sort(), ['s1', 's2'], '★ 只保留正常会话对象');
+    assert.deepEqual(Object.keys(normalized.sessions.s1).sort(), ['lastInjectedAt', 'lastInjectedStep', 'lastInjectedTurn', 'stepSeq'], '★ 只保留 4 个白名单键');
+    assert.equal(normalized.sessions.s1.evil, undefined);
+    assert.equal(normalized.sessions.s1.stepSeq, 12);
+    assert.deepEqual(normalized.sessions.s2, { stepSeq: 0, lastInjectedStep: 0, lastInjectedTurn: 0, lastInjectedAt: 0 });
+    assert.equal(Object.prototype.polluted, undefined);
+});

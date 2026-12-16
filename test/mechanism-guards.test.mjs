@@ -59,7 +59,6 @@ const TEST = path.join(ROOT, 'test');
 const ZERO_REFERENCE_WHITELIST = Object.freeze({
     'src/client.js': [
         ['formatGoalCard', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
-        ['DOC_OVERLAY_MAX_HEIGHT', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
         ['onboardingStateOf', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
         ['dismissInterruptId', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
         ['openSessionById', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
@@ -102,9 +101,6 @@ const ZERO_REFERENCE_WHITELIST = Object.freeze({
         ['buildLockEventNote', '账本锁事件的文案（对外 API 的一份；仓内没有调用点）'],
         ['defaultLedgerDir', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
         ['defaultLedgerFile', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
-    ],
-    'src/plan.js': [
-        ['missingPlanExecDocSections', '执行文档缺段的判定（v5 方案面刚落地，调用点在后续单）'],
     ],
     'src/projection.js': [
         ['PENDING_SETTLED_STATUSES', '投影的状态枚举（旧投影实现；清理归「旧死代码」单）'],
@@ -162,7 +158,7 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     {
         file: 'src/client.js',
         names: [
-            'EXEC_DOC_MISSING_TITLE', 'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
+            'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
             'resetOnboardingSeenLocally', 'createDebtLockSection', 'resetGoalContractProjectionWarning',
             'shouldRefetchOnRefreshSeq', 'resetPendingBellHintSeen', 'QUEUE_QUOTE_MAX_CHARS',
             'QUEUE_TEXT_MAX_CHARS', 'QUEUE_NEAR_MAX_CHARS', 'truncateQueueField',

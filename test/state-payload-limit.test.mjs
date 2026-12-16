@@ -273,9 +273,11 @@ test('T3-10 旧请求（不带 entryLimit）行为兼容：老字段一个都不
   await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
   assert.equal(res.statusCode, 200);
   const parsed = JSON.parse(body);
-  for (const key of ['ok', 'sessionId', 'contract', 'revision', 'entries', 'recalls', 'injectionToggles', 'injectionAudit', 'debts', 'rounds', 'card', 'queue', 'waived', 'blocks', 'critic', 'stuck', 'nativeGoal', 'nativeSync', 'goalStatus', 'sources', 'align', 'goalChangePending', 'goalGateDebug', 'approvalPending', 'contractStale', 'execDoc']) {
-    assert.ok(Object.prototype.hasOwnProperty.call(parsed, key), `旧字段 ${key} 不能少`);
+  for (const key of ['ok', 'sessionId', 'contract', 'revision', 'entries', 'recalls', 'injectionToggles', 'injectionAudit', 'notes', 'debts', 'rounds', 'card', 'queue', 'waived', 'blocks', 'critic', 'stuck', 'nativeGoal', 'nativeSync', 'goalStatus', 'sources', 'align', 'goalChangePending', 'goalGateDebug', 'approvalPending', 'contractStale']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(parsed, key), `字段 ${key} 不能少`);
   }
+  assert.ok(Array.isArray(parsed.notes), 'state.notes 恒为数组');
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'execDoc'), false, 'state 不再下发 execDoc');
   assert.equal(parsed.entries.length, 1);
   assert.equal(parsed.entryTotal, 1);
   assert.equal(parsed.entriesTruncated, false);
