@@ -115,3 +115,4 @@ restart 序列重放出 `synced ·「已同步 · 推进中」`；complete 序�
   `rules.phaseOfEntries` 不含 restart（它只服务「写入前算变化」；`handleRestart` 显式把 after 写成 'active'，账本 573 行 phase 记录为证），不在本单范围。
 - 面板顶栏的「目标状态」徽标（`goalStatus`，`buildGoalStatus`）仍保留原有的「原生 completed/paused 反向显示」逻辑（不动账本）；本单只收口同步按钮与同步徽标。
 - 未动 `docs/releases/v0.5.3.md`、`docs/platform-matrix.md`（队长未提交改动）；未 push。
+- `CHANGELOG.md` 不在 t24 的 inScope 清单里 ⇒ 本轮没有改它（曾加过 t24 修复条目并把验证口径改为 3592 条 / 39 条 / 2 条 / 9 条，提交后因范围校验撤回）。**发布说明的 t24 修复条目与验证口径（全量 3592 条测试、同步按钮状态守卫 9 条）由队长在发布流程里补上。**
