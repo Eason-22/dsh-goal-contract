@@ -1631,7 +1631,6 @@ test('★★★ 第2轮固定提示：**新判定（active）**里真的注入�
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -1666,14 +1665,8 @@ test('★★★ 第2轮固定提示：**新判定（active）**里真的注入�
     }
 });
 
-test('★★★ 第2轮固定提示：**老判定（legacy）**那一侧也接上了同一个判据', () => {
-    // ★ 老判定那一侧在 src/index.js 的空转哨兵接线里（那一段在活动态的事件回调里，
-    //   没法在单测里把整个宿主拉起来）⇒ 这里钉住「接线在、判据是同一个」。
-    const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-    assert.ok(src.includes('idleAskCardText('), '★ 老判定那一侧要用同一个判据（唯一出处）');
-    assert.ok(src.includes('idleAskCardGiven'), '★ 老判定那一侧也要记「本段给过了」');
-    assert.ok(src.includes('IDLE_ASK_CARD_ROUND'), '★ 老判定那一侧也要知道第几轮给');
-});
+// ★★★ t34：老判定（legacy）已下架 ⇒ 「老判定那一侧也接上同一个判据」这条用例作废
+//   （那一侧**已经不存在**了：第 2 轮固定提示现在只有新判定那一条路，见上面的运行层用例）。
 
 // ════════════════════════════════════════════════════════════════════════════
 // ★★★ t5（2026-12-15 复审修①）：「本段给过了」**只在真的注入时**才置位
@@ -1690,7 +1683,6 @@ test('★★★ t5：同一轮现有提示占位（idle verdict 成立）⇒ 这
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -1752,7 +1744,6 @@ test('★★★ t5：「第2轮」是**回合级**（一个回合里失败调用
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -1797,7 +1788,6 @@ test('★★★ t8：槽位被**消息提醒**占住 ⇒ 那句没送出去，�
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -1845,7 +1835,6 @@ test('★★★ t10：真实形态（第1回合把同一个文件读 4 次 ⇒ �
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -1893,7 +1882,6 @@ test('★★★ t10：「不拦截」档也一样到期（第2次判空转就带
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint-every-no-stop',
@@ -1928,7 +1916,6 @@ test('★★★ t10：空转段断了 ⇒ 「给过了」清零 ⇒ 下一段的
     let turn = 0;
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',

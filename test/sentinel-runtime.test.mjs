@@ -27,9 +27,6 @@ import {
     DETECT_ACTION_SKIP,
     DETECT_KIND_IDLE,
     DETECT_KIND_MESSAGE,
-    DETECT_MODE_ACTIVE,
-    DETECT_MODE_LEGACY,
-    INJECT_SOURCE_LEGACY,
     INJECT_SOURCE_SENTINEL,
     buildIdleV2Rounds,
     createDetectRuntime,
@@ -84,7 +81,6 @@ function makeRuntime(over = {}) {
     const stateDir = over.stateDir ?? tempDir('rt');
     const runtime = createDetectRuntime({
         stateDir,
-        mode: DETECT_MODE_ACTIVE,
         now: () => NOW,
         logger,
         rhythm: RHYTHM,
@@ -599,36 +595,26 @@ test('active：纯应答（好/嗯）⇒ 不注入', () => {
 });
 
 // ════════════════════════════════════════════════════════════════════════════
-// 三、legacy 模式：只写审计、不注入
+// ════════════════════════════════════════════════════════════════════════════
+// 三、t34：老判定（legacy）已下架 ⇒ 没有「只写审计不注入」那一档
 // ════════════════════════════════════════════════════════════════════════════
 
-test('legacy：同样的场景 ⇒ 不注入，但审计里照样有这一行', async () => {
-    const { runtime, stateDir } = makeRuntime({ mode: DETECT_MODE_LEGACY });
+test('t34：运行层没有模式 —— 同一个场景永远走新判定（注入 + 审计两行）', async () => {
+    const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     const decision = runtime.onTurnEnd(turnStopping('s1'));
 
-    assert.equal(decision.injected, false, 'legacy 模式不许注入');
-    assert.equal(decision.text, '');
-    assert.equal(decision.mode, DETECT_MODE_LEGACY);
+    assert.equal(decision.injected, true, '★ 只有一套判定 ⇒ 照旧注入');
+    assert.equal(decision.source, INJECT_SOURCE_SENTINEL);
+    assert.equal('mode' in decision, false, '★★ 判定结果里不再有 mode 字段');
 
     const audit = (await readAudit(stateDir));
     const messageLine = audit.find((line) => line.kind === DETECT_KIND_MESSAGE);
-    assert.ok(messageLine, 'legacy 也必须留下审计行');
-    assert.equal(messageLine.action, DETECT_ACTION_SKIP, 'legacy 下有提醒但要记成 skip');
-    assert.equal(messageLine.mode, DETECT_MODE_LEGACY);
-    assert.ok(String(messageLine.reason).includes('legacy'), '理由要说清是 legacy 模式：' + messageLine.reason);
+    assert.ok(messageLine, '★ 审计里照样有这一行');
+    assert.equal(messageLine.action, DETECT_ACTION_INJECT);
+    assert.equal('mode' in messageLine, false, '★★ 审计行里不再有 mode 字段');
 });
 
-test('legacy：判定结论仍然算出来（不是「直接不判」）', () => {
-    const { runtime } = makeRuntime({ mode: DETECT_MODE_LEGACY });
-    runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
-    const decision = runtime.onTurnEnd(turnStopping('s1'));
-    // 有提醒、只是没注入 —— 这两件事必须分开
-    assert.ok(decision.message.reminder, 'legacy 模式下判定照跑，reminder 要有');
-    assert.equal(decision.injected, false);
-});
-
-// ════════════════════════════════════════════════════════════════════════════
 // 四、注入门：同一时刻最多一个来源注入（双向）
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -639,7 +625,7 @@ test('注入门：新检测先注入 ⇒ 老检测器必须让路', () => {
     assert.equal(decision.injected, true);
 
     // 接线层随后要注入老检测器的文本 —— 门必须拒绝
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), false, '本回合已经有来源注入过了');
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), false, '本回合已经有来源注入过了');
     assert.equal(runtime.injectionOwner('s1'), INJECT_SOURCE_SENTINEL);
 });
 
@@ -647,7 +633,7 @@ test('注入门：老检测器先注入 ⇒ 新检测这一回合不许注入', 
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     // 老检测器抢先认领本回合
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true, '没人认领时应当允许');
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), true, '没人认领时应当允许');
 
     const decision = runtime.onTurnEnd(turnStopping('s1'));
     assert.equal(decision.injected, false, '门被老检测器占了，新检测不许再注入');
@@ -658,15 +644,15 @@ test('注入门：老检测器先注入 ⇒ 新检测这一回合不许注入', 
 test('注入门：同一来源重复认领是允许的（幂等）', () => {
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '随便'));
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), true);
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), true);
 });
 
 test('注入门：换回合就换人（上一回合的归属不影响这一回合）', () => {
     const { runtime } = makeRuntime();
     // 回合 1：老检测器注入
     runtime.onUserMessage(preStep('s1', '第一件事', 1));
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), true);
     runtime.onTurnEnd(turnStopping('s1', 1), { pendingQuestions: [] });
 
     // 回合 2：换了一句新话 ⇒ 新回合 ⇒ 新检测应当能注入
@@ -687,8 +673,8 @@ test('注入门：没有归属时 injectionOwner 给空串', () => {
 test('注入门：回合外认领（还没有回合）⇒ 归属空串，并挡住下一个回合的别来源', () => {
     const { runtime } = makeRuntime();
     // 还没有回合时认领 ⇒ 运行层认不出它落在哪个回合 ⇒ 归属记成空串
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true, '回合外认领本身允许');
-    assert.equal(runtime.injectionOwner('s1'), INJECT_SOURCE_LEGACY, '归属记下来了（来源可查）');
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), true, '回合外认领本身允许');
+    assert.equal(runtime.injectionOwner('s1'), 'waiting-human', '归属记下来了（来源可查）');
 
     // ★ 它「可能就落在接下来这个回合上」⇒ 新检测这一回合**不许**再注入
     //   （宁可少一条新提醒，也绝不容忍两头注入 —— 这是 F2 的核心）
@@ -708,7 +694,7 @@ test('注入门：回合号对不上（运行层不认这个回合）⇒ 拒绝'
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     assert.equal(
-        runtime.noteInjection('s1', INJECT_SOURCE_LEGACY, 'turn-A'),
+        runtime.noteInjection('s1', 'waiting-human', 'turn-A'),
         false,
         '★ 认领的回合运行层不认 ⇒ 无法保证不双注入 ⇒ 必须拒绝',
     );
@@ -718,7 +704,7 @@ test('注入门：回合号对不上（运行层不认这个回合）⇒ 拒绝'
 test('注入门：回合号对不上的认领被拒 ⇒ 新检测这一回合仍能注入（不双注入）', () => {
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY, 'turn-A'), false);
+    assert.equal(runtime.noteInjection('s1', 'waiting-human', 'turn-A'), false);
 
     const decision = runtime.onTurnEnd(turnStopping('s1'));
     assert.equal(decision.injected, true, '新检测这一回合照常注入');
@@ -738,7 +724,7 @@ test('注入门：空转提示那条路注入 ⇒ 老检测器问门必须被拒
 
     // 这一回合是老检测器想注入 ⇒ 门必须拒绝
     assert.equal(
-        runtime.noteInjection('s1', INJECT_SOURCE_LEGACY),
+        runtime.noteInjection('s1', 'waiting-human'),
         false,
         '★ 空转提示这条路也要挡住老检测器（否则两条提醒同时插进会话）',
     );
@@ -749,7 +735,7 @@ test('注入门：老检测器先认领同一回合 ⇒ 空转提示那条路不
     const { runtime } = makeRuntime({ idleEnabled: true });
     // 先跑几回合把空转攒出来（不注入），再在「提示要来的那一回合」让老检测器抢先
     const fired = driveIdleHint(runtime, (turnNo) => {
-        if (turnNo >= 3) runtime.noteInjection('s1', INJECT_SOURCE_LEGACY);
+        if (turnNo >= 3) runtime.noteInjection('s1', 'waiting-human');
     });
     assert.ok(fired !== null, '这一组场景必须真的走到「空转提示」那条路');
     assert.equal(fired.injected, false, '★ 老检测器先认领 ⇒ 空转提示这一回合不许再注入');
@@ -770,12 +756,11 @@ test('审计：一次回合写两行（message + idle），字段齐全', async 
     assert.equal(audit.length, 2, '一次回合应当两行（消息 1 + 空转 1）');
     assert.deepEqual(audit.map((line) => line.kind).sort(), [DETECT_KIND_IDLE, DETECT_KIND_MESSAGE]);
 
-    const expected = ['action', 'at', 'evidence', 'kind', 'layer', 'mode', 'reason', 'sessionId', 'turnNo', 'verdict'];
+    const expected = ['action', 'at', 'evidence', 'kind', 'layer', 'reason', 'sessionId', 'turnNo', 'verdict'];
     for (const line of audit) {
         assert.deepEqual(Object.keys(line).sort(), expected, '字段名必须逐字对上：' + Object.keys(line).join(','));
         assert.equal(typeof line.at, 'number');
         assert.equal(line.sessionId, 's1');
-        assert.equal(line.mode, DETECT_MODE_ACTIVE);
         assert.ok(Array.isArray(line.evidence), 'evidence 必须是数组');
         assert.equal(typeof line.reason, 'string');
         // ★ turnNo：审计要能按回合对齐（影子模式差异清单靠它，不能只靠 at 猜）
@@ -819,7 +804,6 @@ test('审计：目录不可写 ⇒ 只 warn、不抛、判定照常返回', () =
     const { warns, logger } = makeLogger();
     const runtime = createDetectRuntime({
         stateDir,
-        mode: DETECT_MODE_ACTIVE,
         now: () => NOW,
         logger,
         rhythm: RHYTHM,
@@ -933,7 +917,7 @@ test('审计：两行都不许写「已注入」（老检测器让路那一回�
     const { runtime, stateDir } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我把周报发给张三'));
     // 老检测器抢先认领本回合 ⇒ 新检测这一回合不许注入
-    assert.equal(runtime.noteInjection('s1', INJECT_SOURCE_LEGACY), true);
+    assert.equal(runtime.noteInjection('s1', 'waiting-human'), true);
     runtime.onTurnEnd(turnStopping('s1'));
 
     const audit = (await readAudit(stateDir));
@@ -992,7 +976,6 @@ test('fail-open：ledgerRead 抛异常 ⇒ 不抛、照常判定', () => {
     const stateDir = tempDir('throw');
     const runtime = createDetectRuntime({
         stateDir,
-        mode: DETECT_MODE_ACTIVE,
         now: () => NOW,
         logger,
         rhythm: RHYTHM,
@@ -1011,7 +994,6 @@ test('fail-open：上下文提供器抛异常 ⇒ 不抛、照常判定', () => 
     const stateDir = tempDir('provider');
     const runtime = createDetectRuntime({
         stateDir,
-        mode: DETECT_MODE_ACTIVE,
         now: () => NOW,
         logger,
         rhythm: RHYTHM,
@@ -1045,7 +1027,6 @@ test('fail-open：logger 自己也坏掉 ⇒ 仍然不抛', () => {
     const stateDir = tempDir('badlogger');
     const runtime = createDetectRuntime({
         stateDir,
-        mode: DETECT_MODE_ACTIVE,
         now: () => NOW,
         logger: { warn() { throw new Error('logger 也炸了'); }, debug() {}, info() {}, error() {} },
         rhythm: RHYTHM,
@@ -1098,29 +1079,17 @@ test('去重：不同原话照常提醒（对照组）', () => {
 });
 
 // ════════════════════════════════════════════════════════════════════════════
-// 九、模式只读
+// ════════════════════════════════════════════════════════════════════════════
+// 九、t34：运行层没有模式（只有一个判定）
 // ════════════════════════════════════════════════════════════════════════════
 
-test('模式：getMode 如实返回传入的那一档', () => {
-    assert.equal(makeRuntime().runtime.getMode(), DETECT_MODE_ACTIVE);
-    assert.equal(makeRuntime({ mode: DETECT_MODE_LEGACY }).runtime.getMode(), DETECT_MODE_LEGACY);
-});
-
-test('模式：只读 —— 没有改模式的接口', () => {
+test('运行层：没有 getMode / 改模式的接口（只有一个判定 ⇒ 没有档位）', () => {
     const { runtime } = makeRuntime();
-    for (const name of ['setMode', 'switchMode', 'useMode', 'toggleMode']) {
-        assert.equal(typeof runtime[name], 'undefined', '运行层不许有改模式的接口：' + name);
+    for (const name of ['getMode', 'setMode', 'switchMode', 'useMode', 'toggleMode']) {
+        assert.equal(typeof runtime[name], 'undefined', '运行层不许有模式接口：' + name);
     }
 });
 
-test('模式：传垃圾值 ⇒ 落到 active（默认接管）', () => {
-    for (const mode of ['', null, undefined, 'ACTIVE', 'whatever', 0, {}]) {
-        const { runtime } = makeRuntime({ mode });
-        assert.equal(runtime.getMode(), DETECT_MODE_ACTIVE, '垃圾模式值必须落到默认 active');
-    }
-});
-
-// ════════════════════════════════════════════════════════════════════════════
 // 十、其他契约
 // ════════════════════════════════════════════════════════════════════════════
 

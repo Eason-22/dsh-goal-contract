@@ -10,20 +10,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 
 import {
     DEVIATION_STATUS_LABELS,
     REJECT_BADGE_BY_CATEGORY,
     REJECT_NEXT_STEPS_BY_CATEGORY,
-    SENTINEL_ERROR_REASONS,
-    SENTINEL_MODE_LABELS,
-    SENTINEL_MODE_ROUTE,
-    buildSentinelModeRequestInit,
     createDeviationList,
     createRejectDiagnosisSection,
-    createSentinelModeCard,
-    describeSentinelError,
-    describeSentinelMode,
     formatRejectBadge,
     formatRejectDiagnosis,
     reduceDeviationRows,
@@ -288,81 +282,23 @@ test('t56 诊断：两层验收的子里程碑原文也参与判定（徽标按�
     assert.equal(diagnoses[0].milestoneText, '并给出改动落在哪一行的行号');
 });
 
-/* ── ② 设置页检测器开关 ───────────────────────────────────────── */
+/* ── ② t34：设置页那张「检测器（可切新旧判定）」卡已删 ─────────────────── */
 
-test('t56 检测器：模式说法只有两档，读不到 / 不认识的值一律按「新判定」', () => {
-    assert.equal(describeSentinelMode('active').mode, 'active');
-    assert.equal(describeSentinelMode('legacy').mode, 'legacy');
-    assert.equal(describeSentinelMode('active').label, SENTINEL_MODE_LABELS.active);
-    assert.equal(describeSentinelMode('legacy').label, SENTINEL_MODE_LABELS.legacy);
-    assert.equal(describeSentinelMode('乱写的').mode, 'active');
-    assert.equal(describeSentinelMode('').mode, 'active');
-    assert.notEqual(describeSentinelMode('legacy').hint, '');
-});
-
-test('t56 检测器：切换走 POST + JSON（body 里是目标模式与会话 id）', () => {
-    const init = buildSentinelModeRequestInit('legacy', 's-1');
-    assert.equal(init.method, 'POST');
-    assert.equal(init.headers['content-type'], 'application/json');
-    assert.deepEqual(JSON.parse(init.body), { mode: 'legacy', sessionId: 's-1' });
-    assert.deepEqual(JSON.parse(buildSentinelModeRequestInit('active', '').body), { mode: 'active' });
-});
-
-test('t56 检测器：失败时显示**中文原因**（认不出来的码也说清「这次没切」）', () => {
-    assert.equal(describeSentinelError('cross-origin'), SENTINEL_ERROR_REASONS['cross-origin']);
-    assert.equal(describeSentinelError('mode-rejected').includes('只接受'), true);
-    assert.equal(describeSentinelError('sentinel-config-write-failed').includes('没有生效'), true);
-    assert.equal(describeSentinelError('不认识的码').includes('没切'), true);
-    // 服务端自己给了中文原因时**优先用它**。
-    assert.equal(describeSentinelError('mode-rejected', '服务端自己那句话'), '服务端自己那句话');
-});
-
-test('t56 检测器：卡上显示当前模式 + 口径说明 + 切换按钮', () => {
-    const fake = makeReact(['legacy', true, false, '']);
-    const Card = createSentinelModeCard(fake.React);
-    const tree = Card({ sessionId: 's-1' });
-    const mode = findByRole(tree, 'sentinel-card-mode');
-    assert.notEqual(mode, null);
-    assert.equal(textOf(mode).includes('老判定'), true);
-    const hint = findByRole(tree, 'sentinel-card-hint');
-    assert.notEqual(hint, null);
-    assert.notEqual(textOf(hint).trim(), '');
-    const button = findByRole(tree, 'sentinel-card-switch');
-    assert.notEqual(button, null);
-    assert.equal(button.props['data-mode'], 'active', '当前是老判定 ⇒ 按钮切到新判定');
-    assert.equal(textOf(button), '切到新判定');
-});
-
-test('t56 检测器：点按钮 → POST 那条路由；服务端拒绝 → 显示中文原因、模式不变', async () => {
-    const fake = makeReact(['active', true, false, '']);
-    const Card = createSentinelModeCard(fake.React);
-    const tree = Card({ sessionId: 's-1' });
-    const button = findByRole(tree, 'sentinel-card-switch');
-    assert.equal(button.props['data-mode'], 'legacy');
-
-    const seen = [];
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = async (url, init) => {
-        seen.push({ url, init });
-        return {
-            ok: false,
-            status: 403,
-            json: async () => ({ ok: false, error: 'cross-origin' }),
-        };
-    };
-    try {
-        await button.props.onClick();
-    } finally {
-        globalThis.fetch = originalFetch;
+test('t34 检测器：老判定下架 ⇒ 面板里不再有「模式切换」那套入口', () => {
+    const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
+    for (const gone of [
+        'SENTINEL_MODE_ROUTE',
+        'SENTINEL_MODE_LABELS',
+        'SENTINEL_ERROR_REASONS',
+        'describeSentinelMode',
+        'buildSentinelModeRequestInit',
+        'describeSentinelError',
+        'createSentinelModeCard',
+    ]) {
+        assert.equal(source.includes(gone), false, '★★ 面板里不许再有「' + gone + '」');
     }
-    assert.equal(seen.length, 1);
-    assert.equal(seen[0].url, SENTINEL_MODE_ROUTE);
-    assert.equal(seen[0].init.method, 'POST');
-    assert.deepEqual(JSON.parse(seen[0].init.body), { mode: 'legacy', sessionId: 's-1' });
-    // setter 调用序列：busy=true → error='' → busy=false → error=中文原因
-    const states = fake.calls.map((one) => (typeof one === 'function' ? one() : one));
-    assert.equal(states.includes(true), true, '切换中要先把 busy 置上');
-    assert.equal(states.some((one) => typeof one === 'string' && one.includes('不是同一个页面')), true, '失败要显示中文原因');
+    assert.equal(source.includes("'data-role': 'sentinel-card'"), false, '★★ 那张卡不该再出现');
+    assert.equal(source.includes("'data-role': 'sentinel-card-switch'"), false, '★★ 不该再有切换按钮');
 });
 
 /* ── ③ 正式偏差单 ─────────────────────────────────────────────── */

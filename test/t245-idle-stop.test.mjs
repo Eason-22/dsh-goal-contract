@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createDetectRuntime, DETECT_MODE_ACTIVE } from '../src/detect-runtime.js';
+import { createDetectRuntime } from '../src/detect-runtime.js';
 import { IDLE_STOP_MESSAGE, getIdleEnabled, getIdleRhythmProfile, setIdleEnabled, setIdleRhythmProfile } from '../src/idle-guard.js';
 import { apply } from '../src/index.js';
 
@@ -44,7 +44,6 @@ test('① 运行层：空转判到 stop ⇒ 报出 stop、四个条件与老路�
     try {
         const runtime = createDetectRuntime({
             stateDir,
-            mode: DETECT_MODE_ACTIVE,
             now: () => NOW,
             logger: quiet,
             rhythm: RHYTHM,

@@ -1,4 +1,4 @@
-/* source-sha256: 1b6ee276f8898b37 */
+/* source-sha256: 4af7efc004a301e3 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -12330,8 +12330,7 @@ window.__ModuleLoader__.load({
         const GoalTabs = createGoalTabs(React);
         // ★ 轮次控制卡片（**独立组件**：输入框状态挂在自己身上，主面板不多挂一个）。
         const StuckCard = createStuckCardSection(React);
-        // ★★ t56：设置页「检测器」卡（**独立组件**：自己的钩子自己挂，不占主面板的钩子位）。
-        const SentinelModeCard = createSentinelModeCard(React);
+        // ★★ t56/t34：设置页「检测器」卡（可切新旧判定的那张）**已删** —— 老判定下架，没有可切的档位。
         // ★★ t56：正式偏差单那块（**独立组件**：展开状态挂在自己身上）。
         const DeviationList = createDeviationList(React);
         // ★★ 2026-11-26（设置页拆三张卡 · A 方案）：抽取模型卡 —— **独立组件**
@@ -15547,12 +15546,11 @@ window.__ModuleLoader__.load({
                     //     （三个检测器都在那儿）；「安全闸」卡整张删掉（设计稿里没有它）。
                     //   ★ 「轮次控制」卡带钩子 → 元素**留在原地**（不挪进 settingsOpen 的条件分支）。
                     h(StuckCard, { stuck: state?.stuck ?? null }),
-                    // ★★ t56：设置页**第四张卡「检测器」**——
-                    //   **只有用户能关**（没有自动切换路径）：读一次当前模式（GET 那条路由），
-                    //   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
-                    h(SentinelModeCard, { sessionId: state?.sessionId ?? '' }),
+                    // ★★★ t34：设置页**第四张卡「检测器」（可切新旧判定的那张）已删** ——
+                    //   老判定下架 ⇒ 没有可切的档位。
+                    //   ★ 「只有用户能关」那句口径**没丢**：在设置页底部（`SETTINGS_DETECTOR_NOTE`）。
                     // ★★ v5（0.5.0）/ t37：设置页**新增两张全宽卡**（插话开关 / 安全拦截）。
-                    //   ★ 位置：现有三张卡（抽取模型 / 轮次控制 / 检测器）**之后** ——
+                    //   ★ 位置：现有两张卡（抽取模型 / 轮次控制）**之后** ——
                     //     样稿（docs/ui-preview/v5-preview.html）就是「现有设置在前、新开关在后」。
                     //   ★ 这两张卡**各有自己的「保存」**：保存只写这张卡里的那几类
                     //     （走现有那条按类开关的写回通道：POST injection-toggles）。
@@ -16162,194 +16160,10 @@ window.__ModuleLoader__.load({
                     }, `${step.tool} ｜ ${step.params}`)))))));
     }
 
-    /* ── 检测器开关（设置页那张卡） ─────────────────────────────────── */
-
-    /** 检测模式路由（相对路径，与服务端 src/state-route.js 一致；**不带前导斜杠**）。 */
-    const SENTINEL_MODE_ROUTE = 'api/dsh-goal-contract/sentinel';
-
-    /** 两档模式的中文名。 */
-    const SENTINEL_MODE_LABELS = Object.freeze({ active: '新判定', legacy: '老判定' });
-
-    /** 两档模式的口径说明（卡上给用户看的那一句）。 */
-    const SENTINEL_MODE_HINTS = Object.freeze({
-        active: '新判定：消息处理与空转按新规则判；勾不上会给出诊断与三个下一步。',
-        legacy: '老判定：回到旧规则（消息处理与空转的旧口径），只保留老提示。',
-    });
-
-    /**
-     * 模式 → 给用户看的说法（读不到 / 不认识的值一律当 `active`）。
-     *
-     * @param {any} mode 服务端给的模式。
-     * @returns {{mode: string, label: string, hint: string}} 说法。
-     */
-    function describeSentinelMode(mode) {
-        const key = String(mode ?? '').trim().toLowerCase();
-        const normalized = key === 'legacy' ? 'legacy' : 'active';
-        return {
-            mode: normalized,
-            label: SENTINEL_MODE_LABELS[normalized],
-            hint: SENTINEL_MODE_HINTS[normalized],
-        };
-    }
-
-    /**
-     * 切模式的请求初始化（**POST + JSON**，与服务端那条路由一致）。
-     *
-     * @param {any} mode 要切的模式（`active` / `legacy`）。
-     * @param {string} [sessionId] 会话 id（有就带上，服务端好发投影事件）。
-     * @returns {{method: string, headers: object, body: string}} 请求初始化。
-     */
-    function buildSentinelModeRequestInit(mode, sessionId = '') {
-        const target = String(mode ?? '').trim().toLowerCase() === 'legacy' ? 'legacy' : 'active';
-        const session = String(sessionId ?? '').trim();
-        return {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(session === '' ? { mode: target } : { mode: target, sessionId: session }),
-        };
-    }
-
-    /** 服务端失败码 → 中文原因（面板上要显示的那一句）。 */
-    const SENTINEL_ERROR_REASONS = Object.freeze({
-        'method-not-allowed': '服务端不接受这个请求方式（这次没切）',
-        'cross-origin': '这次切换被拦下了（不是同一个页面发出来的）',
-        'invalid-json': '发给服务端的内容格式不对（这次没切）',
-        'mode-rejected': '只接受「新判定 / 老判定」两档',
-        'sentinel-config-write-failed': '检测模式写不进去（状态目录不可写）—— 这次切换没有生效',
-        'sentinel-unavailable': '服务端现在读不到检测模式',
-        network: '连不上服务端（这次没切）',
-    });
-
-    /**
-     * 失败码 → 中文原因（认不出来就说「这次没切」，**不猜**）。
-     *
-     * @param {any} code 服务端给的 `error`。
-     * @param {string} [fallback] 服务端自己给的中文原因（有就优先用它）。
-     * @returns {string} 中文原因。
-     */
-    function describeSentinelError(code, fallback = '') {
-        const reason = String(fallback ?? '').trim();
-        if (reason !== '') return reason;
-        const key = String(code ?? '').trim();
-        return SENTINEL_ERROR_REASONS[key] ?? '这次没切（服务端没给出原因）';
-    }
-
-    /**
-     * 设置页「检测器」那张卡（**独立组件**：自己的钩子自己挂）。
-     *
-     * ★ **只有用户能关**：卡上没有任何自动切换 —— 读一次当前模式（GET），
-     *   用户点了才 POST 写模式；写失败显示**中文原因**，模式保持原样。
-     *
-     * @param {any} React 假/真 React。
-     * @returns {any} 组件。
-     */
-    function createSentinelModeCard(React) {
-        const h = React.createElement;
-        const { useEffect, useState } = React;
-        function SentinelModeCard(props) {
-            const sessionId = String(props?.sessionId ?? '');
-            const [mode, setMode] = useState('active');
-            const [known, setKnown] = useState(false);
-            const [busy, setBusy] = useState(false);
-            const [error, setError] = useState('');
-            useEffect(() => {
-                let cancelled = false;
-                (async () => {
-                    try {
-                        const response = await fetch(SENTINEL_MODE_ROUTE, { method: 'GET' });
-                        if (!response || response.ok !== true) return;
-                        const payload = await response.json();
-                        if (cancelled) return;
-                        const described = describeSentinelMode(payload?.sentinel?.mode);
-                        setMode(described.mode);
-                        setKnown(true);
-                    } catch {
-         // degrade: ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
-                        // ★ 读不到 ⇒ 保持默认档（fail-open：面板照样能用，不挡用户）。
-                    }
-                })();
-                return () => { cancelled = true; };
-            }, []);
-            const switchTo = async (next) => {
-                if (busy) return;
-                setBusy(true);
-                setError('');
-                try {
-                    const response = await fetch(SENTINEL_MODE_ROUTE, buildSentinelModeRequestInit(next, sessionId));
-                    const payload = response && typeof response.json === 'function' ? await response.json() : null;
-                    if (!response || response.ok !== true) {
-                        setError(describeSentinelError(payload?.error, payload?.reason));
-                        return;
-                    }
-                    const described = describeSentinelMode(payload?.sentinel?.mode);
-                    setMode(described.mode);
-                    setKnown(true);
-                } catch {
-         // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    setError(describeSentinelError('network'));
-                } finally {
-                    setBusy(false);
-                }
-            };
-            const described = describeSentinelMode(mode);
-            return h('div', {
-                'data-role': 'sentinel-card',
-                className: 'gb-card',
-                style: {
-                    boxSizing: 'border-box',
-                    border: '1px solid var(--dsw-alias-border-l2)',
-                    borderRadius: '10px',
-                    background: 'var(--dsw-alias-bg-module-platform)',
-                    padding: '12px 14px',
-                    minWidth: '0',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                },
-            },
-                h('h3', { 'data-role': 'sentinel-card-title', style: { margin: '0', fontSize: '13px' } }, '检测器'),
-                h('div', { 'data-role': 'sentinel-card-mode', style: { color: 'var(--dsw-alias-label-primary)' } },
-                    `当前模式：${described.label}${known ? '' : '（还没读到，按新判定处理）'}`),
-                h('div', {
-                    'data-role': 'sentinel-card-hint',
-                    style: { color: 'var(--dsw-alias-label-secondary)' },
-                }, described.hint),
-                h('div', { 'data-role': 'sentinel-card-actions', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-                    h('button', {
-                        'data-role': 'sentinel-card-switch',
-                        'data-mode': described.mode === 'active' ? 'legacy' : 'active',
-                        type: 'button',
-                        disabled: busy,
-                        onClick: () => switchTo(described.mode === 'active' ? 'legacy' : 'active'),
-                        style: {
-                            border: '1px solid var(--dsw-alias-border-l2)',
-                            borderRadius: '8px',
-                            padding: '4px 10px',
-                            background: 'var(--dsw-alias-bg-module-platform)',
-                            color: 'var(--dsw-alias-label-primary)',
-                            cursor: busy ? 'default' : 'pointer',
-                        },
-                    }, described.mode === 'active' ? '切到老判定' : '切到新判定')),
-                // ★★ v5（0.5.0）/ t37：检测器这张卡**只说明「只有你能关」**——
-                //   轮次控制 / 自动续跑 / 空转拦截是**用户**的开关，**模型侧没有开关**。
-                //   ★ 这里**不许**出现任何勾选框（模型能拨的开关一个都不许有）。
-                h('div', {
-                    'data-role': 'sentinel-card-note',
-                    style: {
-                        fontSize: '12px',
-                        lineHeight: '18px',
-                        color: 'var(--dsw-alias-label-tertiary)',
-                    },
-                }, '轮次控制 / 自动续跑 / 空转拦截：只有你能关，模型侧没有开关。'),
-                error === ''
-                    ? null
-                    : h('div', {
-                        'data-role': 'sentinel-card-error',
-                        style: { color: 'var(--dsw-alias-state-error-primary)' },
-                    }, error));
-        }
-        return SentinelModeCard;
-    }
+    // ★★★ t34：老判定（legacy）已下架 ⇒ 设置页那张「检测器」卡（切「新判定 / 老判定」）**整张删掉**。
+    //   现在只有一套判定，没有可切的东西 ⇒ 留着那张卡只会让人以为「还能切回去」。
+    //   ★ 「检测器只有你能关，模型侧没有开关」那句口径**没丢** —— 移到设置页底部
+    //   （`SETTINGS_DETECTOR_NOTE`，见下面那张卡区）。
 
     /* ── v5（0.5.0）/ t37：设置页的两张开关卡（插话开关 / 安全拦截） ───────────────── */
 

@@ -230,6 +230,14 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '规则面留下的旧判定函数：真机走新版检测器，这些只被测试直接读；清理归「旧死代码」单',
     },
     {
+        file: 'src/auto-check.js',
+        // ★★ t34：老判定（legacy）已下架 ⇒ 自动核对（老引擎的判据之一）**不再接线**；
+        //   这两个导出现在只有测试在用（生产代码零调用点）。
+        //   ⇒ 逐条登记「只被测试引用」；清理归「删老引擎」那一单（t35）。
+        names: ['runAutoCheck', 'applyAutoCheckToMilestones'],
+        why: '老判定的自动核对实现：老判定已下架 ⇒ 真机不再调用，只有测试在用；清理归「删老引擎」单',
+    },
+    {
         file: 'src/shortfall.js',
         names: ['selfAcceptConfirmText', 'userRejectConfirmText'],
         why: '人工确认文案：真机确认卡走另一份渲染，这两条只被测试直接读；清理归「旧死代码」单',

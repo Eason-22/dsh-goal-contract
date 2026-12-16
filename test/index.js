@@ -552,8 +552,11 @@ import './sentinel-accept-precheck.test.mjs';
 import './sentinel-idle-v2.test.mjs';
 import './sentinel-runtime.test.mjs';
 import './sentinel-injection-gate.test.mjs';
+// ★★★ t34：老判定（legacy）下架 —— 旧配置自动迁到新判定（幂等 + 不读坏 + 判别力）。
+//   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './sentinel-legacy-migration.test.mjs';
 import './sentinel-wiring.test.mjs';
-// 面板（t56）：勾不上诊断区 + 检测器开关 + 偏差单展示。
+// 面板（t56）：勾不上诊断区 + 偏差单展示（t34：检测器开关那张卡已随老判定下架删掉）。
 //   ★ 为什么单列一行：t56 新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
 import './sentinel-panel.test.mjs';
 // 离线回放（t30）

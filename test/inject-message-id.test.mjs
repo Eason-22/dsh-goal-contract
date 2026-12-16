@@ -18,7 +18,6 @@ import {
 } from '../src/index.js';
 // ★★★ t31：这份用例里有「老通道（捕获提醒）注入」的端到端场景，
 //   必须显式把它切到 legacy 再挂插件（默认模式已是 active —— 提醒通道归新检测器）。
-import { writeSentinelMode } from '../src/state-route.js';
 
 test('注入消息带非空字符串 id，形状仍是 user + system 来源', () => {
     const message = injectedSessionMessage('测试文本');
@@ -294,11 +293,9 @@ test('★★ 端到端：兜底（模型没处理）→ 真的把捕获提醒注
         // ★ near 留空 → 模型判断这句话挂不到现有目标下 → 这句话进队列（兜底会结算它）。
         const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
         const { ctx, handlers, registered } = makeCtx({ reply });
-        // ★★★ t31：这份用例测的是**老通道**（捕获提醒）—— 必须先显式切到 legacy。
-        //   默认模式已是 **active**（用户 2026-12-08 拍板），active 下提醒通道归新检测器，
-        //   老捕获提醒按契约不注入（施工总纲 §5.2「注入权唯一」）。
-        //   ★ 用生产用的那个写盘函数（不是手工拼 JSON）：顺带把「配置读得回来」也验了。
-        writeSentinelMode(dir, 'legacy', { logger: { warn() {}, debug() {}, info() {}, error() {} } });
+        // ★★★ t34：老判定（legacy）已下架 ⇒ 不再切模式；
+        //   捕获提醒（v5 P3-3）本来就**不注入**（静默落 note + 按线索召回）——
+        //   这份用例验的就是「它一条都不许有」。
         // ★★★ t202：默认档位改成规则版（不调模型）；这条钉的是**模型版**抽取结果 ⇒ 显式切 model。
         apply(ctx, { stateDir: dir, card: { mode: 'model' } });
 

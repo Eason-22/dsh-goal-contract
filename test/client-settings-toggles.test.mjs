@@ -2,11 +2,12 @@
  * ★★ v5（0.5.0）/ t37 + t45：设置页按已批准的 v5-preview 样稿重排 —— **行为级**用例。
  *
  * ★ 钉住七件事（每条都是**看得见的行为**，不是实现细节）：
- *   ① 现有三块（二审 / 抽取模型 / 轮次控制）+ 检测器**一个都不丢**；
+ *   ① 现有三块（二审 / 抽取模型 / 轮次控制）**一个都不丢**；
+ *      （t34：检测器那张「可切新旧判定」的卡**已删** —— 老判定下架，没有可切的档位）；
  *   ② **新增两张全宽卡**（插话开关（事件类）/ 安全提醒（这两项只影响提醒）），**各有保存**；
  *      旧的「分类开关」单卡**不再出现**；
  *   ③ 开关**能写回并读回**（走现有那条按类开关的通道：POST injection-toggles），刷新不丢；
- *   ④ 检测器只说明「只有你能关，模型侧没有开关」，卡里**一个勾选框都没有**；
+ *   ④ 「只有你能关，模型侧没有开关」那句口径**仍在设置页底部**（t34：随那张卡一起搬家，不许丢）；
  *   ⑤ 「文本重复」的**检测阈值**与**提醒开关**分开写清（不同键、不同标签、无同键两义）。
  *   ⑥（t45）安全提醒那两行**只管注入（提醒）**：提示说的是真话 ——
  *      「关掉只是不再提醒；判定与停轮照旧」，与 src/index.js 的真实门点一致
@@ -25,7 +26,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
     createGoalPanel,
-    createSentinelModeCard,
     createStuckCardSection,
     INJECTION_TOGGLE_CARDS,
     INJECTION_TOGGLE_KEYS,
@@ -122,18 +122,20 @@ const render = (payload) => {
     return createGoalPanel(React)({ sessionId: 's1' });
 };
 
-// ── ① 现有三块 + 检测器一个都不丢；新增两张全宽卡；旧「分类开关」单卡没了 ──
-test('★★ t37：设置页保留二审/抽取模型/轮次控制/检测器，并新增「插话开关」「安全提醒」两张全宽卡（各有保存）', () => {
+// ── ① 现有三块一个都不丢；新增两张全宽卡；旧「分类开关」单卡没了 ──
+test('★★ t37：设置页保留二审/抽取模型/轮次控制，并新增「插话开关」「安全提醒」两张全宽卡（各有保存）', () => {
     states.length = 0;
     const tree = render(PAYLOAD);
 
-    // ① 现有四块**都还在**（前两块是直接渲染的，卡片本体在树里）。
+    // ① 现有三块**都还在**（前两块是直接渲染的，卡片本体在树里）。
     assert.ok(collect(tree, 'critic-card').length === 1, '★ 二审那张卡还在');
     assert.ok(collect(tree, 'route-extract-card').length === 1, '★ 抽取模型那张卡还在');
-    //   轮次控制卡与检测器卡是**独立组件**（h(Component)）⇒ 树里是组件元素，
-    //   卡片本体在组件自己渲染时才有 ⇒ 这里按源码锚点钉住它们没被删。
+    //   轮次控制卡是**独立组件**（h(Component)）⇒ 树里是组件元素，
+    //   卡片本体在组件自己渲染时才有 ⇒ 这里按源码锚点钉住它没被删。
     assert.ok(SOURCE.includes("'data-role': 'stuck-card'"), '★ 轮次控制那张卡还在');
-    assert.ok(SOURCE.includes("'data-role': 'sentinel-card'"), '★ 检测器那张卡还在');
+    // ★★ t34：检测器那张「可切新旧判定」的卡**已删**（老判定下架 ⇒ 没有可切的档位）。
+    assert.ok(!SOURCE.includes("'data-role': 'sentinel-card'"), '★★ 检测器那张卡不该再出现');
+    assert.ok(!SOURCE.includes('createSentinelModeCard'), '★★ 造那张卡的函数不该再留着');
 
     // ② 新增的两张卡：标题逐字 + 全宽 + 各有保存。
     const eventCard = collect(tree, 'injection-toggle-card-event')[0];
@@ -297,16 +299,18 @@ test('★★ t37：两张卡各写各的 —— 事件类的保存只带事件�
     }
 });
 
-// ── ⑤ 检测器只说明「只有你能关」，卡里一个勾选框都没有 ───────────────────
-test('★★ t37：检测器只显示「只有你能关，模型侧没有开关」，没有任何模型可调的开关', () => {
-    isoStates.length = 0;
-    isoCursor = 0;
-    const Card = createSentinelModeCard(IsoReact);
-    const tree = Card({ sessionId: 's1' });
+// ── ⑤ t34：老判定下架 ⇒ 检测模式卡没了，那句「只有你能关」还在 ─────────────
+test('★★ t34：检测模式卡已删（老判定下架），「只有你能关」那句口径仍在设置页底部', () => {
+    states.length = 0;
+    const tree = render(PAYLOAD);
 
-    // ① 那句话在。
-    const note = collect(tree, 'sentinel-card-note')[0];
-    assert.ok(note, '★ 检测器卡里要有一句说明');
+    // ① 那张卡整个不见了（没有模式文案、没有切换按钮）。
+    assert.equal(collect(tree, 'sentinel-card').length, 0, '★ 检测器卡不该再出现');
+    assert.equal(collect(tree, 'sentinel-card-switch').length, 0, '★ 不该再有「切到老判定」那个按钮');
+    assert.equal(collect(tree, 'sentinel-card-mode').length, 0, '★ 不该再显示「当前模式：…」');
+    // ② 「只有你能关」那句口径**还在**（在设置页底部那一句里）。
+    const note = collect(tree, 'settings-detector-note')[0];
+    assert.ok(note, '★ 设置页底部要保留那句说明');
     const noteText = textOf(note).join('');
     assert.match(noteText, /只有你能关/, '★ 写明「只有你能关」');
     assert.match(noteText, /模型侧没有开关/, '★ 写明「模型侧没有开关」');
@@ -314,12 +318,10 @@ test('★★ t37：检测器只显示「只有你能关，模型侧没有开关�
         noteText.includes('轮次控制 / 自动续跑 / 空转拦截'),
         '★ 写明是哪三样（轮次控制 / 自动续跑 / 空转拦截）',
     );
-
-    // ② **一个勾选框都没有**（模型能拨的开关一个都不许有）。
-    const boxes = collectBy(tree, (one) => one?.props?.type === 'checkbox');
-    assert.equal(boxes.length, 0, '★ 检测器卡里不许有勾选框');
-    //   模式切换按钮还在（那是用户自己点的，不是模型可调的开关）。
-    assert.ok(collect(tree, 'sentinel-card-switch').length === 1, '★ 「切到老判定」那个按钮还在');
+    // ③ 源码里不许再有「模式切换」那套入口（常量 / 造卡函数 / 请求构造）。
+    for (const gone of ['SENTINEL_MODE', 'createSentinelModeCard', 'describeSentinelMode', 'buildSentinelModeRequestInit']) {
+        assert.ok(!SOURCE.includes(gone), `★★ 源码里不许再有「${gone}」`);
+    }
 });
 
 // ── ⑥ 「文本重复」的检测阈值与提醒开关分开写清（无同键两义） ─────────────

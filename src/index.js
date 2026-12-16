@@ -182,7 +182,13 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, IDLE_STOP_MESSAGE, readIdleWindowRounds, decideIdleAction, idleAskCardText, IDLE_ASK_CARD_ROUND, getIdleEnabled } from './idle-guard.js';
+// ★★★ t34：老判定（legacy）已下架 ⇒ 这里只留**还在用**的那几样：
+//   `disarmNativeGoal`（等你拍板 / 新判定的空转拦截都要暂停原生目标）、
+//   `takeIdleNotice`（取「下一轮开头念的那句」）、`IDLE_STOP_MESSAGE`（空转暂停提示的原文）。
+//   老引擎那几样（`judgeIdleTurn` / `decideIdleAction` / `idleAskCardText` / `readIdleWindowRounds`
+//   / `runIdleBlindSelfTest` / `getIdleEnabled` / `IDLE_ASK_CARD_ROUND`）**不再接线**，
+//   它们的实现留给「删老引擎」那一单收尾。
+import { disarmNativeGoal, takeIdleNotice, IDLE_STOP_MESSAGE } from './idle-guard.js';
 
 /**
  * 目标停在「等你拍板」时，下一轮开头要显示的那句话。
@@ -193,6 +199,16 @@ import { judgeIdleTurn, disarmNativeGoal, takeIdleNotice, runIdleBlindSelfTest, 
  * ★ 用大白话写：这句话会直接出现在正文里，用户不是程序员。
  */
 export const WAITING_HUMAN_STOP_MESSAGE = '二审说这条得你来定，目标已经停在这里等你拍板，不再空跑。';
+
+/**
+ * 「等你拍板」那条提示的**注入来源名**（注入门用它认人）。
+ *
+ * ★★★ t34：老判定（legacy）已下架 ⇒ 注入来源只剩两个：
+ *   · `sentinel` —— 新判定自己的提醒（运行层认领）；
+ *   · 这个 —— 「等你拍板」那条独立提示（接线层认领）。
+ *   以前还有一个 `legacy`（老检测器那一侧）—— 那一路已下架，名字一起删。
+ */
+const INJECT_SOURCE_WAITING_HUMAN = 'waiting-human';
 
 /**
  * ★★★ t147（t145 审查 F2 / F10）：**生产路径的调试探针默认全关**。
@@ -215,8 +231,8 @@ export const GOAL_DEBUG_ENABLED = (() => {
     const raw = String(process.env.DSH_GOAL_DEBUG ?? '').trim().toLowerCase();
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
 })();
-import { collectOpenMilestones, runAutoCheck, applyAutoCheckToMilestones } from './auto-check.js';
-import { runEvidenceCommand } from './tools.js';
+// ★★★ t34：老判定已下架 ⇒ 自动核对（`auto-check.js`）**不再接线**（它只服务老引擎的判定）；
+//   它的实现与用例留给「删老引擎」那一单收尾。
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -304,22 +320,21 @@ import {
 
 // ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
 //   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
-import { parseInterruptPatch, setLocksReader, setSentinelController, readSentinelMode } from './state-route.js';
+import { parseInterruptPatch, setLocksReader } from './state-route.js';
 // ★★★ t31（施工总纲 §5.2 / §6.3 / §7 / §8）：**新检测器的运行层**。
 //   `src/detect-runtime.js` 把三个纯判定内核（活动采集 / 消息生命周期 / 四层空转）
 //   接成一个可注入的检测器；本文件只做**接线**：把五类宿主事件喂进去、
-//   按模式决定谁注入、把它的提醒塞回上下文。
-//   ⇒ **边界**：检测器只产文本（注入动作在本文件），模式切换也在本文件
-//     （`detect-runtime.js` 的 mode 是只读的、没有 setMode —— 它不自己改模式）。
+//   把它的提醒塞回上下文。
+//   ⇒ **边界**：检测器只产文本（注入动作在本文件）。
+//   ★★ t34：老判定（legacy）已下架 ⇒ 运行层**没有模式**了（只有一套判定）。
 import {
     createDetectRuntime,
-    DETECT_MODE_ACTIVE,
-    DETECT_MODE_LEGACY,
     // ★★ t12：stop 分支要把「这是空转提醒」这一类标给注入出口（审计类名靠它分）。
     DETECT_KIND_IDLE,
-    INJECT_SOURCE_LEGACY,
     // ★★ t84（F4）：账本读的超时兜底（审计不许被账本读拖住）。
     withSentinelTimeout,
+    // ★★ t34：老配置自动迁到新判定（去掉 `mode` 那一档开关的残留）。
+    migrateDetectConfig,
 } from './detect-runtime.js';
 // ★★ 事件驱动（2026-12-02）：投影定义 + 状态发布器。
 //   客户端订阅 goalContract 投影（不轮询）；服务端在状态真变时往会话里写一条事件。
@@ -7541,21 +7556,19 @@ export function apply(ctx, config = {}) {
     //
     // ★ 这一块只做三件事，判定一个字节都不在这里：
     //   ① 造一个运行层（`src/detect-runtime.js`），把五类宿主事件喂进去；
-    //   ② 按**模式**决定谁注入（active = 新检测注入；legacy = 老检测照旧、新检测只写审计）；
-    //   ③ 把它的提醒**塞回上下文**（注入动作在本文件，检测器只产文本）。
+    //   ② 把它的提醒**塞回上下文**（注入动作在本文件，检测器只产文本）。
     //
     // ★★ 三条边界（与总纲 §5.2 逐条对应）：
     //   · **注入权唯一**：同一模型步最多注入一条提醒。本文件用 `sentinelStepInjection`
-    //     记「这一步谁已经注入过」—— 新检测与老检测**谁先谁占**，后来的一律让路。
+    //     记「这一步谁已经注入过」—— 新检测与老路径**谁先谁占**，后来的一律让路。
     //     （`detect-runtime.js` 自己还有一个按回合的注入门，这里再按**模型步**锁一道：
     //      真机上「回合」与「模型步」不是一回事，只锁回合挡不住同一个回合里的两次 pre-step。）
     //   · **状态权唯一**：检测器的状态只写 `<stateDir>/sentinel/`，老账本一个字节都不碰。
     //   · **展示权划分**：本块**不注册面板、不改前端**（面板是 t10 的事）。
     //
-    // ★★ 默认 active 是**用户 2026-12-08 拍板**的（施工总纲 §9）。
-    //   「只有用户本人能关」⇒ 这里**没有任何自动切换**：`sentinelMode` 只在
-    //   ① apply 时从磁盘读一次、② HTTP 路由 POST 时改一次。
-    //   代码里搜不到任何「命中多少次就切 legacy」之类的逻辑 —— 那是红线。
+    // ★★ t34：**老判定（legacy）已下架**（用户 2026-12-16 拍板）——
+    //   运行层**没有模式**了：只有一套判定，注入权归它。
+    //   旧配置（`sentinel/config.json` 里带 `mode` 的那份）在挂载时**自动迁掉**（见下）。
 
     /**
      * 账本读的**上限**（毫秒）—— 新检测器在回合收尾时读老账本用。
@@ -7597,18 +7610,19 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         },
     });
 
-    /**
-     * 当前检测模式（`active` / `legacy`）。
-     *
-     * ★ 初值从**磁盘**读（`<stateDir>/sentinel/config.json`；读不到 = active）。
-     * ★ 之后只在 HTTP 路由 POST 时被改（{@link applySentinelMode}）。
-     */
-    let sentinelMode = readSentinelMode(diagnosticDir, { logger });
+    // ★★ t34：老配置自动迁移（**幂等**、不读坏）。
+    //   以前这份配置装的是「检测模式」（`active` / `legacy`）—— 模式开关已下架 ⇒
+    //   读到带 `mode` 的旧文件就**就地重写、去掉 `mode`**（其余字段原样保留）。
+    //   ★ 失败只降级（迁移写不进去也不影响插件挂载）。
+    try {
+        migrateDetectConfig(diagnosticDir, { logger });
+    } catch (error) {
+        // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
+        logger.debug?.(`[${name}] 检测器配置迁移失败（不影响挂载）: ${error?.message ?? error}`);
+    }
 
-    /** 运行层实例（按模式懒建；换模式就重建 —— 检测器的 mode 是只读的）。 */
+    /** 运行层实例（懒建；建好就一直用 —— 老判定已下架，没有「换模式要重建」这回事）。 */
     let sentinelRuntime = null;
-    /** 实例是按哪个模式建的（与 `sentinelMode` 不一致就重建）。 */
-    let sentinelRuntimeMode = '';
 
     /** 这一轮**要注入**的提醒（turn-stopping 判定 → 下一个 pre-step 注入；取走即删）。 */
     const sentinelNoticePending = new Map();
@@ -7657,23 +7671,16 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     let sentinelMilestones = null;
 
     /**
-     * 造（或换）运行层实例。
-     *
-     * ★ 为什么换模式要**重建**而不是改字段：`detect-runtime.js` 的 mode 是
-     *   **只读**的（它故意不提供 setMode —— 检测器不许自己改自己的检测口径）。
-     *   重建的代价是「窗口计数从头数」（换模式那一轮的空转窗口重新开始），
-     *   这个代价**如实写在这里**：换模式是人手动做的低频动作，远小于「检测器自己偷偷切模式」的风险。
+     * 造运行层实例（**懒建一次**：老判定已下架 ⇒ 没有「换模式要重建」这回事）。
      *
      * @returns {object} 运行层实例。
      */
     const getSentinelRuntime = () => {
       try {
-        if (sentinelRuntime !== null && sentinelRuntimeMode === sentinelMode) return sentinelRuntime;
-        sentinelRuntimeMode = sentinelMode;
+        if (sentinelRuntime !== null) return sentinelRuntime;
         sentinelRuntime = createDetectRuntime({
           // ★ 状态目录 = 插件现有状态目录下的 `sentinel/` 子目录（检测器自己再拼一层）。
           stateDir: diagnosticDir,
-          mode: sentinelMode,
           logger,
           // ★ 只读：本轮的账本增量（同步取上面那个中转变量；没有就走空）。
           ledgerRead: () => sentinelLedgerDelta,
@@ -7681,48 +7688,26 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
           milestones: () => sentinelMilestones,
           // ★★ t12：**stop 开关**（配置项 `idle.stop`）—— 与老路径**同一个旋钮**。
           //   老路径把 `plain.idle.stop` 传给 `decideIdleAction`；新检测器也照传，
-          //   否则「关掉拦截」在默认模式（active）下就失灵了（一个决定只留一条路）。
+          //   否则「关掉拦截」就会失灵（一个决定只留一条路）。
           stopEnabled: plain?.idle?.stop !== false,
         });
         logger.info?.(
-          `[${name}] 新检测器已就绪（mode=${sentinelMode}，状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
+          `[${name}] 新检测器已就绪（状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
         );
         return sentinelRuntime;
       } catch (error) {
-     // degrade: ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
-        // ★ fail-open：造不出来就当「没有新检测器」—— 老检测器照旧，绝不把回合弄崩。
-        logger.warn?.(`[${name}] 新检测器创建失败（老检测器照旧）: ${error?.message ?? error}`);
+     // degrade: ★ fail-open：造不出来就当「没有新检测器」—— 老路径照旧，绝不把回合弄崩。
+        // ★ fail-open：造不出来就当「没有新检测器」—— 老路径照旧，绝不把回合弄崩。
+        logger.warn?.(`[${name}] 新检测器创建失败（老路径照旧）: ${error?.message ?? error}`);
         return null;
       }
-    };
-
-    /**
-     * 切检测模式（**只由 HTTP 路由调**；返回形状给路由回包用）。
-     *
-     * ★ 不做任何「自动切换」：这是全文件**唯一**改 `sentinelMode` 的地方。
-     *
-     * @param {string} next 目标模式（路由已校验过只能是 active / legacy）。
-     * @returns {{ok: boolean, mode: string, previous?: string}} 结果。
-     */
-    const applySentinelMode = (next) => {
-      const wanted = String(next ?? '').trim().toLowerCase();
-      if (wanted !== DETECT_MODE_ACTIVE && wanted !== DETECT_MODE_LEGACY) {
-        return { ok: false, mode: sentinelMode, error: 'mode-rejected' };
-      }
-      const previous = sentinelMode;
-      sentinelMode = wanted;
-      // ★ 换代：下次取用时按新模式重建（丢窗口计数是已知代价，见 getSentinelRuntime）。
-      sentinelRuntime = null;
-      sentinelRuntimeMode = '';
-      logger.info?.(`[${name}] 检测模式已切换：${previous} → ${wanted}（新检测器按新模式重建）`);
-      return { ok: true, mode: wanted, previous };
     };
 
     /**
      * 本模型步的注入权：问一句「这一步还能不能注入」。
      *
      * @param {string} sessionId 会话 id。
-     * @param {string} source 想注入的来源（`sentinel` / `legacy`）。
+     * @param {string} source 想注入的来源（`sentinel` / 别的来源自己起的名字）。
      * @returns {boolean} true = 允许注入。
      */
     const canInjectThisStep = (sessionId, source) => {
@@ -7743,27 +7728,27 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     };
 
     /**
-     * 老检测器要注入之前，**必须先问这一句**（施工总纲 §5.2「注入权唯一」）。
+     * 「等你拍板」那条提示要注入之前，**必须先问这一句**（施工总纲 §5.2「注入权唯一」）。
      *
      * ★ 两道锁都要过（缺一道就会双注入，真机上已经见过）：
      *   ① **步级锁**（{@link canInjectThisStep}）：同一个 pre-step 里新检测已经注入过了 ⇒ 让路；
-     *   ② **回合级门**（运行层的 `noteInjection(sessionId,'legacy')`）：
+     *   ② **回合级门**（运行层的 `noteInjection(sessionId, source)`）：
      *      本回合已经由 `sentinel` 认领过注入权 ⇒ 返回 false ⇒ **不许注入**。
      *   ★ 顺序硬性：**先 onTurnEnd、再问这一句**（本文件就是按这个顺序写的：
-     *     turn-stopping 里先跑 `runSentinelTurnEnd`，pre-step 里才问老检测要不要注入）。
+     *     turn-stopping 里先跑 `runSentinelTurnEnd`，pre-step 里才问这条提示要不要注入）。
      *     写反了就会出现「两条提醒同时插进会话」—— 那正是这套门要挡的东西。
      * ★ fail-open 的方向：问不到（运行层没就绪 / 抛错）⇒ **按「不许注入」处理**
-     *   （宁可少一条老提醒，也绝不让会话里出现两份互相矛盾的提示）。
+     *   （宁可少一条提醒，也绝不让会话里出现两份互相矛盾的提示）。
      *
      * @param {string} sessionId 会话 id。
-     * @returns {boolean} true = 允许老检测器注入。
+     * @returns {boolean} true = 允许注入这条提示。
      */
-    const canLegacyInject = (sessionId) => {
-      if (!canInjectThisStep(sessionId, 'legacy')) return false;
+    const canInjectWaitingNotice = (sessionId) => {
+      if (!canInjectThisStep(sessionId, INJECT_SOURCE_WAITING_HUMAN)) return false;
       try {
         const runtime = getSentinelRuntime();
         if (runtime === null) return true;
-        return runtime.noteInjection(sessionId, INJECT_SOURCE_LEGACY) !== false;
+        return runtime.noteInjection(sessionId, INJECT_SOURCE_WAITING_HUMAN) !== false;
       } catch (error) {
      // degrade: 读不到 ⇒ 这一格退成 false（降级）
         logger.debug?.(`[${name}] 注入门问失败（按「不许注入」处理）: ${error?.message ?? error}`);
@@ -8124,11 +8109,11 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         } else {
           sentinelNoticePending.delete(sessionId);
         }
-        // ★★ t12：**stop 分支**（默认模式 active 下「空转就停」必须真的停）。
+        // ★★ t12：**stop 分支**（「空转就停」必须真的停）。
         //   判据在运行层（老 decideIdleAction 的四个条件），这里只做**动作**：
-        //   disarm 原生目标 + 下一轮念暂停提示 + 记异常提醒 + 通知主代理（与老路径同一套）。
-        //   ★ 只在 active 下做：legacy 模式的老路径**自己**会拦（那边是同一条老口径）。
-        if (sentinelMode === DETECT_MODE_ACTIVE && decision?.idle?.stop === true) {
+        //   disarm 原生目标 + 下一轮念暂停提示 + 记异常提醒 + 通知主代理。
+        //   ★★ t34：老判定已下架 ⇒ 这一段**无条件**走（不再有「legacy 那一侧自己会拦」的说法）。
+        if (decision?.idle?.stop === true) {
           await handleSentinelIdleStop(payload, sessionId, decision);
         }
       } catch (error) {
@@ -8136,34 +8121,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         logger.debug?.(`[${name}] 新检测器回合收尾失败（fail-open，不影响这一轮）: ${error?.message ?? error}`);
       }
     };
-
-    // ── 把控制器注册给路由层（GET 读状态 / POST 切模式）──────────────────────
-    //   ★ 路由在 state-route.js，检测器在本文件 ⇒ 用一次注册递过去（与 setLocksReader 同款）。
-    try {
-      setSentinelController({
-        getMode: () => sentinelMode,
-        setMode: (next) => applySentinelMode(next),
-        readState: () => {
-          // ★ 只读快照：排障要能一眼看到「当前模式 + 状态目录 + 最近一轮的审计文件在不在」。
-          let auditExists = false;
-          try {
-            auditExists = fs.existsSync(path.join(diagnosticDir, 'sentinel', 'audit.jsonl'));
-          } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            auditExists = false;
-          }
-          return {
-            mode: sentinelMode,
-            stateDir: diagnosticDir,
-            sentinelDir: path.join(diagnosticDir, 'sentinel'),
-            auditExists,
-          };
-        },
-      });
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-      logger.debug?.(`[${name}] 新检测器控制器注册失败（路由将报「未就绪」）: ${error?.message ?? error}`);
-    }
 
     const service = createGoalContractService(config, ledger);
 
@@ -10336,19 +10293,9 @@ const actionLandedAt = new Map();
         const assistantReplyBuffers = new Map();
         /** ★ 空转哨兵：命中后要在**下一轮开头**显示的提示（会话 id → 提示语）。 */
         const idleNoticePending = new Map();
-        /** ★★★ t57：空转哨兵的「先提示后停」状态（会话 id → 已提示几次 / 上次提示在第几次判定）。 */
-        const idlePolicyStates = new Map();
-        /**
-         * ★★ 2026-12-15：「第 2 轮固定 ask 卡提示**本段给过了**」的标记（会话 id → true）。
-         *
-         * ★ 为什么不放策略状态里：策略状态在「不是空转」那一轮会被清零
-         *   （既有语义：提示计数归零）⇒ 放不住「本段给过了」这个标记。
-         * ★ 「本段」= 一串**连续无进展**的轮次；中间一有进展 ⇒ 标记清掉 ⇒ 下一段重新给一次。
-         * @type {Map<string, boolean>}
-         */
-        const idleAskCardGiven = new Map();
-        /** ★★★ t57：stop 模式（**默认开启**；只有用户本人能关）。 */
-        const idleStopEnabled = plain?.idle?.stop !== false;
+        // ★★★ t34：老判定（legacy）已下架 ⇒ 「先提示后停」的策略状态、ask 卡「本段给过了」
+        //   的标记、stop 模式这三样**只服务老引擎** ⇒ 一并删掉（名字一起删）。
+        //   节奏档位（r3-hint2-stop5 等）与 stop 开关现在归**新判定**（运行层 + `plain.idle.stop`）。
         /** 每个会话最多攒多少字（够扫承诺，又不会随对话无限增长）。 */
         const ASSISTANT_BUFFER_MAX = 8000;
         // ★★★ 2026-11-27：「文本重复」专用缓冲（**按「轮次:步骤」分桶**）。
@@ -11943,21 +11890,6 @@ const rememberAction = (sessionId, execution) => {
           reason: `原生目标与看板契约的 objective 不一致（原生：${info?.native ?? ''} / 看板：${info?.board ?? ''}）`,
         });
       },
-      // ★★★ t31：检测模式热切换之后 → **走既有投影事件**通知面板（不再轮询）。
-      //   ★ 只发布、不判定：模式已经由 applySentinelMode 改好了，这里只是把「状态真变了」说出去。
-      //   ★ 发布失败只 debug（模式切换本身已经成功，不该因为通知不到而回滚）。
-      //   ★★ **这里不许写 `await`**：本回调位于 apply 的**挂载主链**上，
-      //     主链里一出现 await，fiber 就会 inactive，后面的 `ctx.inject` / `ctx.effect` 全部作废
-      //     （真机事故：热重载后四个目标工具与硬闸全都不在）。源码级守卫盯着这一条。
-      //     所以用 `void` + `.catch` 发出去 —— fire-and-forget，不阻塞挂载。
-      onSentinelModeChanged: (sessionId, mode) => {
-        logger.info?.(`[${name}] 检测模式已被用户切到 ${mode}（会话 ${sessionId}）`);
-        void Promise.resolve()
-          .then(() => publishGoalContractState(sessionId))
-          .catch((error) => {
-            logger.debug?.(`[${name}] 检测模式变更事件发布失败（不影响切换）: ${error?.message ?? error}`);
-          });
-      },
     });
 
     stage = 'done';
@@ -12571,17 +12503,15 @@ const rememberAction = (sessionId, execution) => {
                         }
                         const idleNote = takeIdleNotice(idleNoticePending, sessionId);
                         if (idleNote !== '') {
-                            // ★★★ t31：**mode=active 时老空转提示不注入**（新检测器接管提示通道）。
+                            // ★★★ t34：老判定（legacy）已下架 ⇒ **只剩「等你拍板」那一条**能走到这里。
+                            //   它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
+                            //   不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
+                            //   等于把一个既有功能悄悄弄坏。判据就用文案本身（不改那条分支一个字节）。
                             //   ★ 注意 `takeIdleNotice` 是「取一次就删」—— 所以这里**先取后判**：
-                            //     即便不注入，这一条也已经被消费掉（不会在切回 legacy 后突然冒出一条旧提示）。
-                            //   ★★ **例外：「等你拍板」那条不受 mode 门控**。
-                            //     它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
-                            //     不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
-                            //     等于把一个既有功能悄悄弄坏。判据就用文案本身（不改那条分支一个字节）。
-                            const keepLegacyNotice = idleNote === WAITING_HUMAN_STOP_MESSAGE;
-                            if (sentinelMode === DETECT_MODE_ACTIVE && !keepLegacyNotice) {
-                                logger.debug?.('[空转哨兵] 老提示不注入（新检测器 mode=active 接管提示通道）');
-                            } else if (canLegacyInject(sessionId)) {
+                            //     即便不注入，这一条也已经被消费掉（不会过一会儿突然冒出一条旧提示）。
+                            if (idleNote !== WAITING_HUMAN_STOP_MESSAGE) {
+                                logger.debug?.('[空转哨兵] 老提示不注入（新判定接管提示通道）');
+                            } else if (canInjectWaitingNotice(sessionId)) {
                                 // ★★ t41（t19 审查 F1）：走统一出口 ⇒ 开关能关掉它，审计必定有一行。
                                 const idleInjected = injectWithAudit(decision, {
                                     stateDir: diagnosticDir,
@@ -12590,12 +12520,12 @@ const rememberAction = (sessionId, execution) => {
                                     toggles: injectionToggles,
                                     className: 'idle-guard',
                                     text: idleNote,
-                                    reason: '空转哨兵判定为空转（安全模块 · 事件触发）',
+                                    reason: '等人类拍板（安全模块 · 事件触发）',
                                 });
                                 decision = idleInjected.decision;
-                                noteStepInjection(sessionId, 'legacy');
+                                noteStepInjection(sessionId, INJECT_SOURCE_WAITING_HUMAN);
                                 if (idleInjected.injected) {
-                                    logger?.info?.('[空转哨兵] 已把暂停提示注入本轮正文');
+                                    logger?.info?.('[等你拍板] 已把暂停提示注入本轮正文');
                                 }
                             }
                         }
@@ -12703,55 +12633,53 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 位置：在「空转哨兵暂停提示」之后、「捕获提醒」之前 ——
                     //     既不挤进捕获提醒那块（那里有源码级守卫守着「只许有一处注入调用」），
                     //     也不排在其他短唤起之后。
-                    //   ★ **mode=legacy 时这里一个字都不注入**（新检测只写审计）；
-                    //     active 时老检测器那几条（捕获提醒 / 空转提示）在这里让路（见 `canInjectThisStep`）。
+                    //   ★ **t34**：老判定已下架 ⇒ 这里**无条件**注入（新判定是唯一那套判定）；
+                    //     别的来源（等你拍板那条）若已注入，就在这里让路（见 `canInjectThisStep`）。
                     try {
-                        if (sentinelMode !== DETECT_MODE_LEGACY) {
-                            // ★★ t41：pending 里存的是 `{text, kind}`（kind 决定审计类名）。
-                            //   （认不出 kind ⇒ 归 detector-notice —— 新检测器说的话都归它。）
-                            const sentinelPending = sentinelNoticePending.get(sessionId);
-                            const sentinelText = String(
-                                typeof sentinelPending === 'string' ? sentinelPending : (sentinelPending?.text ?? ''),
-                            ).trim();
-                            const sentinelKind = String(
-                                typeof sentinelPending === 'string' ? '' : (sentinelPending?.kind ?? ''),
-                            );
-                            if (sentinelText !== '') {
-                                // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
-                                if (canInjectThisStep(sessionId, 'sentinel')) {
-                                    sentinelNoticePending.delete(sessionId);
-                                    // ★★ t41（t19 审查 F2 / F6）：走**统一注入出口** ——
-                                    //   ① 类名按 kind 分（message ⇒ unhandled-message；idle ⇒ detector-notice），
-                                    //      不再借用 `repeat-soft`（那是「文本重复软提醒」的类）；
-                                    //   ② 开关能关掉它（关掉 ⇒ 不注入 + 审计记一行 injected=false）。
-                                    const sentinelClass = injectionClassOfDetectKind(sentinelKind);
-                                    const sentinelInjected = injectWithAudit(decision, {
-                                        stateDir: diagnosticDir,
-                                        sessionId,
-                                        turn: currentTurns.get(sessionId) ?? 0,
-                                        toggles: injectionToggles,
-                                        className: sentinelClass,
-                                        text: sentinelText,
-                                        reason: `新检测器命中（kind=${sentinelKind === '' ? '（未标）' : sentinelKind}，事件触发）`,
-                                    });
-                                    decision = sentinelInjected.decision;
-                                    noteStepInjection(sessionId, 'sentinel');
-                                    // ★ 同时向运行层的**回合级注入门**登记：
-                                    //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
-                                    try {
-                                        getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
-                                    } catch {
-     // degrade: 登记失败不影响这次注入（步级锁已经占住了）
-                                        // 登记失败不影响这次注入（步级锁已经占住了）
-                                    }
-                                    if (sentinelInjected.injected) {
-                                        logger.info?.(`[${name}] 新检测器提醒已注入（mode=${sentinelMode}，class=${sentinelClass}）`);
-                                    }
-                                } else {
-                                    logger.debug?.(
-                                        `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
-                                    );
+                        // ★★ t41：pending 里存的是 `{text, kind}`（kind 决定审计类名）。
+                        //   （认不出 kind ⇒ 归 detector-notice —— 新检测器说的话都归它。）
+                        const sentinelPending = sentinelNoticePending.get(sessionId);
+                        const sentinelText = String(
+                            typeof sentinelPending === 'string' ? sentinelPending : (sentinelPending?.text ?? ''),
+                        ).trim();
+                        const sentinelKind = String(
+                            typeof sentinelPending === 'string' ? '' : (sentinelPending?.kind ?? ''),
+                        );
+                        if (sentinelText !== '') {
+                            // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
+                            if (canInjectThisStep(sessionId, 'sentinel')) {
+                                sentinelNoticePending.delete(sessionId);
+                                // ★★ t41（t19 审查 F2 / F6）：走**统一注入出口** ——
+                                //   ① 类名按 kind 分（message ⇒ unhandled-message；idle ⇒ detector-notice），
+                                //      不再借用 `repeat-soft`（那是「文本重复软提醒」的类）；
+                                //   ② 开关能关掉它（关掉 ⇒ 不注入 + 审计记一行 injected=false）。
+                                const sentinelClass = injectionClassOfDetectKind(sentinelKind);
+                                const sentinelInjected = injectWithAudit(decision, {
+                                    stateDir: diagnosticDir,
+                                    sessionId,
+                                    turn: currentTurns.get(sessionId) ?? 0,
+                                    toggles: injectionToggles,
+                                    className: sentinelClass,
+                                    text: sentinelText,
+                                    reason: `新检测器命中（kind=${sentinelKind === '' ? '（未标）' : sentinelKind}，事件触发）`,
+                                });
+                                decision = sentinelInjected.decision;
+                                noteStepInjection(sessionId, 'sentinel');
+                                // ★ 同时向运行层的**回合级注入门**登记：
+                                //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
+                                try {
+                                    getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
+                                } catch {
+ // degrade: 登记失败不影响这次注入（步级锁已经占住了）
+                                    // 登记失败不影响这次注入（步级锁已经占住了）
                                 }
+                                if (sentinelInjected.injected) {
+                                    logger.info?.(`[${name}] 新检测器提醒已注入（class=${sentinelClass}）`);
+                                }
+                            } else {
+                                logger.debug?.(
+                                    `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
+                                );
                             }
                         }
                     } catch (error) {
@@ -15181,47 +15109,6 @@ const rememberAction = (sessionId, execution) => {
                 return text;
             };
 
-            // ★★ 空转哨兵 · 自检（**用文件触发，不改用户配置**）。
-            //   ★ 为什么是「轮询」而不是「开机看一眼」：真机上踩过 —— 请求文件是在启动之后
-            //     两分钟才放进去的，而开机只检查一次，于是永远看不到（白等一轮）。
-            //     改成启动后每 15 秒看一次、最多看 10 分钟；跑完就停表。
-            void (async () => {
-                try {
-                    const fsMod = await import('node:fs');
-                    const pathMod = await import('node:path');
-                    const requestPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.REQUEST');
-                    const outPath = pathMod.join(diagnosticDir, 'idle-guard-selftest.json');
-                    const started = Date.now();
-                    const tick = async () => {
-                        if (!fsMod.existsSync(requestPath)) {
-                            if (Date.now() - started > 10 * 60 * 1000) { if (handle) clearInterval(handle); }
-                            return;
-                        }
-                        let cfg = {};
-                        try { cfg = JSON.parse(fsMod.readFileSync(requestPath, 'utf8') || '{}'); } catch {/* degrade: 读不到 ⇒ 这一格按兜底值继续（降级） */  cfg = {}; }
-                        try { fsMod.unlinkSync(requestPath); } catch {/* degrade: 别人先删了也无妨 */ }
-                        if (handle) clearInterval(handle);
-                        try {
-                            const result = await runIdleBlindSelfTest({
-                                llm: serviceOf(ctx, 'llm'),
-                                routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
-                                repeat: Number(cfg.repeat) || 1,
-                                logger,
-                            });
-                            fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: result.ok, reason: result.reason, rows: result.rows }, null, 2), 'utf8');
-                            logger?.info?.('[空转哨兵] 自检完成：' + (result.ok ? '全部判对' : '有判错') + '（' + outPath + '）');
-                        } catch (error) {
-                            try { fsMod.writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), ok: false, reason: 'threw', error: String(error?.message ?? error), rows: [] }, null, 2), 'utf8'); } catch {/* degrade: 写不了结果就只能算了 */ }
-                        }
-                    };
-                    let handle = setInterval(() => { void tick(); }, 15000);
-                    if (typeof handle.unref === 'function') handle.unref();
-                    void tick();
-                } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger?.debug?.('[空转哨兵] 自检启动失败: ' + (error?.message ?? error));
-                }
-            })();
             ctx.on('agent/turn-stopping', isolateAsyncHook('agent/turn-stopping', async (payload) => {
                 // ★★ 承诺取证（契约第⑥条）：读**本轮**模型说了什么。
                 //   数据源是会话持久化日志（见 sessionlog.js 头部说明）；
@@ -15259,64 +15146,20 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响老判定）: ${error?.message ?? error}`);
                 }
-                // ★★ 空转哨兵（用户 2026-12-03 的设计）：每轮收尾判一次。
-                //   四条件同时成立才算：① 看里程碑进度；② 没有「不需人类拍板就能做」的未完成项；
-                //   ③ 剩下的全要人类拍板；④ 这一轮最后还在向用户提问。
-                //   命中 → 暂停原生目标（照抄同类插件已验证的 goals.disarm 用法），别继续烧 token。
-                //   ★ 判定走抽取模型；取不到模型/配置缺失/出错 → 一律不停（宁漏不误停）。
+                // ★★ 「等你拍板」分支（用户 2026-12-03 的设计）：每轮收尾判一次。
+                //   二审说「这条得你来定」→ **目标停在这里**，不再一轮轮空跑。
+                //   判据来自账本里那条确定的标记，不靠模型判 —— 模型不可用时这条照样成立
+                //   （这正是它存在的理由）。
+                //   ★★ t34：**老判定（legacy）已下架** ⇒ 这一段**不跟判定模式走**：
+                //   它是「等人类拍板」那条**独立**的早退分支（不是空转提示）——
+                //   原生目标被 disarm 了却没人告诉模型为什么 ⇒ 等于把一个既有功能悄悄弄坏 ⇒ 保留不变。
+                //   ★ 空转判定本身（老引擎）**不再接线**：注入与拦截一律归新判定
+                //   （`runSentinelTurnEnd` + `handleSentinelIdleStop`）；老引擎的代码留给「删老引擎」那一单收尾。
                 //   ★ fire-and-forget：这层在回合收尾，绝不拖住回合、更不抛错。
                 void (async () => {
                     try {
                         const contract = await ledger.read(sessionId);
                         if (!contract) return;
-                        let milestones = [];
-                        for (const one of (Array.isArray(contract.acceptance) ? contract.acceptance : [])) {
-                            const subs = Array.isArray(one?.milestones) ? one.milestones : [];
-                            if (subs.length === 0) {
-                                milestones.push({ title: String(one?.title ?? ''), done: one?.done === true });
-                                continue;
-                            }
-                            for (const sub of subs) {
-                                milestones.push({ id: String(sub?.id ?? ''), title: String(sub?.title ?? ''), done: sub?.done === true });
-                            }
-                        }
-                        // ★★ 未完结事项（2026-12-03 用户拍板）：活干完了却没记一笔 → 判定以为"还有活" → 空转。
-                        //   办法：先用**证据**核对一遍 —— 过 → 当完成（证据是宿主亲自跑出来的退出码，不是自称）；
-                        //   判不了 → 当「待核对」，**不算"还有活可做"**。
-                        //   ★ 这一步任何异常一律降级（不核对），绝不影响这一轮判定。
-                        let autoCheck = { passed: [], pending: [] };
-                        try {
-                            const openOnes = collectOpenMilestones(contract);
-                            if (openOnes.length > 0) {
-                                let workspaceRoot = '';
-                                try {
-                                    workspaceRoot = String(sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }) ?? '');
-                                } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                                    workspaceRoot = '';
-                                }
-                                autoCheck = await runAutoCheck({
-                                    milestones: openOnes,
-                                    runCommand: (command) => runEvidenceCommand(String(command ?? ''), workspaceRoot || process.cwd()),
-                                    logger,
-                                });
-                                milestones = applyAutoCheckToMilestones(milestones, autoCheck);
-                                if (autoCheck.passed.length > 0 || autoCheck.pending.length > 0) {
-                                    logger?.info?.(
-                                        `[空转哨兵] 自动核对：${autoCheck.passed.length} 条有证据已通过、`
-                                        + `${autoCheck.pending.length} 条待核对`,
-                                    );
-                                }
-                            }
-                        } catch (error) {
-                            // ★ 失败也要落进审计：否则「没跑」和「跑了但炸了」在流水里长得一样（上一轮就是这么糊过去的）。
-                            autoCheck = { passed: [], pending: [], note: 'error:' + String(error?.message ?? error).slice(0, 100) };
-                            logger?.warn?.(`[空转哨兵] 自动核对降级（不影响判定）: ${error?.message ?? error}`);
-                        }
-                        // ★★ 2026-12-03 用户拍板（选项 A）：二审说「这条得你来定」→ **目标停在这里**，
-                        //   不再一轮轮空跑。判据来自账本里那条确定的标记，不靠模型判
-                        //   —— 模型不可用时这条照样成立（这正是它存在的理由）。
-                        //   ★ 命中就 return：不再跑下面那次（可能烧钱的）模型空转判定。
                         try {
                             const waiting = waitingHumanOf(await ledger.history(sessionId));
                             if (waiting.waiting) {
@@ -15350,243 +15193,12 @@ const rememberAction = (sessionId, execution) => {
                             // 读账本失败不影响这一轮（下一轮还会再判一次）
                             logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                         }
-                        // ★★ t34：量一次「本轮有没有进展」，把**连续无进展轮数**交给哨兵。
-                        //   三条口径（里程碑 / goal_ask / 工具写入）见 measureIdleNoProgress 的注释。
-                        //   ★ fail-open：量不出来就是 0（= 不启用新判据，行为与从前一致）。
-                        let noProgressRounds = 0;
-                        let noProgressDetail = null;
-                        let pendingList = [];
-                        try {
-                            pendingList = pendingQuestionsForJudge(sessionId);
-                            noProgressDetail = measureIdleNoProgress(sessionId, {
-                                milestones,
-                                pendingCount: pendingList.length,
-                                workspaceRoot: sessionWorkspaceRootOf({ sessionId, session: { id: sessionId } }),
-                            });
-                            noProgressRounds = Number(noProgressDetail?.rounds) || 0;
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 统计无进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
-                        }
-                        // ★★★ v5（0.5.0）/ P3-2（M1）：**动作账本**也是「连续未进展」的来源。
-                        //   ★ 轮次不再靠模型上报（那个动作随旧工具下线）——
-                        //     改成从 kind='action' 的账本条目按轮归约（有进展证据 = 这轮有进展）。
-                        //   ★ 取 max：内存计数（里程碑/提问/写入）与账本归约**各管各的**，
-                        //     哪个更狠算哪个（fail-open：读不到就当 0，行为与从前一致）。
-                        try {
-                            // ★ 只算**本会话自己**的 action 条目（账本读回来可能混着别的会话的条目 ⇒ 不过滤会把别人的轮次算进来）。
-                            const actionEntries = (await ledger.history(sessionId)).filter((one) => String(one?.goalId ?? sessionId) === sessionId);
-                            const actionStreak = Number(noProgressStreakFromActions(actionEntries)?.streak) || 0;
-                            if (actionStreak > noProgressRounds) noProgressRounds = actionStreak;
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 从动作账本归约未进展轮数失败（按 0 处理，不影响判定）: ' + (error?.message ?? error));
-                        }
-                        // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（老判定这一侧）。
-                        //   ★ 「轮」的口径 = **连续无进展的回合数**（就是上面那个数 ——
-                        //     `detectFrom` 拿它比、档位文案「第N轮提示」说的也是它）⇒ **同一层**。
-                        //   ★ **独立于档位**：不论用户选哪一档（含「不拦截」那一档）都给一次。
-                        //   ★ 「空转拦截」那个勾选框关着 ⇒ **一律不给**（整个空转拦截不参与）。
-                        const idleAskCardWasGiven = idleAskCardGiven.get(sessionId) === true;
-                        const askCardText = getIdleEnabled()
-                            ? idleAskCardText({ noProgressRounds, given: idleAskCardWasGiven })
-                            : '';
-                        if (Number(noProgressRounds) < IDLE_ASK_CARD_ROUND) {
-                            // ★ 段断了（这一回合有进展 / 还没到第 2 回合）⇒ 「本段给过了」清零。
-                            idleAskCardGiven.delete(sessionId);
-                        }
-                        // ★★ t5/t8：「本段给过了」**只在真的写进待注入队列时**才置位
-                        //   （见下面两处 `idleNoticePending.set(sessionId, …)`）。
-                        //   槽位被暂停提示占住时**不置位** ⇒ 同一段的后续轮次仍能补上那条。
-                        // ★★★ t39（方案 A）：取「最近几个自动续跑轮」的正文与动作。
-                        //   数据源 = 会话持久化日志（与承诺取证同一个源，见 sessionlog.js）。
-                        //   取不到 / 当前轮不是自动续跑轮 ⇒ 空数组 ⇒ 新判据不触发（fail-open，不影响既有判定）。
-                        let roundHistory = [];
-                        let windowReadReason = "";
-                        // ★★★ t57：这次用的是官方级联的哪一级 + 哪一级没用上（形状漂了会记下来，不许静悄悄退回解文件）。
-                        let windowSource = "";
-                        let windowDegraded = [];
-                        try {
-                            // ★★★ t57：把 ctx 传进去 ⇒ 数据源走**官方四级级联**（live → sessionQuery → persistence → 文件兜底）。
-                            const win = await readIdleWindowRounds(sessionId, { ctx, currentText: planSourceText });
-                            roundHistory = Array.isArray(win?.rounds) ? win.rounds : [];
-                            windowSource = String(win?.source ?? "").slice(0, 20);
-                            windowDegraded = Array.isArray(win?.degraded) ? win.degraded.map((one) => String(one).slice(0, 60)) : [];
-                            // ★ t47：把窗口读取的 reason 留住（no-log / error:… / current-turn-not-goal / ok）——
-                            //   没它就分不清「没找到日志」还是「找到了但解压不开」，排查只能瞎猜。
-                            windowReadReason = String(win?.reason ?? "").slice(0, 120);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 取三轮窗口失败（按取不到处理，不影响判定）: ' + (error?.message ?? error));
-                        }
-                        const verdict = await judgeIdleTurn({
-                            llm: serviceOf(ctx, 'llm'),
-                            routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
-                            objective: String(contract?.objective ?? contract?.title ?? ''),
-                            milestones,
-                            lastAssistantText: planSourceText,
-                            // ★★ t34：连续 N 轮没有任何新进展 ⇒ 哨兵据此判空转（洞二 / 洞三）。
-                            //   0 = 没量到 / 轮数不够 ⇒ 行为与从前逐字一致。
-                            noProgressRounds,
-                            // ★★★ t39：最近几个自动续跑轮（正文 + 动作）——方案 A 的输入。
-                            roundHistory,
-                            // ★★ t5：挂起的待答问题（status === 'pending'）也传进去 ——
-                            //   提问改成不阻塞之后，模型问完会去干别的，最后一句可能只是汇报进度；
-                            //   没有这一条，哨兵就看不出「它此刻唯一能做的就是等人回话」。
-                            //   ★ 读不到投影句柄 → 空数组（**行为与改之前完全一致**）。
-                            pendingQuestions: pendingList,
-                            fallbackRoute: criticState?.fallback ?? plain?.card ?? null,
-                                    sessionId,
-                            logger,
-                        });
-                        // ★ 审计流水（写盘，谁来看都能核）：每次判定都记一条，不管判没判中。
-                        //   为什么要有它：真实空转什么时候发生不受控制，没有流水就只能靠人在场；
-                        //   有了它，事后翻 idle-audit.jsonl 就能回答「到底有没有真的停过一次」。
-                        try {
-                            const line = JSON.stringify({
-                                at: new Date().toISOString(),
-                                sessionId,
-                                idle: verdict.idle === true,
-                                noProgressRounds: Number(noProgressRounds) || 0,
-                                // ★★★ t39：审计流水要能复核「这一轮为什么判了 / 没判空转」。
-                                sameCore: verdict.sameCore === true ? true : (verdict.sameCore === false ? false : null),
-                                advR2: verdict.advR2 === true ? true : (verdict.advR2 === false ? false : null),
-                                advR3: verdict.advR3 === true ? true : (verdict.advR3 === false ? false : null),
-                                windowTurns: Array.isArray(verdict.windowTurns) ? verdict.windowTurns.map((t) => Number(t)) : [],
-                                pendingQuestions: Array.isArray(pendingList) ? pendingList.length : 0,
-                                windowWhy: String(verdict.windowWhy ?? '').slice(0, 200),
-                                // ★ t47：窗口读取自己的 reason（与 windowWhy 是两回事）。
-                                //   没它就分不清「没找到日志」还是「找到了但解压不开」——排查只能瞎猜。
-                                windowReadReason,
-                                // ★★★ t57：数据源走了哪一级（live / sessionQuery / persistence / file）
-                                //   + 哪一级没用上（形状漂了 / 报错了）——不许静悄悄退回解文件。
-                                windowSource,
-                                windowDegraded,
-                                // ★★★ t57：判定被谁确认（model / structural / none）+ 代码层面的证据（unwedge 四个信号）。
-                                idleConfirmation: String(verdict.confirmation ?? '').slice(0, 20),
-                                idleEvidence: Array.isArray(verdict.codeEvidence?.signals) ? verdict.codeEvidence.signals.map((one) => String(one).slice(0, 60)) : [],
-                                autoCheck: {
-                                    passed: Array.isArray(autoCheck?.passed) ? autoCheck.passed.length : 0,
-                                    pending: Array.isArray(autoCheck?.pending) ? autoCheck.pending.length : 0,
-                                    note: String(autoCheck?.note ?? '').slice(0, 120),
-                                },
-                                why: String(verdict.why ?? '').slice(0, 200),
-                                milestones: (Array.isArray(milestones) ? milestones : []).map((m) => ({
-                                    title: String(m?.title ?? '').slice(0, 60),
-                                    done: m?.done === true,
-                                    needsHuman: m?.needsHuman === true,
-                                })),
-                                lastTextTail: String(planSourceText ?? '').slice(-80),
-                            });
-                            // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
-                            appendDiagnosticLine(path.join(diagnosticDir, 'idle-audit.jsonl'), line);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 审计写入失败: ' + (error?.message ?? error));
-                        }
-                        // ★★★ t57：不是空转 ⇒ 提示计数归零（这一轮循环断了，下次重新给两次机会）。
-                        if (!verdict.idle) {
-                            idlePolicyStates.delete(sessionId);
-                            // ★★ 2026-12-15：第 2 轮固定那条提示（**加**出来的一条，不改别的）。
-                            //   ★ 这一轮**不是空转**也给（它跟空转判定无关：它只认「连续无进展第 2 回合」）。
-                            //   ★ active 模式下**不给**（注入权归新检测器，见下面那段模式判断）。
-                            if (sentinelMode !== DETECT_MODE_ACTIVE && askCardText !== '') {
-                                idleNoticePending.set(sessionId, askCardText);
-                                // ★ 「本段给过了」**真的写进队列了**才记（t5 修）。
-                                idleAskCardGiven.set(sessionId, true);
-                                logger?.info?.('[空转哨兵] 第2轮固定提示：ask 卡提示（连续无进展第 2 回合）');
-                            }
-                            return;
-                        }
-                        // ★★★ t57：「先提示后停」（抄 unwedge）——最多提示 2 次；
-                        //   提示用完后升级（最多每 8 轮重复一次）；
-                        //   **停止要同时满足四个条件**：① stop 模式开着 ② 提示已用完
-                        //   ③ 判定被确认 ④ 代码层面有证据。
-                        const policy = decideIdleAction({
-                            verdict,
-                            state: idlePolicyStates.get(sessionId) ?? null,
-                            stopEnabled: idleStopEnabled,
-                            // ★★ 2026-12-15：第 2 轮固定那条提示要用的两样（判据与文案在 idle-guard.js）。
-                            noProgressRounds,
-                            askCardGiven: idleAskCardWasGiven,
-                        });
-                        idlePolicyStates.set(sessionId, policy.state);
-                        // ★★★ t31：**mode=active 时老空转这一侧不再注入、也不再拦**。
-                        //   施工总纲 §5.2「注入权唯一」+ 用户拍板「新检测直接切成默认」：
-                        //   active 下提示通道归新检测器，老的这一侧**只留审计**
-                        //   （上面的 idle-audit.jsonl 照写 —— 那是对比基线与排障要用的）。
-                        //   ★ 注意判定本身**一个字没改**（`judgeIdleTurn` / `decideIdleAction` 都是原样调用的），
-                        //     只把「动作」这一半关掉：不排队提示、不 disarm 原生目标、不写拦截异常。
-                        //     这正是任务书说的「老 idle-guard 判定可不跑或只记录，但不得注入」。
-                        if (sentinelMode === DETECT_MODE_ACTIVE) {
-                            logger?.debug?.('[空转哨兵] 老口径只记审计、不注入不拦（新检测器 mode=active 接管）'
-                                + '｜action=' + String(policy.action ?? '') + '｜' + String(policy.reason ?? ''));
-                            return;
-                        }
-                        if (policy.action === 'hint' || policy.action === 'escalate') {
-                            // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
-                            //   现有提示的原文**一字不改**（放前面），ask 卡提示**接在后面** ⇒ 两句都送达模型。
-                            //   ★ 以前是「现有提示优先、ask 卡提示让路」⇒ 它会被顺延。
-                            const combined = askCardText !== ''
-                                ? policy.hintText + '\n' + askCardText
-                                : policy.hintText;
-                            idleNoticePending.set(sessionId, combined);
-                            // ★ 「本段给过了」只在**真的把那句送出去了**才记（ask 卡提示跟现有提示同一条送出去了）。
-                            if (askCardText !== '') idleAskCardGiven.set(sessionId, true);
-                            logger?.info?.('[空转哨兵] ' + policy.action + '：' + policy.reason + '｜' + policy.hintText);
-                            return;
-                        }
-                        // ★★ 2026-12-15：策略层这一轮**没有别的文案**要说 ⇒ 给那条固定提示。
-                        //   ★ 拦截那一轮不给（下面要写暂停提示，优先级更高）⇒
-                        //     「给过了」的标记**不被吃掉** ⇒ 同一段的后续轮次仍能补上那句。
-                        //   ★ 现有提示与它**同一条**送出去时（上面那个分支）⇒ 它不会因为被占就丢掉。
-                        if (askCardText !== '' && policy.action !== 'stop') {
-                            idleNoticePending.set(sessionId, askCardText);
-                            // ★ 「本段给过了」**真的写进队列了**才记（t5 修）。
-                            idleAskCardGiven.set(sessionId, true);
-                            logger?.info?.('[空转哨兵] 第2轮固定提示：ask 卡提示（连续无进展第 2 回合）');
-                        }
-                        if (policy.action !== 'stop') return;
-                        const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
-                        idleNoticePending.set(sessionId, IDLE_STOP_MESSAGE);
-                        // ★★ task-175：**拦截（stop）这一刻**写一条异常提醒记录 ——
-                        //   check id 固定 `idle-interrupted`（与客户端那张单约定一致），
-                        //   内容写清「为什么被判空转 + 已经停下来了」，证据写清判据来源。
-                        //   ★ 判定、节奏、阈值、拦截行为**一个字都没改**（只多写一条记录）。
-                        //   ★ 提示阶段（hint / escalate）**不写**（那是给模型的提醒，不是给用户看的拦截）。
-                        try {
-                            void writeIdleInterruptAnomaly({
-                                ledger,
-                                debts,
-                                logger,
-                                sessionId,
-                                detail: {
-                                    why: verdict.why,
-                                    reason: policy.reason,
-                                    confirmation: verdict.confirmation,
-                                    evidence: Array.isArray(verdict.codeEvidence?.signals)
-                                        ? verdict.codeEvidence.signals
-                                        : [],
-                                },
-                            });
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.warn?.(`[${name}] 空转拦截记录写入失败（不影响拦截）: ${error?.message ?? error}`);
-                        }
-                        // ★★ task-175：**子代理**被空转拦截 ⇒ 给主代理留一条待通知。
-                        noteInterruptToRoot(sessionId, {
-                            check: IDLE_INTERRUPT_CHECK_ID,
-                            content: `空转被拦截：${verdict.why || '(无理由)'}`,
-                        });
-                        logger?.info?.('[空转哨兵] 命中：' + (verdict.why || '(无理由)')
-                            + '｜' + policy.reason
-                            + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
-                            + '｜' + IDLE_STOP_MESSAGE);
                     } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger?.debug?.('[空转哨兵] 判定失败（不影响回合）: ' + (error?.message ?? error));
+                        logger?.debug?.('[等你拍板] 判定失败（不影响回合）: ' + (error?.message ?? error));
                     }
                 })();
+
                 // ★★ 入口诊断（2026-11-06，临时）：证明这个处理器在**真机回合**里到底跑不跑。
                 //   如果连 `[enter]` 都不出现，说明事件根本没触发 —— 那么问题就不在承诺扫描逻辑里，
                 //   而在「这个事件在当前 DSH 版本下什么时候才发」。
