@@ -4,20 +4,65 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
-## 0.5.3 — 未发布（开发中 · 先记一条披露）
+## 0.5.3 — 2026-12-16
 
-> 这一版还在做（完成/范围变更要用户确认、恢复免确认）；完整条目由发版时补。这里先如实记一条**放宽了守卫**的事。
-> ★ 协调（R4-F4）：本段**不占正式版本号**（`package.json` 仍是 0.5.2）；发版 / 文案任务写 0.5.3 正式条目时把本节**合并**或改名成「开发中披露」，别并列两段 0.5.3。
+这一版的主轴：**目标的完成要你点头，恢复不用你点头**；另外把空转提醒、等待态、设置页文案和模型看到的使用说明一起修顺。
 
-### 披露：三处工具描述码点守卫 1000 → 1100（对齐权威尺子，客观上放宽了守卫）
+### 完成要你确认，恢复不用确认
 
-- **改了什么**：`test/goal-contract.test.mjs`、`test/tools.test.mjs`（t129）、`test/lane-evidence-template.test.mjs` 里三处 `≤1000` 的码点断言改成 `≤1100`。
-- **事实**：这**客观上放宽了守卫** —— 恢复后的 `goal_lifecycle` 描述是 **1078 码点**（> 旧 1000，≤ 1100）。
-- **依据**：权威尺子是 `test/tool-descriptions.test.mjs` 的 `MAX_CODEPOINTS = 1100`（自 `b2f8561` 起，早于 `991901a`）；上述三处是**陈旧副本**，对齐到权威尺子（与 t31 那次 1000 → 1100 同一方向），不是为了让新文案过关而临时抬尺。
-- **文字方向相反**：同一轮把 `goal_lifecycle` 的改动版（997 码点）恢复成用户确认过的原文 + 只保留 `complete requests closure` / `it closes for real only after the user confirms` 两处必要改动 ⇒ 1078 码点。
-- **全仓复查**：`test/` 里仍写 1000 的两处（`goal-item.test.mjs`、`lane-c1-accept-template.test.mjs`）量的都是 `goal_milestone`（807 码点），保留不动。
+- **模型说「做完了」只是「申请完成」**：目标仍是「进行中」，标成「等你确认完成」，等确认期间**自动续跑暂停**（不再一轮轮空跑、不烧 token），账本里也没有完成记录。你点确认（或在对话里明确说一句）之后才真的结案：状态变「已完成」、原生目标一并收尾、账本写完成记录（带「你是何时点的头」的凭据）。
+- **你说「还没完」** ⇒ 目标继续进行中、自动续跑恢复；想再收尾时，模型会按回执**重新挂一张确认卡**，你答完它再申请一次。
+- **只认你本人的明确答复**：确认必须对得上**这一次**申请、时刻必须是你**点卡或说话的那一刻**（旧卡、旧话不算数）；中文的疑问 / 反问不算点头（「做完了吗」「做完了没」「做完了吧」「可以收尾了吧」）；肯定词必须**就是整句话**——「完成了」「完成了。」「确认收尾」「收尾吧」「可以收尾了」算数，「完成了 README」「做完了这个文件」「完成了这个任务」这种汇报别的事不算。对话和卡用**同一把尺**。
+- **确认卡只认照抄的那一张**：卡面必须逐字带「要不要现在收尾」；别的卡（比如改范围的批准卡）上你的「确认」不算收尾点头。点卡时点选项的短字（「确认收尾」/「还没完」）或者点整行卡面文字都认；整行里只认插件自己写的那段说明原文，你自己打的「确认收尾 —— 但还有活没干完」不算点头（会给诊断）。回执里直接写明两个选项该填的字。
+- **恢复不用任何确认**（`restart`）：已结案的目标，模型调一次就回到「进行中」—— 没有批准卡、没有问句卡，**已打勾的里程碑/验收一条不丢**，账本留痕（谁、何时、为什么），原生目标一并重新激活。
 
-**English (for the record)**: three stale codepoint guards (`goal-contract`, `tools` t129, `lane-evidence-template`) were aligned from 1000 to 1100, the authoritative limit in `test/tool-descriptions.test.mjs` since `b2f8561`. This objectively loosened those guards: the restored `goal_lifecycle` description is 1078 codepoints. In the same round its wording was reverted to the user-confirmed original (plus only the two necessary `complete`/`restart` edits). The remaining 1000-codepoint guards measure `goal_milestone` (807) and are left untouched.
+### 其他改动
+
+- **空转提醒：第 2 轮固定给一句「发 ask 卡」的提示**。连着第 2 轮判空转时，模型会收到一句固定提醒——「【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:"ask") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。」它**不占**原来那几次提示的额度、不改原有提示与拦截条件，与档位无关；一串连续没进展只给一次，有进展清零、下一段重新给。新判定下它挂在第 2 条普通提示后面同一条送出；等待态不注入也不消耗额度。
+- **等待态认子代理的实时状态**：主会话名下还有子代理在跑（宿主实时的「正在运行」状态）⇒ 一直算等待（不判空转、不提示、不拦截），**不受原来「连续 12 轮 / 30 分钟」等待预算的限制**。只看实时运行状态、不看任务状态；只对主会话生效（团队成员自己的会话照常判空转）；读不到就当不算等待。原来「10 分钟内有派活类调用 ⇒ 等待」那条保持原样（仍受预算约束）。
+- **设置页「空转拦截」第一档改名**：由「第2/3轮提示，第4轮拦截」改为「**第3轮提示，第4轮拦截**」（老用户存过的选择读回来还是这一档，不会被悄悄换成默认档）；那一行说明末尾追加「第二轮会固定有一个发 ask 卡的提示。」。
+- **给模型看的使用说明换成英文确认稿**：四条主工具的说明重写为英文自然表述（是什么、何时用、边界），每条不超过 1100 码点；另加一段每轮都在场的系统提示「Goals and milestones」——什么时候该立目标、及时勾里程碑、完成要你确认、恢复不用你点头。
+- **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。
+- **冻结判据的模型复核能看到证据原文**：评审员现在拿到「这次提交的证据原文」和「同一验收条目最近几轮的评审记录」，并要求前后一致（上次判过、没有新证据不得无故改判不过；上次判不过、新证据直接回应了应改判过）。
+- **没有放宽的闸**：改范围 / 改验收 / 豁免验收仍要你确认；新增里程碑仍然不用你批准。
+
+### 如实披露：三处陈旧的码点守卫从 1000 对齐到 1100
+
+- 工具说明有码点上限。权威的尺子（主描述测试里的上限）是 1100，而另外三处测试还写着旧的 1000。恢复确认稿原文后的 `goal_lifecycle` 说明是 1078 码点，超过旧的 1000 ⇒ 把这三处陈旧副本对齐到 1100。**这客观上放宽了那三处守卫**，照实记在这里。
+- 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
+- 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
+
+验证口径：全量 3579 条测试全绿（0 失败）；其中收尾确认门的端到端用例 37 条；客户端产物与源码同步。
+
+## 0.5.3 — Closing needs your go-ahead; restarting does not
+
+The main theme of this release: **closing a goal needs your confirmation; restarting a closed one does not** — plus smoother idle reminders, waiting state, settings copy and model-facing instructions.
+
+### Closing needs your confirmation; restarting does not
+
+- **When the model says "done", it only requests closure**: the goal stays in progress, is marked as waiting for your confirmation and **automatic continuation pauses** (no more empty rounds, no more tokens burned); there is no completion record yet. Only after you confirm (click the confirmation card, or say so explicitly in chat) does it close for real: the state becomes complete, the native goal closes too, and the ledger writes a completion record carrying the moment you gave the go-ahead.
+- **If you say "not done yet"**, the goal stays in progress and automatic continuation resumes; when it is time to close again, the model hangs a fresh confirmation card and asks you once more.
+- **Only your own explicit answer counts**: the confirmation must belong to **this** request and be timestamped with **the moment you clicked or spoke** (old cards and old words do not count). Chinese questions and rhetorical questions do not count as a go-ahead ("做完了吗", "做完了没", "做完了吧", "可以收尾了吧"); the affirmative must **be the whole sentence** — "完成了", "完成了。", "确认收尾", "收尾吧", "可以收尾了" count; "完成了 README", "做完了这个文件", "完成了这个任务" (reporting something else) do not. Chat and card use the **same ruler**.
+- **Only the verbatim confirmation card counts**: its question must contain "要不要现在收尾" word for word; your "确认" on some other approval card (e.g. a scope-change card) is not a closing confirmation. Clicking a card option as the short label ("确认收尾" / "还没完") or as the whole card line both work; in a whole line only the plugin's own explanation text is recognised, and your own hedge such as "确认收尾 —— 但还有活没干完" does not count (a diagnostic is returned). The receipt spells out the two option labels.
+- **Restarting needs no confirmation at all** (`restart`): for a closed goal one call brings it back to in progress — no approval card, no question card, **not one checked milestone or acceptance item is lost**, the ledger records who/when/why, and the native goal is reactivated.
+
+### Other changes
+
+- **Idle reminder: a fixed "post an ask card" prompt in round 2**. On the second consecutive idle round the model gets a fixed reminder — "【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:\"ask\") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。" It does **not** consume the normal hint quota, leaves the existing hints and stop conditions unchanged, and is independent of the rhythm level; it is given once per stretch of no progress (reset when progress happens). With the new detection it rides along in the same message right after the 2nd normal hint; in the waiting state it is neither injected nor consumed.
+- **The waiting state now sees running sub-agents**: if the main session still has sub-agents running (the host's live "running" status), the guard stays in the waiting state (no idle verdict, no hint, no stop) and is **not limited by the previous "12 rounds / 30 minutes" waiting budget**. Only the live running status counts, not task status; only the main session is affected (team members' own sessions still judge idle normally); if the status cannot be read, it does not count as waiting. The original "team dispatch call within 10 minutes ⇒ waiting" rule is unchanged (still bounded by the budget).
+- **The first "idle intercept" level in settings is renamed**: from "第2/3轮提示，第4轮拦截" to "**第3轮提示，第4轮拦截**" (an existing stored choice still maps to this level, never silently switched to the default); its description now ends with "第二轮会固定有一个发 ask 卡的提示。".
+- **The instructions the model sees are rewritten in English**: the four main tool descriptions are rewritten as plain English (what it is, when to use it, limits), each within 1100 codepoints; a system-prompt section "Goals and milestones" is added, present every turn — when to declare a goal, to tick milestones right away, that closing needs your confirmation and restarting does not.
+- **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted.
+- **Model review of frozen criteria can see the submitted evidence**: the reviewer now receives the evidence text you submitted and the review records of recent rounds for the same acceptance item, and is asked to stay consistent (a criterion that passed is not flipped without new evidence; one that failed should flip when the new evidence answers it directly).
+- **What was not relaxed**: changing scope / acceptance / waiving acceptance still needs your confirmation; adding a milestone still needs no approval from you.
+
+### Full disclosure: three stale codepoint guards aligned from 1000 to 1100
+
+- Tool descriptions have a codepoint cap. The authoritative limit (in the main description test) is 1100, while three other tests still carried the old 1000. The restored confirmed wording of `goal_lifecycle` is 1078 codepoints, above the old 1000, so those three stale copies were aligned to 1100. **This objectively loosened those three guards**, recorded here as it happened.
+- In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
+- Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
+
+Verification: all 3579 tests green (0 failures), including 37 end-to-end cases for the closing-confirmation gate; the client artifact matches its source.
 
 ## 0.5.2 — 2026-12-13
 
