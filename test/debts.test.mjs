@@ -271,14 +271,23 @@ test('goal_complete：有未清欠账 → 拒绝，并逐条列出欠的是什�
 
 test('goal_complete：欠账清完 → 允许完成', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const declare = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
+  // ★★★ t32（高-1）：complete 要用户确认（没通道只申请完成、先挂着）⇒ 给「先申请、点头后才完成」的通道。
+  let __confirmN = 0;
+  const __confirm = async () => {
+    __confirmN += 1;
+    return __confirmN === 1
+      ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+      : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+  };
+  const declare = buildGoalToolDefinitions({ ledger, confirmCompletion: __confirm }).find((d) => d.name === 'goal_lifecycle');
   const owe = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
   const settle = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_note');
-  const complete = buildGoalToolDefinitions({ ledger }).find((d) => d.name === 'goal_lifecycle');
+  const complete = buildGoalToolDefinitions({ ledger, confirmCompletion: __confirm }).find((d) => d.name === 'goal_lifecycle');
   await declare.execute({ action: 'declare', objective: '做完欠账功能' }, EXEC);
   const created = await owe.execute({ action: 'add', type: 'promise', content: '补 README', evidence: 'docs/README.md' }, EXEC);
   await settle.execute({ action: 'settle', id: created.debtId, how: 'done' }, EXEC);
-  const done = await complete.execute({ action: 'complete', reason: '欠账都清了，可以收工' }, EXEC);
+  await complete.execute({ action: 'complete', reason: '欠账都清了，可以收工' }, EXEC);   // 申请完成
+  const done = await complete.execute({ action: 'complete', reason: '欠账都清了，可以收工' }, EXEC);   // 用户确认后
   assert.equal(done.ok, true);
   assert.equal(done.state, 'complete');
   assert.equal((await ledger.state('s1')).state, 'complete');

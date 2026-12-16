@@ -181,13 +181,16 @@ const MATRIX = [
     },
     {
         id: 'goal_lifecycle/complete/成功',
-        tool: 'goal_lifecycle', action: 'complete', path: '成功', env: 'default',
+        tool: 'goal_lifecycle', action: 'complete', path: '成功', env: 'confirmed',
         setup: [
             ['goal_lifecycle', {
                 action: 'declare', objective: '收尾那条路',
                 milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
             }],
             ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
+            // ★★★ t32（高-1）：没有确认通道只能「申请完成」（fail-closed）⇒ 先把申请挂出来，
+            //   再由本格的 complete 带着「用户已点头」的答复真的收尾。
+            ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
         ],
         args: { action: 'complete', reason: '收尾：验收条目都判完了' },
         expect: {
@@ -278,14 +281,15 @@ const MATRIX = [
     {
         // ★★★ 0.5.3（第二块）：**恢复**（免用户确认；已打勾的进度一条不丢）。
         id: 'goal_lifecycle/restart/成功',
-        tool: 'goal_lifecycle', action: 'restart', path: '成功', env: 'default',
+        tool: 'goal_lifecycle', action: 'restart', path: '成功', env: 'confirmed',
         setup: [
             ['goal_lifecycle', {
                 action: 'declare', objective: '收尾那条路',
                 milestones: [{ id: 'm1', title: '里程碑一', acceptance: [{ id: 'a1', claim: '第一条验收条目' }] }],
             }],
             ['goal_milestone', { action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }],
-            // ★ 先收尾（默认档位没有确认通道 ⇒ 走 0.5.2 的老口径），再恢复。
+            // ★ 先收尾（t32 高-1：第一次申请完成；第二次带用户已点头的答复 ⇒ 真的完成），再恢复。
+            ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
             ['goal_lifecycle', { action: 'complete', reason: '收尾：验收条目都判完了' }],
         ],
         args: { action: 'restart', reason: '还有活没干完，重新开工' },
@@ -819,7 +823,7 @@ function makeEnv(kind) {
         //   · 'pending-confirm' —— 还没有人答复 ⇒ 只发起申请（目标仍在进行中）；
         //   · 'declined'        —— 用户说还没完 ⇒ 目标继续进行中；
         //   · 'confirmed'       —— 用户点头了 ⇒ 真的收尾。
-        //   ★ 别的档位**不注入**这条通道 ⇒ 走 0.5.2 的老口径（没法问人时的兜底）。
+        //   ★ 别的档位**不注入**这条通道 ⇒ fail-closed：只能申请完成、目标先挂着等你（t32 高-1 起不再直接结案）。
         ...(['pending-confirm', 'declined', 'confirmed'].includes(kind)
             ? {
                 // ★★★ 第五轮（R4-F3）：approve / reject 都要晚于最近一次申请才作数 ⇒ 这里的答复时刻取

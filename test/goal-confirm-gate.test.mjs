@@ -134,6 +134,13 @@ async function declareAndAccept(env, sessionId) {
     return exec;
 }
 
+// ★★★ t32（高-1）：确认通道没接上时 complete 只申请完成（先挂着等你）——要造「已真正完成」的前置，
+//   必须给一条会点头的通道，并走「先申请 → 用户确认后再调一次」两步。
+const CONFIRM_YES = (request, n) => (n === 1
+    ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+    : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' });
+const CONFIRM_NEVER = () => ({ confirmed: false, rejected: false, at: 0, quote: '', question: '' });
+
 /** 账本里某一种 kind 的条数。 */
 async function countKind(ledger, sessionId, kind) {
     const entries = await ledger.history(sessionId);
@@ -145,10 +152,11 @@ async function countKind(ledger, sessionId, kind) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('★ 0.5.3 ①：恢复一个已完成的目标 —— 不需要批准卡、不需要问句卡，状态回到「进行中」', async () => {
-    const env = makeEnv();
+    const env = makeEnv({ confirm: CONFIRM_YES });
     const sessionId = 's-restart-basic';
     const exec = await declareAndAccept(env, sessionId);
-    // 先收尾（默认档位没有确认通道 ⇒ 走 0.5.2 的老口径）。
+    // 先收尾：申请完成 → 用户确认后再调一次（t32 起没有确认就不再直接结案）。
+    await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
     const closed = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
     assert.equal(closed.ok, true, '前置：先收尾');
     assert.equal((await env.ledger.state(sessionId)).state, 'complete', '前置：目标是「已完成」');
@@ -163,12 +171,13 @@ test('★ 0.5.3 ①：恢复一个已完成的目标 —— 不需要批准卡�
 });
 
 test('★ 0.5.3 ①：恢复**一条已打勾的都不丢**（账本是只追加的，恢复不改任何勾选）', async () => {
-    const env = makeEnv();
+    const env = makeEnv({ confirm: CONFIRM_YES });
     const sessionId = 's-restart-keeps';
     const exec = await declareAndAccept(env, sessionId);
     const before = await env.lifecycle.execute({ action: 'status' }, exec);
     assert.equal(before.doneCount, 1, '前置：那条验收已经打勾了');
 
+    await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
     await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
     await env.lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);
 
@@ -184,9 +193,10 @@ test('★ 0.5.3 ①：恢复**一条已打勾的都不丢**（账本是只追加
 });
 
 test('★ 0.5.3 ①：恢复**留痕**（谁在何时恢复）＋ **原生目标同步恢复**', async () => {
-    const env = makeEnv();
+    const env = makeEnv({ confirm: CONFIRM_YES });
     const sessionId = 's-restart-trace';
     const exec = await declareAndAccept(env, sessionId);
+    await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
     await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
     env.native.length = 0;
 
@@ -537,6 +547,55 @@ test('★ 0.5.3 ⑤：新增里程碑**仍然免批准**（0.5.2 已定，0.5.3 
 // 反证：把 0.5.3 的行为改回去 ⇒ 上面每一条都必须红
 // ═══════════════════════════════════════════════════════════════════════════
 
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ t32（高-1，用户 2026-12-16 拍板）：**确认通道没接上 / 问不到人 ⇒ fail-closed：先挂着等你**
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★ t32 高-1：确认通道没接上 ⇒ complete 只「申请完成」先挂着等你（fail-closed）——不写完成记录、原生不结掉、自动续跑暂停；通道可用且你确认后才完成', async () => {
+    const env = makeEnv({ confirm: 'none' });
+    const sessionId = 's-t32-no-channel';
+    const exec = await declareAndAccept(env, sessionId);
+    env.native.length = 0;
+
+    const asked = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(asked.ok, true, '★ 不是报错：回执要如实说明现在停在「申请完成」');
+    assert.equal(asked.status, 'pending_confirmation', '★★ 没通道 ⇒ 不许 ok/complete；只能是 pending_confirmation（先挂着等你）');
+    assert.equal(asked.awaitingConfirmation, true, '★ 回执标出「等你确认」');
+    assert.equal(asked.channelUnavailable, true, '★ 如实说：确认通道没接上（没法直接问你）');
+    assert.equal(asked.confirmed, false, '★ 不许假装用户点头了');
+    assert.equal((await env.ledger.state(sessionId)).state, 'active', '★★ 目标仍是「进行中」（不是已完成）');
+    assert.equal(await countKind(env.ledger, sessionId, 'complete'), 0, '★★ 不写完成记录');
+    assert.equal(env.native.some((one) => one.op === 'complete'), false, '★★ 原生目标不结掉');
+    assert.equal(await countKind(env.ledger, sessionId, 'complete-requested'), 1, '★ 留一条「申请完成」的记录');
+    const history = await env.ledger.history(sessionId);
+    assert.equal(waitingHumanOf(history).waiting, true, '★★ 自动续跑暂停（读侧 waiting=true）');
+    assert.equal(completionRequestOf(history).pending, true, '★ 最新完成申请是 pending');
+    const completeEntry = history.filter((one) => one?.kind === 'complete');
+    assert.equal(completeEntry.length, 0);
+
+    // ★ 对照：确认通道接上、用户点头后，再调一次 complete 才真的完成。
+    const env2 = makeEnv({ confirm: CONFIRM_YES });
+    const sid2 = 's-t32-with-channel';
+    const exec2 = await declareAndAccept(env2, sid2);
+    const first = await env2.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec2);
+    assert.equal(first.status, 'pending_confirmation', '★ 有通道、还没人答复 ⇒ 先申请');
+    const second = await env2.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec2);
+    assert.equal(second.status, 'ok', '★★ 用户确认后才真的完成');
+    assert.equal((await env2.ledger.state(sid2)).state, 'complete');
+});
+
+test('★★ t32 高-1：确认通道问不到人（抛错）⇒ 同样 fail-closed 先挂着等你（绝不当作批准）', async () => {
+    const env = makeEnv({ confirm: () => { throw new Error('通道挂了'); } });
+    const sessionId = 's-t32-channel-throws';
+    const exec = await declareAndAccept(env, sessionId);
+    const asked = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(asked.status, 'pending_confirmation', '★★ 问不到人 ⇒ 只能申请完成（先挂着）');
+    assert.equal(asked.channelUnavailable, true);
+    assert.equal((await env.ledger.state(sessionId)).state, 'active');
+    assert.equal(await countKind(env.ledger, sessionId, 'complete'), 0);
+    assert.equal(waitingHumanOf(await env.ledger.history(sessionId)).waiting, true);
+});
+
 test('★ 0.5.3 反证：把「完成要确认」改回去（complete 直接完成）⇒ ② ③ 两条必须红', async () => {
     // ★ 反证做法：把源码里「申请完成」那一格**换掉**（模拟有人把闸拆了），
     //   在**临时副本**里真跑一遍 —— 判据必须当场报出来（不是靠嘴说）。
@@ -555,8 +614,10 @@ test('★ 0.5.3 反证：把「完成要确认」改回去（complete 直接完�
         const source = fs.readFileSync(toolsPath, 'utf8');
         const block = /        const confirmationOutcome = await resolveCompletionConfirmation\(\{[\s\S]*?\n        \}\);/u;
         assert.ok(block.test(source), '★ 变异锚点必须存在（complete 里「申请完成」那一格）');
-        // ★ 变异：把确认那一格**换成「没有通道」**（= 0.5.2 的老行为：模型一调就完成）。
-        const mutated = source.replace(block, "        const confirmationOutcome = { kind: 'unavailable', confirmation: null };");
+        // ★ 变异（t32 高-1 起）：把确认那一格**换成「直接当作已确认」**（= 0.5.2 老行为 / 闸被拆掉：
+        //   模型一调就完成，不经用户点头）。注意：不能再拿 `{kind:'unavailable'}` 当变异 ——
+        //   现在 unavailable 也是 fail-closed（先挂着等你），不再直接结案。
+        const mutated = source.replace(block, "        const confirmationOutcome = { kind: 'confirmed', confirmation: { at: 1, quote: '（反证：闸被拆掉）', question: '要不要现在收尾' } };");
         assert.notEqual(mutated, source, '★ 变异必须真的改动源码（否则反证是假的）');
         fs.writeFileSync(toolsPath, mutated, 'utf8');
         // ★ 跑一遍「还没人答复就调 complete」—— 变异后**必须**变成「已完成」。
@@ -1917,14 +1978,17 @@ test('★ 真机修复 t23：restart 重同步成功返回 native.status="resync
         logger: SILENT,
         downgradeApproved: async () => false,
         userSpokeAtLookup: () => 0,
+        // t32 高-1：没接确认通道只会申请完成（先挂着等你）⇒ 这里要造「已真正完成」的前置，给一条会点头的通道。
+        confirmCompletion: CONFIRM_YES,
     });
     const skippedLifecycle = skippedDefs.find((one) => one.name === 'goal_lifecycle');
     const skippedMilestone = skippedDefs.find((one) => one.name === 'goal_milestone');
     const skipExec = { agent: { session: { id: 's-t23-skipped' } }, callId: 'c-skip' };
     await skippedLifecycle.execute({ action: 'declare', objective: '做完导出', milestones: [{ id: 'm1', title: 'M', acceptance: [{ id: 'a1', claim: 'A' }] }] }, skipExec);
     await skippedMilestone.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }, skipExec);
+    await skippedLifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, skipExec);
     const skipClosed = await skippedLifecycle.execute({ action: 'complete', reason: COMPLETE_REASON }, skipExec);
-    assert.equal(skipClosed.status, 'ok', '★ 无原生同步时 complete 仍 ok');
+    assert.equal(skipClosed.status, 'ok', '★ 无原生同步时 complete 仍 ok（用户确认后）');
     assert.equal(skipClosed.native.status, 'degraded', '★ 没接原生同步 ⇒ complete 的 native.status = degraded');
     assertMatchesSchema(skipClosed, skippedLifecycle.output.schema, 'value');
     const skipRestarted = await skippedLifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, skipExec);
@@ -1964,11 +2028,16 @@ test('★ 真机修复 t23 · 反证：把 resynced 从 native.status enum 拿�
             '  readState: async () => (phase === "" ? null : { phase, id: "g1", revision: 1 }),',
             '  complete: async () => { phase = "complete"; return { status: "completed", phase: "complete" }; },',
             '};',
-            'const defs = buildGoalToolDefinitions({ ledger, logger: { info(){}, warn(){}, debug(){}, error(){} }, nativeSync, downgradeApproved: async () => false, userSpokeAtLookup: () => 0 });',
+            'let confirmN = 0;',
+            'const confirmCompletion = async () => { confirmN += 1; return (confirmN === 1',
+            '  ? { confirmed: false, rejected: false, at: 0, quote: "", question: "" }',
+            '  : { confirmed: true, rejected: false, at: Date.now() + 60000, quote: "确认收尾", question: "要不要现在收尾" }); };',
+            'const defs = buildGoalToolDefinitions({ ledger, logger: { info(){}, warn(){}, debug(){}, error(){} }, nativeSync, downgradeApproved: async () => false, userSpokeAtLookup: () => 0, confirmCompletion });',
             "const lifecycle = defs.find((d) => d.name === 'goal_lifecycle'); const milestone = defs.find((d) => d.name === 'goal_milestone');",
             "const exec = { agent: { session: { id: 's-t23-mut' } }, callId: 'c' };",
             "await lifecycle.execute({ action: 'declare', objective: 'o', milestones: [{ id: 'm1', title: 'M', acceptance: [{ id: 'a1', claim: 'A' }] }] }, exec);",
             "await milestone.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', evidence: 'node --version' }, exec);",
+            "await lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);",
             "await lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);",
             "const restarted = await lifecycle.execute({ action: 'restart', reason: '还有活没干完，重新开工' }, exec);",
             'let schemaOk = true; let schemaError = "";',

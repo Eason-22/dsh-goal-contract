@@ -23,7 +23,6 @@ import {
   applyDrift,
   applyManualCheck,
   deriveAlignmentStatus,
-  foldLegacyTimeline,
   latestState,
   snapshotToStatus,
   stateAt,
@@ -144,13 +143,24 @@ test('状态机是纯函数：同输入同输出，且不改入参', () => {
   assert.equal(decided.manualChecks, 0);
 });
 
-test('stateAt / latestState / foldLegacyTimeline 与折叠规则一致', () => {
+// ★★ t32（低-8）：旧函数 foldLegacyTimeline（旧版检查点时间线折叠）仓内零调用，连同它的用例删掉。
+//   stateAt / latestState / EMPTY_ALIGNMENT_STATUS 仍是上游旧聚合实现的导出（只有测试直接用；
+//   mechanism-guards 白名单保留），不属于本次删除范围。
+test('stateAt / latestState 与折叠规则一致（不再有 foldLegacyTimeline 这条旧路）', () => {
   const events = [
     { type: 'alignment/baseline', seq: 1, data: { baseline: { revision: 1, goal: 'x', updatedAt: 1 } } },
     { type: 'alignment/drift', seq: 2, data: { reason: 'scope-expansion', description: 'd', at: 2 } },
     { type: 'alignment/decision', seq: 3, data: { driftSeq: 2, decision: 'approve', at: 3 } },
   ];
-  const timeline = foldLegacyTimeline(events);
+  // 直接按单步归约函数构造检查点（旧折叠器已删）。
+  const s1 = applyBaseline(EMPTY_ALIGNMENT_STATE, events[0].data.baseline, 1);
+  const s2 = applyDrift(s1, { reason: 'scope-expansion', description: 'd', at: 2 }, 2);
+  const s3 = applyDecision(s2, { driftSeq: 2, decision: 'approve', at: 3 }, 3);
+  const timeline = [
+    { visibleThroughSeq: 1, state: s1 },
+    { visibleThroughSeq: 2, state: s2 },
+    { visibleThroughSeq: 3, state: s3 },
+  ];
   assert.equal(timeline.length, 3);
   assert.equal(stateAt(timeline, 1).baseline.revision, 1);
   assert.equal(stateAt(timeline, 1).driftCount, 0);

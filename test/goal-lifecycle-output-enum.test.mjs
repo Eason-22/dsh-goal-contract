@@ -57,12 +57,24 @@ function makeEnv(kind) {
     };
     if (['native-record', 'confirm-pending', 'confirm-declined', 'confirm-confirmed'].includes(kind)) nativeSync = recording;
     if (kind === 'native-skipped') nativeSync = skipped;
+    // ★★★ t32（高-1）：没接确认通道时 complete 只申请完成（fail-closed：先挂着等你）。
+    //   非 confirm-* 档位给一条「第一次还没人答复 → 之后用户点头」的通道 ⇒ 这些用例的 complete
+    //   调两次（第一次申请、第二次已确认）；confirm-* 三档仍按原来的固定回话。
+    let autoConfirmN = 0;
+    const autoConfirm = async () => {
+        autoConfirmN += 1;
+        return autoConfirmN === 1
+            ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+            : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' };
+    };
+    const isConfirmKind = ['confirm-pending', 'confirm-declined', 'confirm-confirmed'].includes(kind);
     const defs = buildGoalToolDefinitions({
         ledger,
         logger: SILENT,
         ...(nativeSync ? { nativeSync } : {}),
         downgradeApproved: async () => false,
         userSpokeAtLookup: () => 0,
+        ...(!isConfirmKind ? { confirmCompletion: autoConfirm } : {}),
         ...(kind === 'confirm-pending' ? { confirmCompletion: async () => ({ confirmed: false, rejected: false, at: 0, quote: '', question: '' }) } : {}),
         ...(kind === 'confirm-declined' ? { confirmCompletion: async () => ({ confirmed: false, rejected: true, at: Date.now() + 60_000, quote: '还没完', question: '要收尾吗？' }) } : {}),
         ...(kind === 'confirm-confirmed' ? { confirmCompletion: async () => ({ confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '完成了', question: '要收尾吗？' }) } : {}),
@@ -148,16 +160,16 @@ test('★★ 真机修复 t23：goal_lifecycle 每条输出路径都过得了自
         ['complete-reject-short', 'native-record', [['goal_lifecycle', DECLARE, 'declare'], ['goal_lifecycle', { action: 'complete', reason: '短' }, 'complete-short']]],
         ['complete-reject-unfinished', 'native-record', [['goal_lifecycle', DECLARE, 'declare'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-unfinished']]],
         ['complete-ok-native-record', 'native-record', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-again']]],
-        ['complete-ok-native-skipped', 'native-skipped', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok']]],
-        ['complete-ok-no-native', 'none', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok']]],
+        ['complete-ok-native-skipped', 'native-skipped', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending-1'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok']]],
+        ['complete-ok-no-native', 'none', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending-1'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok']]],
         ['complete-pending', 'confirm-pending', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending-2']]],
         ['complete-declined', 'confirm-declined', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-declined']]],
         ['complete-confirmed', 'confirm-confirmed', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-confirmed']]],
         // ── restart 一路（★ 真机出事的那条路）──
         ['restart-no-goal', 'none', [['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-no-goal']]],
-        ['restart-resynced', 'native-record', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-after-complete'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-on-active']]],
-        ['restart-skipped', 'native-skipped', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-after-complete']]],
-        ['restart-no-native', 'none', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-after-complete']]],
+        ['restart-resynced', 'native-record', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending-1'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-after-complete'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-on-active']]],
+        ['restart-skipped', 'native-skipped', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending-1'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-after-complete']]],
+        ['restart-no-native', 'none', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending-1'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-ok'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-after-complete']]],
         ['restart-from-pending', 'confirm-pending', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-from-pending']]],
         ['restart-from-declined', 'confirm-declined', [['goal_lifecycle', DECLARE, 'declare'], ['goal_milestone', ACCEPT, 'accept'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-pending'], ['goal_lifecycle', { action: 'complete', reason: CLOSE_REASON }, 'complete-declined'], ['goal_lifecycle', { action: 'restart', reason: RESTART_REASON }, 'restart-from-declined']]],
         // ── status 一路 ──
@@ -219,8 +231,10 @@ test('★ 真机修复 t23：restart 重同步成功 ⇒ native.status=resynced�
     const exec = { agent: { session: { id: 't23-restart-semantics' } }, callId: 'c-sem' };
     await env.lifecycle.execute({ ...DECLARE }, exec);
     await env.milestone.execute({ ...ACCEPT }, exec);
+    const asked = await env.lifecycle.execute({ action: 'complete', reason: CLOSE_REASON }, exec);
+    assert.equal(asked.status, 'pending_confirmation', '★ t32 高-1：先申请完成（等你确认）');
     const closed = await env.lifecycle.execute({ action: 'complete', reason: CLOSE_REASON }, exec);
-    assert.equal(closed.status, 'ok', '★ 无确认通道的夹具：complete 走 0.5.2 兜底口径直接收尾');
+    assert.equal(closed.status, 'ok', '★ 用户确认后再调一次才真的收尾');
     assert.equal(closed.native.status, 'completed', '★ complete 一路：原生目标已结掉 ⇒ completed');
     assertMatchesSchema(closed, env.lifecycle.output.schema, 'value');
     env.nativeCalls.length = 0;

@@ -223,11 +223,13 @@ test('★★★ t24 反证：把 finished 改回旧公式（|| nativeDone || con
         fs.cpSync(path.join(ROOT, 'src'), path.join(tmp, 'src'), { recursive: true });
         const mutatedPath = path.join(tmp, 'src', 'client.js');
         const text = fs.readFileSync(mutatedPath, 'utf8');
-        const needle = 'const finished = ledgerKnown ? goalDone : (goalDone || nativeDone || contractCompleted);';
-        assert.ok(text.includes(needle), '★ 源码里要有 t24 的 finished 推导（测试锚点）');
+        const needle = 'const finished = ledgerKnown && goalDone;';
+        assert.ok(text.includes(needle), '★ 源码里要有 t24/t32 的 finished 推导（测试锚点）');
+        // ★★ t32（中-3）：旧兜底里的 contractCompleted 已删 ⇒ 变异体直接写出等价旧公式
+        //   `goalDone || nativeDone || (contractCompleted 看输入)`（模拟「账本未知也退回旧口径」）。
         fs.writeFileSync(
             mutatedPath,
-            text.replace(needle, 'const finished = goalDone || nativeDone || contractCompleted;'),
+            text.replace(needle, 'const finished = goalDone || nativeDone || (syncInfo !== null && syncInfo.contractCompleted === true);'),
             'utf8',
         );
         const mutated = await import(`${pathToFileURL(mutatedPath).href}?t24=${Date.now()}`);

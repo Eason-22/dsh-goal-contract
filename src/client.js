@@ -5424,7 +5424,9 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //       见 ledger.js 的 `reduceGoalState` / `waitingHumanOf` / `completionRequestOf`）；
     //     · 原生目标 / 「验收全勾完」**都不能再把 active 改写成已完成** ——
     //       0.5.3 起真正完成要用户确认（账本写 complete），那之前的任何状态都还是「进行中」；
-    //     · 账本状态**未知**（老调用方没传 goalState）才退回旧口径（看 nativeDone / contractCompleted）。
+    //     · 账本状态**未知**（调用方没传 goalState）⇒ **不判「已完成」**（t32 中-3：删掉「退回旧口径看
+    //       nativeDone / contractCompleted」的静默双轨兜底 —— 漏传 goalState 只会保守地不显示完成，
+    //       不会再冒称已完成；由 synced/lost 等其它态表达）。
     //   ★ contractPending：账本说 complete、可契约里还有没勾完的验收（收尾后又追加了里程碑）——
     //     此时不算「已完成」（task-16 那道「phase 是历史、契约是现在」的防线保留）。
     const contractPending = syncInfo !== null && syncInfo.contractPending === true;
@@ -5439,9 +5441,9 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     const nativePaused = nativeStateRaw === 'paused' || nativeStateRaw === 'blocked';
     // ★★ task-16 的「契约全做完」与 2026-11-23 的「原生目标收尾」都**不再是「已完成」的判据**：
     //   · 账本状态已知 ⇒ **只认账本**（上面 ledgerComplete）；
-    //   · 账本状态未知（老调用方 / 老夹具没传 goalState）⇒ 退回旧口径，保持兼容。
-    const contractCompleted = syncInfo !== null && syncInfo.contractCompleted === true;
-    const finished = ledgerKnown ? goalDone : (goalDone || nativeDone || contractCompleted);
+    //   · 账本状态未知（调用方没传 goalState）⇒ **不判已完成**（t32 中-3：去掉了
+    //     「看 nativeDone / contractCompleted 旧口径」的兜底 —— 之前它是静默双轨，漏传就回到 t24 判错的老路）。
+    const finished = ledgerKnown && goalDone;
     // ★★★ t24：**申请完成、等你确认**（pending_confirmation）—— 账本里有一条待你点头的完成申请。
     //   这时目标是「进行中」+ 自动续跑暂停（账本 waitingHumanOf.waiting=true）：
     //   既不是已完成（还没点确认），也不是推进中（停着等你）⇒ 单独一态「等你确认完成」。
@@ -5449,9 +5451,16 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 complete / restart 立刻不算 pending）。
     //   ★ entries 由调用方从状态载荷带进来（`state.entries` / 横幅取数那份）——
     //     页面刷新后照样从账本重放，不依赖任何内存态。
+    // ★★★ t32 中-4：**服务端全量权威标志优先** —— `completionPending` 由服务端按**全量账本**算好下发
+    //   （buildStatePayload 的 completionPending，来自 allEntries；不受回包只留最近 200 条的裁剪影响）。
+    //   只有老服务端没带这个布尔标志时，才退回扫调用方给的 entries（同一把尺 completionPendingHintOf）。
     const completionEntries = syncInfo !== null && Array.isArray(syncInfo.entries) ? syncInfo.entries : null;
-    const awaitingConfirmation = !finished && completionEntries !== null
-        && completionPendingHintOf(completionEntries) !== '';
+    const completionPendingFlag = syncInfo !== null && typeof syncInfo.completionPending === 'boolean'
+        ? syncInfo.completionPending
+        : null;
+    const awaitingConfirmation = !finished && (completionPendingFlag !== null
+        ? completionPendingFlag
+        : (completionEntries !== null && completionPendingHintOf(completionEntries) !== ''));
     // ★★★ t24：**原生目标已收尾、账本却说目标还在进行中**（错位：restart 没重同步成 / 别处把原生目标结了）。
     //   这时同步那条线其实已经走不动了（原生目标不会再往前推）—— 不能再说「已同步」，更不是「已完成」；
     //   如实报「同步丢了」（提示里本来就写着「可能被标成完成」—— 点两下重新同步把它补回来）。
@@ -6120,6 +6129,9 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
         const [contract, setContract] = useState(null);
         // ★ 账本条目（里程碑「已完成」靠它判定）—— 与主面板同一份数据。
         const [ledgerEntries, setLedgerEntries] = useState([]);
+        // ★★★ t32 中-4：服务端按**全量账本**算的「申请完成、等你确认」权威标志（不受 entries 裁剪影响）。
+        //   布尔 = 服务端给了权威值；null = 老服务端没这个字段 ⇒ 才退回扫 entries。
+        const [completionPending, setCompletionPending] = useState(null);
         // ★ 投影不可用（拿不到 `session.projections`）⇒ 界面显示「数据源不可用」。
         //   降级时**只 warn 一次**（模块级布尔量当闸），不刷屏、不重试。
         const [projectionUnavailable, setProjectionUnavailable] = useState(false);
@@ -6146,6 +6158,7 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
             // ★ 契约 + 账本条目：进度条按**面板同一口径**算里程碑完成度。
             setContract(isPlainObject(result.data?.contract) ? result.data.contract : null);
             setLedgerEntries(Array.isArray(result.data?.entries) ? result.data.entries : []);
+            setCompletionPending(typeof result.data?.completionPending === 'boolean' ? result.data.completionPending : null);
             // ★ 修订号变大 = **本会话**目标被调整过 → 弹浮窗（就在这条横幅旁边）。
             //   按 sessionId 各记各的：别的会话改目标，本会话不该弹。
             //   只有「本会话之前见过一个非 0 修订号」时才算「变大」，否则首次加载就误弹。
@@ -6252,6 +6265,7 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
                 //     盖下去会把刚取到的契约/账本打成空 ⇒ 界面显示成「没有目标」。
                 if (isPlainObject(view?.contract)) setContract(view.contract);
                 if (Array.isArray(view?.entries)) setLedgerEntries(view.entries);
+                if (typeof view?.completionPending === 'boolean') setCompletionPending(view.completionPending);
                 // ★★ 2026-11-22：里程碑证据被退回 → 弹一条**非阻断**浮窗（5 秒自动关）。
                 //   用户原话：「不要卡死，他也不要来烦我，我这边只要有浮窗提醒我有变化就可以了」。
                 //   ★ 首次只记基线、不弹（否则一进会话就弹历史记录）；
@@ -6322,6 +6336,8 @@ export function createGoalSyncButton(React, translate = null, ctx = null) {
             outcome: syncOutcome,
             nativeGoal,
             entries: ledgerEntries,
+            // ★★★ t32 中-4：服务端全量权威标志（有它就不扫可能被裁剪的 entries）。
+            ...(typeof completionPending === 'boolean' ? { completionPending } : {}),
             contractCompleted: contractCompletion.completed,
             // ★★ 2026-11-25（用户报障）：**当前契约还有没做完的验收**。
             //   用来压住「历史 phase 说完成」那种过判 —— 用户 goal_amend 换了一整套新
@@ -14182,6 +14198,8 @@ export function createGoalPanel(React) {
                 {
                     ...(syncNativeGoalKnown ? { nativeGoal: state.nativeGoal } : {}),
                     ...(Array.isArray(state?.entries) ? { entries: state.entries } : {}),
+                    // ★★★ t32 中-4：服务端全量权威标志（有它就不扫可能被裁剪的 entries）。
+                    ...(typeof state?.completionPending === 'boolean' ? { completionPending: state.completionPending } : {}),
                 },
             );
 
@@ -14602,9 +14620,11 @@ export function createGoalPanel(React) {
             const dashboardStatusText = goalStatus.text;
             // ★★★ 0.5.3（第二块）：**「等你确认完成」**那一句（模型申请了收尾、等你点头）。
             //   ★ 判据读账本里最新那条完成申请（面板只是读者，权威在账本条目上）。
-            const dashboardCompletionHint = completionPendingHintOf(
-                Array.isArray(state?.entries) ? state.entries : [],
-            );
+            //   ★★★ t32 中-4：优先用服务端按**全量账本**下发的 completionPending 权威标志
+            //     （entries 只留最近 200 条时也不会漏掉「停着等你」）；老服务端没带才退回扫 entries。
+            const dashboardCompletionHint = typeof state?.completionPending === 'boolean'
+                ? (state.completionPending ? COMPLETION_PENDING_HINT : '')
+                : completionPendingHintOf(Array.isArray(state?.entries) ? state.entries : []);
             // ★ 三列的数据**全部取自已有状态**（不另取数、不另发请求）。
             //   ★ 已结案的验收**不在待办里**（formatAcceptanceCounts 已把它们剔出去）。
             // ★★ UI-3（2026-11-26，用户报障：「验收条在卡片里正确显示了一遍，卡片外又整段

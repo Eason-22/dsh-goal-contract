@@ -127,6 +127,15 @@ function fakeAgents(rootIds = ['s1']) {
 
 /** 一次工具调用所属的会话（goalId = 会话 id）。 */
 const EXEC = { agent: { session: { id: 's1' } } };
+// ★★★ t32（高-1）：确认通道没接上时 complete 只申请完成（fail-closed：先挂着等你）。
+//   本文件这些用例测的是「完成以后」的别的事 ⇒ 给一条会点头的通道，并走「申请 → 再调一次（已确认）」两步。
+const CONFIRM_OK = async (request) => ({
+  confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' + String(request?.reason ?? ''),
+});
+const completeConfirmed = async (tool, args, exec) => {
+  await tool.execute(args, exec);      // 第一次：申请完成（写 pending 申请，等你确认）
+  return tool.execute(args, exec);      // 第二次：你点头后再调 ⇒ 才真的完成
+};
 
 test('四个工具都在，output 必须是 {schema, render}（裸 schema 会被宿主静默拒掉）', () => {
   const ledger = createLedger(memoryLedgerPort());
@@ -1298,7 +1307,7 @@ test('★ goal_complete：完成 → 账本多一条 complete 记录 + goals.com
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   assert.ok(completeTool, 'goal_complete 要在工具表里');
   assert.equal(GOAL_TOOL_NAMES.includes('goal_complete'), false, '★ goal_complete 已彻底下线（第十组：合并进 goal_lifecycle）');
@@ -1307,7 +1316,8 @@ test('★ goal_complete：完成 → 账本多一条 complete 记录 + goals.com
   // 声明时联动已经建好 / 改过原生目标 → 记下它**当下**的修订号（complete 要用它）。
   const revisionBefore = goals.current.revision;
 
-  const result = await completeTool.execute({ action: 'complete', reason: '面板做完了，验收全部通过', summary: '五个用例全绿' },
+  const result = await completeConfirmed(completeTool,
+    { action: 'complete', reason: '面板做完了，验收全部通过', summary: '五个用例全绿' },
     EXEC,
   );
   assert.equal(result.ok, true);
@@ -1346,7 +1356,7 @@ test('★ goal_complete：还没有目标 → 不调 goals.complete（如实说�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
 
   const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
@@ -1364,12 +1374,12 @@ test('★ goal_complete：重复完成 → 不重复调 goals.complete（也不�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
-  const first = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  const first = await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal(first.ok, true);
   const afterFirst = (await ledger.history('s1')).length;
 
@@ -1385,7 +1395,7 @@ test('★ goal_complete：reason 为空 → 拒绝，不写账本、不碰原生
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
@@ -1406,12 +1416,12 @@ test('★ goal_complete：原生目标服务不可用 → 照样记完成，但�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals: null, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
 
-  const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  const result = await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal(result.ok, true, '看板的完成记录照样写');
   assert.equal(result.state, 'complete');
   assert.equal(result.degraded, true, '原生侧失败必须标 degraded');
@@ -1426,13 +1436,13 @@ test('★ goal_complete：子代理会话 → 原生侧 skipped（如实说，�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(['root-1']), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const memberExec = { agent: { id: 'member-1' } };
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, memberExec);
 
-  const result = await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, memberExec);
+  const result = await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, memberExec);
   assert.equal(result.ok, true);
   assert.equal(result.native.status, 'skipped', '子代理会话不碰原生目标');
   assert.equal(result.native.reason, 'not-root-agent');
@@ -1449,12 +1459,12 @@ test('★ 重新开工：完成后 goal_lifecycle / goal_amend → 状态回到 
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals, agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   const amendTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板' }, EXEC);
-  await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal((await ledger.state('s1')).state, 'complete');
 
   // 重新开工 → 状态回到进行中，账本里**留了这条记录**。
@@ -1473,7 +1483,7 @@ test('★ 完成后闸判定不变：契约还在，allow 内的写操作照旧�
   const ledger = createLedger(memoryLedgerPort());
   const sync = createNativeGoalSync({ goals: fakeGoals(), agents: fakeAgents(), enabled: true });
   const definitions = buildGoalToolDefinitions({
-    downgradeApproved: async () => true, ledger, nativeSync: sync });
+    downgradeApproved: async () => true, ledger, nativeSync: sync, confirmCompletion: CONFIRM_OK });
   const completeTool = definitions.find((definition) => definition.name === 'goal_lifecycle');
   const declareTool = definitions.find((d) => d.name === 'goal_lifecycle');
   await declareTool.execute({ action: 'declare', objective: '做目标面板', allow: ['C:/work/src/**'], deny: ['C:/work/dist/**'] },
@@ -1487,7 +1497,7 @@ test('★ 完成后闸判定不变：契约还在，allow 内的写操作照旧�
   });
   assert.equal(evaluateAction({ contract: contractBefore, action }).verdict, 'ok', '完成前：allow 内放行');
 
-  await completeTool.execute({ action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
+  await completeConfirmed(completeTool, { action: 'complete', reason: '做完了，验收全部通过' }, EXEC);
   assert.equal((await ledger.state('s1')).state, 'complete', '状态是已完成');
 
   // ★ 完成后：契约四段一个字没改 → 闸的输入没变 → 判定也不变（照旧放行）。

@@ -524,11 +524,20 @@ test('★★ t9 F-I：重复 declare 只带 objective → deny / allow / 验收�
 
 test('★★ t11 F-K：内容一字未改的重复 declare → 硬拒；已完成的目标不会被重开成 active', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true });
+  // ★★★ t32（高-1）：complete 要用户确认（没通道只申请完成、先挂着）⇒ 给一条「先申请、点头后才完成」的通道。
+  let __confirmN = 0;
+  const __confirm = async () => {
+    __confirmN += 1;
+    return __confirmN === 1
+      ? { confirmed: false, rejected: false, at: 0, quote: '', question: '' }
+      : { confirmed: true, rejected: false, at: Date.now() + 60_000, quote: '确认收尾', question: '要不要现在收尾？' };
+  };
+  const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true, confirmCompletion: __confirm });
   const declare = toolOf(defs, 'goal_lifecycle');
   const complete = toolOf(defs, 'goal_lifecycle');
   const declared = await declare.execute({ action: 'declare', objective: '把面板做完', acceptance: ['跑通测试'] }, EXEC);
   assert.equal(declared.ok, true, `首次声明必须成功（实际：${declared.message}）`);
+  await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);
   const done = await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);
   assert.equal(done.ok, true, `标完成必须成功（实际：${done.message}）`);
   assert.equal((await ledger.state(EXEC.agent.session.id)).state, 'complete', '★ 先确认目标确实已完成');

@@ -508,6 +508,13 @@ function idleV2ActionPairs(round, kind) {
     for (const call of calls) {
         const callId = String(call?.callId ?? '');
         if (callId === '') continue;
+        // ★★★ t32 / F3（t30 复审）：**派活类工具不进层3「同一动作→同一观察 / 同一报错」的证据**。
+        //   派活在推进口径里算「新派活 = 有推进」（advance=true），但层3 不看推进标记 ——
+        //   不跳过的话，反复用同一个派活工具（同名同参同结果）第 1 次就可能被层3 判空转；
+        //   而它没有子代理 running 时又不再算等待 ⇒ 单纯派活会被误报成空转。
+        //   ⇒ 跳过派活类（含宿主自带的 subagent 入口）。真实重复的非派活动作照常走层3。
+        const callName = String(call?.name ?? '');
+        if (idleV2IsDispatchTool(callName) || callName === 'subagent' || callName.endsWith('_subagent')) continue;
         const result = results.find((r) => String(r?.callId ?? '') === callId);
         if (!result) continue;
         const sig = kind === 'error' ? idleV2ErrorSignature(result) : idleV2ResultFingerprint(result?.text ?? '');

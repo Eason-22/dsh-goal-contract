@@ -10442,8 +10442,10 @@ downgradeApproved = null,
      *   「完成是不是需要有用户的确认才可以呢？否则的话就先暂停？」
      *
      * ★ 四种情形（**唯一一份口径**，别在别处再判一遍）：
-     *   ① 宿主没接确认通道 ⇒ `{kind:'unavailable'}` ⇒ 老口径直接收尾
-     *      （**没法问人时的兜底，不是放宽闸**：真机上 index.js 一定接得上）；
+     *   ① 宿主没接确认通道 / 问不到人 ⇒ **不能问你 ⇒ 先挂着等你（fail-closed）**：
+     *      与「还没人答复」走同一条路（`{kind:'pending', channelUnavailable:true}`）——
+     *      只写「申请完成（等你确认）」、目标仍是进行中、自动续跑暂停、不写完成记录、原生不结掉。
+     *      ★ t32（高-1）起**没有**「问不了就直接收尾」那条路；
      *   ② 用户点头了 ⇒ `{kind:'confirmed', confirmation:{at,quote,question}}` ⇒ 真的收尾；
      *   ③ 用户说还没完 ⇒ `{kind:'declined'}` ⇒ 目标**继续进行中**（自动续跑恢复）；
      *   ④ 还没有人答复 ⇒ `{kind:'pending'}` ⇒ **只发起申请**：目标仍是「进行中」，
@@ -10459,7 +10461,12 @@ downgradeApproved = null,
      * @returns {Promise<{kind: string, at?: number, quote?: string, confirmation?: any}>}
      */
     const resolveCompletionConfirmation = async ({ goalId, exec, reason, summary, by, channel }) => {
-        if (typeof channel !== 'function') return { kind: 'unavailable', confirmation: null };
+        // ★★★ t32（高-1，用户 2026-12-16 拍板）：**问不了你 ⇒ 目标先挂着等你（fail-closed）**。
+        //   以前宿主没接确认通道（channel 不是函数）⇒ 直接按 0.5.2 老口径收尾（没经你点头就结案）。
+        //   现在不再有那条路：没法问人只是「这一格拿不到答复」⇒ 照「还没人答复」处理
+        //   ⇒ 只写「申请完成（等你确认）」、目标仍是进行中、自动续跑暂停、不写完成记录、原生不结掉；
+        //   等你确认了（通道可用 / 你在对话里明确点头）再调 complete 才真的完成。
+        const channelAvailable = typeof channel === 'function';
         let request = null;
         try {
             request = completionRequestOf(await ledger.history(goalId));
@@ -10469,17 +10476,21 @@ downgradeApproved = null,
             request = null;
         }
         let verdict = null;
-        try {
-            verdict = await channel({
-                goalId,
-                sessionId: String(exec?.agent?.session?.id ?? ''),
-                reason,
-                summary,
-            });
-        } catch (error) {
-            // degrade: 问不到用户 ⇒ 当「还没答复」（绝不当作批准）
-            logger?.warn?.(`[dsh-goal-contract] 问「完成确认」失败（按还没答复处理）: ${error?.message ?? error}`);
-            verdict = null;
+        let channelFailed = false;
+        if (channelAvailable) {
+            try {
+                verdict = await channel({
+                    goalId,
+                    sessionId: String(exec?.agent?.session?.id ?? ''),
+                    reason,
+                    summary,
+                });
+            } catch (error) {
+                // degrade: 问不到用户 ⇒ 当「还没答复」（绝不当作批准）；t32 起也如实标成 channelUnavailable
+                logger?.warn?.(`[dsh-goal-contract] 问「完成确认」失败（按还没答复处理）: ${error?.message ?? error}`);
+                verdict = null;
+                channelFailed = true;
+            }
         }
         // ★★★ 0.5.3 第二轮修复 ①：**approve 必须与「这一次申请」绑定** ——
         //   只有**已经存在一条 pending 的完成申请**时，这次的 approve 才算数。
@@ -10562,7 +10573,14 @@ downgradeApproved = null,
         const diagnostic = verdict?.confirmed !== true && verdict?.rejected !== true
             ? String(verdict?.diagnostic ?? '')
             : '';
-        return { kind: 'pending', at, quote: String(verdict?.quote ?? ''), diagnostic };
+        return {
+            kind: 'pending',
+            at,
+            quote: String(verdict?.quote ?? ''),
+            diagnostic,
+            // ★★★ t32：确认通道没接上 / 问不了人 ⇒ 也走这一条（fail-closed：先挂着等你）。
+            channelUnavailable: !channelAvailable || channelFailed,
+        };
     };
 
     const handleComplete = async (args = {}, exec = {}, action = 'complete') => {
@@ -10823,8 +10841,8 @@ downgradeApproved = null,
         //   「完成是不是需要有用户的确认才可以呢？否则的话就先暂停？」
         //
         // ★ 口径只有一份（在 {@link resolveCompletionConfirmation} 里）：
-        //   ① 宿主没接确认通道 ⇒ 老口径直接收尾（**没法问人时的兜底，不是放宽闸**：
-        //      真机上 index.js 一定接得上；单测 / 老接线才走这一支）。
+        //   ① 宿主没接确认通道 / 问不到人 ⇒ **先挂着等你（fail-closed）**：与「还没人答复」同一条路
+        //      （t32 高-1 起不再直接结案；只申请完成、等你确认）。
         //   ② 用户点头了 ⇒ **真的收尾**（下面原路走，账本写 kind='complete'）。
         //   ③ 用户说还没完 ⇒ 目标**继续进行中**（自动续跑恢复）。
         //   ④ 还没有人答复 ⇒ **只发起申请**：目标仍是「进行中」，标成「等你确认完成」，
@@ -10874,6 +10892,7 @@ downgradeApproved = null,
             };
         }
         if (confirmationOutcome.kind === 'pending') {
+            const channelUnavailable = confirmationOutcome.channelUnavailable === true;
             return {
                 ok: true,
                 status: 'pending_confirmation',
@@ -10885,7 +10904,11 @@ downgradeApproved = null,
                 confirmationRequested: true,
                 confirmed: false,
                 confirmationAt: 0,
-                message: `「${reason}」—— 但收尾要用户点头，所以现在只是「申请完成」。`
+                ...(channelUnavailable ? { channelUnavailable: true } : {}),
+                message: (channelUnavailable
+                    ? `「${reason}」—— 但收尾要用户点头，而现在**没法直接问你**（宿主没接上完成确认通道）⇒ **目标先挂着等你，不结案**（fail-closed）。`
+                        + '这不是完成：没有写完成记录、原生目标不会结掉。'
+                    : `「${reason}」—— 但收尾要用户点头，所以现在只是「申请完成」。`)
                     + '目标状态仍是「进行中」，已标成「等你确认完成」，**自动续跑暂停**（不再一轮轮空跑、不烧 token）。'
                     + `\n下一步：调 goal_ask(action:"ask") 把下面这张卡**照抄**挂给用户（卡面与两个选项逐字照抄）：\n${COMPLETION_CONFIRM_CARD_TEXT}`
                     // ★★★ 0.5.3 第六轮（· R5-A）：两个选项的**字**直接写出来（从 COMPLETION_CONFIRM_OPTION_APPROVE / _REJECT 取）——

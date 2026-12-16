@@ -241,8 +241,11 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     },
     {
         file: 'src/upstream/alignment-state.js',
-        names: ['stateAt', 'EMPTY_ALIGNMENT_STATUS', 'foldLegacyTimeline', 'latestState'],
-        why: '上游对齐状态的旧聚合实现：真机不再调用，只有测试在用；清理归「旧死代码」单',
+        // ★★ t32（低-8）：零调用的旧折叠器 foldLegacyTimeline 已删。它的单步归约函数（applyBaseline/applyDrift/
+        //   applyDecision/applyManualCheck）原本只被它和测试调用 ⇒ 现在对生产代码零引用、只有测试与上游旧聚合
+        //   直接用；它们保留（上游对齐状态仍是既有模块），在此逐条登记「只被测试引用、不属于等待/完成判定」。
+        names: ['stateAt', 'EMPTY_ALIGNMENT_STATUS', 'latestState', 'applyBaseline', 'applyDrift', 'applyDecision', 'applyManualCheck'],
+        why: '上游对齐状态的旧聚合实现（foldLegacyTimeline 已删；这几个单步归约只被测试直接用）：真机不再调用；清理归「旧死代码」单',
     },
     {
         file: 'src/upstream/drift-card.js',

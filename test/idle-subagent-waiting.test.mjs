@@ -518,12 +518,17 @@ test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但
         const rows = [];
         for (let turnNo = 1; turnNo <= 4; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            // ★ 每一轮都调「团队派活类」工具（同名同参同结果）。
-            //   旧逻辑：最近窗口内有派活调用 ⇒ 层1 waiting ⇒ 不判空转、不给提示。
-            //   t28：等待只认宿主运行态；这里 runningSubagents=0 ⇒ 不等待 ⇒ 层3「同一动作→同一观察 4 次」命中。
+            // ★ 每一轮都调「团队派活类」工具（同名同参同结果）—— 旧逻辑：最近窗口内有派活调用
+            //   ⇒ 层1 waiting ⇒ 不判空转、不给提示；t28：等待只认宿主运行态，这里 runningSubagents=0 ⇒ 不等待。
             runtime.onToolCall(
                 { sessionId: 's1', name: 'agent_teams_create_task', args: { title: '派活' } },
                 { content: '已创建任务 t1' },
+            );
+            // ★ 同时有真实重复的非派活动作（同名同参同结果读同一文件）⇒ 层3「同一动作→同一观察 4 次」命中。
+            //   （F3：派活类工具本身不进层3 证据，所以这里靠非派活动作触发空转。）
+            runtime.onToolCall(
+                { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
+                { content: '文件内容：42 行' },
             );
             const decision = runtime.onTurnEnd(
                 { sessionId: 's1', turn: { id: String(turnNo) } },
@@ -543,9 +548,54 @@ test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但
         assert.notEqual(last.action, 'continue', '★★ 不再空等：按档位给出提示');
         assert.ok(last.text.length > 0, '★★ 这一轮就该有提示文案，不是白等一轮');
         assert.ok(rows.every((r) => r.verdict !== 'waiting' && r.layer !== 1), '★★ 四轮里没有一轮是等待态');
-        // 审计文件里也不许出现旧证据措辞。
-        const raw = JSON.stringify(readIdleAudit(dir));
+        // ★★ t32 / F2（t30 复审）：审计是**异步**落盘的 —— 必须先 flush，再断言真的读到了审计行且不含旧措辞。
+        await runtime.flushAudit();
+        const idleLines = readIdleAudit(dir).filter((line) => line.kind === 'idle');
+        assert.ok(idleLines.length >= 4, '★★ 审计必须真的读得到（先 flush 再断言，避免空断言）：' + idleLines.length);
+        const raw = JSON.stringify(idleLines);
+        assert.ok(raw.includes('同一动作→同一观察'), '★★ 审计里确实有层3 的证据（证明读到的是这一次判定的行）');
         assert.ok(!raw.includes('派活类调用'), '★★ 审计 evidence 不许再出现「最近 N 分钟内有团队派活类调用」');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('★★ t32 / F3（t30 复审）：反复用同一个派活类工具（同名同参同结果）⇒ 不进层3 空转证据，不判空转（只提示/拦截方向也不许误报）', async () => {
+    const { createDetectRuntime } = await import('../src/detect-runtime.js');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-t32-f3-'));
+    const logger = { debug() {}, info() {}, warn() {}, error() {} };
+    const runtime = createDetectRuntime({
+        stateDir: dir,
+        mode: 'active',
+        now: () => 1_700_000_000_000,
+        logger,
+        rhythm: 'r3-hint2-stop5',
+        idleEnabled: true,
+    });
+    try {
+        const rows = [];
+        for (let turnNo = 1; turnNo <= 5; turnNo += 1) {
+            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
+            // ★ 只有派活类工具：同名同参同结果，每轮都调（旧层3 不看推进标记 ⇒ 第 4 轮会判 idle/hint）。
+            runtime.onToolCall(
+                { sessionId: 's1', name: 'agent_teams_create_task', args: { title: '派活' } },
+                { content: '已创建任务 t1' },
+            );
+            const decision = runtime.onTurnEnd(
+                { sessionId: 's1', turn: { id: String(turnNo) } },
+                { runningSubagents: 0 },
+            );
+            rows.push({
+                verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                layer: Number(decision?.idle?.verdict?.layer ?? 0),
+                text: String(decision?.text ?? ''),
+            });
+        }
+        for (const row of rows) {
+            assert.notEqual(row.verdict, 'waiting', '★ 没人 running ⇒ 不等待');
+            assert.notEqual(row.verdict, 'idle', '★★ F3：重复派活不许被层3 判成空转：' + JSON.stringify(rows));
+            assert.equal(row.text, '', '★ 也不许产出任何空转提示');
+        }
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

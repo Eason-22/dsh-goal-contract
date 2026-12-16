@@ -55,6 +55,7 @@ import {
     //     想把体积再压下去只有两条路：**降条数**（`entryLimit`，跨会话差异大，单一固定值难兼顾）
     //     或**条目瘦身**（去掉大字段）—— 改这个常量的注释/名字都不算，别拿「200 条」当体积承诺。
     PANEL_ENTRY_LIMIT,
+    completionRequestOf,
     reduceGoalState,
     serviceOf,
 } from './ledger.js';
@@ -3436,6 +3437,12 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
             : null,
         // ★ 看板目标状态（进行中 / 已完成 / 已暂停）：账本归约 + 原生侧反向同步。
         goalStatus: buildGoalStatus(goalStatus),
+        // ★★★ t32 中-4：「申请完成、等你确认」的**服务端全量权威标志**（布尔）。
+        //   ★ 从**全量** allEntries（按全量账本归约，不受面板只回最近 200 条的裁剪影响）算，
+        //     与 ledger.completionRequestOf 同一把尺（最新一条完成申请是 pending ⇒ true）。
+        //   ★ 客户端（按钮 awaiting 态 / 面板「等你确认完成」那句）优先读它；
+        //     老服务端没这个字段时客户端才退回扫 entries（可能被裁剪）。
+        completionPending: completionRequestOf(allEntries).pending === true,
         // ★ 来源信息（会话 id → { role, label, parentLabel }）：
         //   面板据此把**主代理 / 子代理分层**显示（子代理缩进 + 标注「属于：xxx」）。
         sources: buildSources(sources),
