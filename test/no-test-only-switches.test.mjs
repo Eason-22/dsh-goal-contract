@@ -152,13 +152,6 @@ const FORBIDDEN_SWITCHES = Object.freeze([
  */
 const ALLOWLIST = Object.freeze([
     {
-        file: 'idle-guard.test.mjs',
-        name: 'logModuleLoader',
-        kind: 'failure',
-        why: '生产里写入口模块加载不到 = 装了坏包 / 文件被删；本机跑不出来，只能注入。'
-            + '该注入只用来构造「写入口不可用」这个失败面（同块里有 Promise.reject）。',
-    },
-    {
         file: 'sentinel-message-state.test.mjs',
         name: 'logModuleLoader',
         kind: 'failure',
@@ -273,7 +266,7 @@ test('★★ 反证：这道守卫真的能抓到违规（不是摆设）', () =
     // ★ 喂三种「应该被抓到」的写法。
     const cases = [
         ['idleOptions', 'const rt = makeRuntime({ idleEnabled: true, idleOptions: { requireFullWindow: false } });'],
-        ['logModuleLoader', 'readIdleWindowRounds(sid, { logModuleLoader: () => import("../src/state-route.js") });'],
+        ['logModuleLoader', 'createDetectRuntime({ stateDir: dir, logModuleLoader: () => import("../src/state-route.js") });'],
         ['removeFile', 'pruneLedgerShards(dir, { removeFile: (f) => fs.rmSync(f) });'],
     ];
     for (const [name, line] of cases) {

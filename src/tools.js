@@ -13514,6 +13514,14 @@ export function createNoteService({
  *   或 ③ `rubric` 非空**且**它不是「迁移出来的 legacy 条目」。
  *   legacy 条目（`checks=[]` + `judge=model` + `rubric` 就是那句 claim 的迁移件）⇒ 走 0.4.0 老路。
  *
+ * ★★ t35（中-5，一次性迁移的老路径）：**何时不可达 / 何时可删** ——
+ *   · **「没有 legacyId 的条目走不到老路」**：新形状条目一律有 `checks` 或
+ *     `judge∈{machine,human}` ⇒ 走冻结判据；只有**从 0.4.0 迁过来**的条目
+ *     （带 `legacyId`，或 `rubric` 就是它那句 claim）才落到老路。
+ *   · **写侧**已经**拒**老形状（{@link legacyAcceptanceShapeProblem}）⇒
+ *     **迁完之后不会再产生新的 legacy 条目** ⇒ 老条目清空（迁移计数为 0）时，
+ *     这一段连同「legacy 条目 ⇒ 走 0.4.0 老路」那条分支**即可删**。
+ *
  * @param {any} entry 一条验收条目。
  * @returns {boolean}
  */

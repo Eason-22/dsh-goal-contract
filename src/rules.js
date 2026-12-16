@@ -2665,6 +2665,16 @@ export function migrateAcceptanceToMilestones(contract) {
  *   ★ 顺序与条数一个都不少（逐条 1:1 投影）—— 消费点按序号取叶子（如 milestone.list），
  *     少一条就会张冠李戴。
  *
+ * ★★ t35（中-5 / 低-7，一次性迁移的老路径）：**何时不可达 / 何时可删** ——
+ *   · **「没有 legacyId 的条目走不到 0.4.0 老路」**：新形状条目自带 `checks` /
+ *     `judge` ⇒ 走冻结判据；只有**从 0.4.0 迁过来**的条目（`legacyId` 非空，
+ *     或 `rubric` 就是它那句 claim）才落到老路（见 `src/tools.js` 的 `isFrozenJudgmentEntry`）。
+ *   · **写侧已经拒老形状**（{@link legacyAcceptanceShapeProblem}）⇒ 迁完之后
+ *     **不会再产生新的 legacy 条目** ⇒ 老条目清空（迁移计数为 0）时，
+ *     这一层投影连同「legacy 条目 ⇒ 走 0.4.0 老路」那条分支**即可删**。
+ *   · ★ `legacyId` 的作用只有一个：**回溯**（把新条目对回老 id）—— 它**不是**判据，
+ *     老条目迁完之后它也只是个纪念；老 id 全都能对上之后，这一项也就可以不再写了。
+ *
  * @param {any} contract 新形状（或老形状）的契约。
  * @returns {Array<{title: string, trigger: string, milestones: any[]}>}
  */

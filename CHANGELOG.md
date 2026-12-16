@@ -16,6 +16,14 @@
 - **确认卡只认照抄的那一张**：卡面必须逐字带「要不要现在收尾」；别的卡（比如改范围的批准卡）上你的「确认」不算收尾点头。点卡时点选项的短字（「确认收尾」/「还没完」）或者点整行卡面文字都认；整行里只认插件自己写的那段说明原文，你自己打的「确认收尾 —— 但还有活没干完」不算点头（会给诊断）。回执里直接写明两个选项该填的字。
 - **恢复不用任何确认**（`restart`）：已结案的目标，模型调一次就回到「进行中」—— 没有批准卡、没有问句卡，**已打勾的里程碑/验收一条不丢**，账本留痕（谁、何时、为什么），原生目标一并重新激活。
 
+### 老判定已下架：只剩一套判定
+
+- **以前有两套判定（新的 / 老的），现在只有一套**。老判定那整套（调模型复核、结构判据、三轮语义窗口、代码层证据、盲测自检、自动核对）**已经删掉**，连设置页里那张能切档位的「检测器」卡也一起删了 —— 没有第二档可选，也没有任何入口能把它选回去。
+- **判据改成四层确定性判定**（层1 等待态：只认宿主给的子代理运行状态 / 层2 终态：里程碑全做完 / 层3 证据式重复 / 层4 多窗口燃烧率），**不调模型、不猜**；外加一条消息生命周期判定（那句话这一轮没被处理就提醒一次）。提示与拦截的**节奏**没变：仍是四档可选、默认「第 3/4 轮提示、第 5 轮拦截」、停止仍要四个条件同时成立。
+- **你机器上以前留下的旧配置自动迁移**：那份带 `mode` 的 `sentinel/config.json` 在读的时候就把 `mode` 去掉、其余字段原样保留（幂等、不读坏；坏文件原样不动）。以前存过的节奏档位**照旧生效**（包括那个改过名的老档位，读回来不落错档）。
+- **判定的审计换了地方**：现在每次判定写在插件状态目录下的 `sentinel/audit.jsonl`（一轮两行：消息 + 空转），老判定那份 `idle-audit.jsonl` 不再产出。
+- **「轮次控制 / 自动续跑 / 空转拦截只有你能关」这句话没丢** —— 它仍在设置页底部，只是不再挂在任何一张可切换的卡上。
+
 ### 其他改动
 
 - **空转提醒：第 2 轮固定给一句「发 ask 卡」的提示**。连着第 2 轮判空转时，模型会收到一句固定提醒——「【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:"ask") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。」它**不占**原来那几次提示的额度、不改原有提示与拦截条件，与档位无关；一串连续没进展只给一次，有进展清零、下一段重新给。新判定下它挂在第 2 条普通提示后面同一条送出；等待态不注入也不消耗额度。
@@ -35,7 +43,7 @@
 - 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
 - 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
 
-验证口径：全量 3599 条测试全绿（0 失败）；其中收尾确认门相关用例 41 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 9 条；客户端产物与源码同步。
+验证口径：全量 **3492** 条测试全绿（0 失败）；其中收尾确认门相关用例 **42** 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 **10** 条、老判定复辟必红 **5** 条；客户端产物与源码同步。
 
 ## 0.5.3 — Closing needs your go-ahead; restarting does not (English)
 
@@ -48,6 +56,14 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - **Only your own explicit answer counts**: the confirmation must belong to **this** request and be timestamped with **the moment you clicked or spoke** (old cards and old words do not count). Chinese questions and rhetorical questions do not count as a go-ahead ("做完了吗", "做完了没", "做完了吧", "可以收尾了吧"); the affirmative must **be the whole sentence** — "完成了", "完成了。", "确认收尾", "收尾吧", "可以收尾了" count; "完成了 README", "做完了这个文件", "完成了这个任务" (reporting something else) do not. Chat and card use the **same ruler**.
 - **Only the verbatim confirmation card counts**: its question must contain "要不要现在收尾" word for word; your "确认" on some other approval card (e.g. a scope-change card) is not a closing confirmation. Clicking a card option as the short label ("确认收尾" / "还没完") or as the whole card line both work; in a whole line only the plugin's own explanation text is recognised, and your own hedge such as "确认收尾 —— 但还有活没干完" does not count (a diagnostic is returned). The receipt spells out the two option labels.
 - **Restarting needs no confirmation at all** (`restart`): for a closed goal one call brings it back to in progress — no approval card, no question card, **not one checked milestone or acceptance item is lost**, the ledger records who/when/why, and the native goal is reactivated.
+
+### The legacy verdicts are retired: one set of verdicts only
+
+- **There used to be two sets of verdicts (new / legacy); now there is one.** The whole legacy engine (model re-checking, structural judging, the three-round semantic window, code-level evidence, the blind self-test, the automatic completion check) is **gone**, and so is the settings card that used to switch between them — there is no second tier to pick and no entry point left that could bring it back.
+- **The judgement is now four deterministic layers** (layer 1 waiting — only the host's live sub-agent running status; layer 2 terminal — every milestone done; layer 3 evidence-based repetition; layer 4 multi-window burn rate), **no model, no guessing**; on top of that sits a message-lifecycle check (one reminder when your message was not handled this round). The **rhythm** is unchanged: four levels, the default "remind on rounds 3/4, intercept on round 5", and the stop still needs all four conditions at once.
+- **An old configuration on your machine is migrated automatically**: the `sentinel/config.json` that still carries a `mode` field loses that field on read and keeps everything else as-is (idempotent, never corrupts the file; a broken file is left untouched). A rhythm level you picked earlier **still applies** — including the one that was renamed (it does not silently land on a different level).
+- **The judgement audit moved**: every verdict is now written to `sentinel/audit.jsonl` in the plugin's state directory (two lines per turn: message + idle); the legacy `idle-audit.jsonl` is no longer produced.
+- **"Round control / auto-continue / idle intercept are yours alone to turn off"** did not go away — it is still at the bottom of the settings page, just no longer hanging off a card that could be switched.
 
 ### Other changes
 
@@ -68,7 +84,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
 - Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
 
-Verification: all 3599 tests green (0 failures), including 41 cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle` and 9 sync-button state guard cases; the client artifact matches its source.
+Verification: all **3492** tests green (0 failures), including **42** cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle`, **10** sync-button state guard cases and **5** "the legacy verdicts must not come back" cases; the client artifact matches its source.
 
 ## 0.5.2 — 2026-12-13
 

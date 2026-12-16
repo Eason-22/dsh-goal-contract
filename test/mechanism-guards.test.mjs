@@ -160,11 +160,6 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '可证伪预检的类别/示例文案：真机预检走 acceptancePrecheck 主入口，这两个只被测试直接读；清理归「旧死代码」单',
     },
     {
-        file: 'src/auto-check.js',
-        names: ['formatAutoCheckNotice'],
-        why: '自动检查提醒文案：真机提醒走 buildAutoCheckNotice 的封装，这个格式化函数只被测试直接调；清理归「旧死代码」单',
-    },
-    {
         file: 'src/client.js',
         names: [
             'EXEC_DOC_MISSING_TITLE', 'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
@@ -195,8 +190,9 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     },
     {
         file: 'src/idle-guard.js',
-        names: ['formatIdleBlindTable'],
-        why: '空转盲区表格渲染：真机注入走另一份文案，这个表格只被测试（与发布自查脚本）直接读；清理归「旧死代码」单',
+        names: ['idleAskCardText'],
+        why: '第2轮固定提示的正文取用器：生产路径（decideIdleAction）自己按两条尺子算，'
+            + '这个包装只被测试直接读；随节奏层一起留着（清理归「旧死代码」单）',
     },
     {
         file: 'src/index.js',
@@ -228,14 +224,6 @@ const TEST_ONLY_WHITELIST = Object.freeze([
             'classifyToolCall', 'RECALL_CUE_KINDS',
         ],
         why: '规则面留下的旧判定函数：真机走新版检测器，这些只被测试直接读；清理归「旧死代码」单',
-    },
-    {
-        file: 'src/auto-check.js',
-        // ★★ t34：老判定（legacy）已下架 ⇒ 自动核对（老引擎的判据之一）**不再接线**；
-        //   这两个导出现在只有测试在用（生产代码零调用点）。
-        //   ⇒ 逐条登记「只被测试引用」；清理归「删老引擎」那一单（t35）。
-        names: ['runAutoCheck', 'applyAutoCheckToMilestones'],
-        why: '老判定的自动核对实现：老判定已下架 ⇒ 真机不再调用，只有测试在用；清理归「删老引擎」单',
     },
     {
         file: 'src/shortfall.js',

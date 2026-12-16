@@ -182,12 +182,12 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-// ★★★ t34：老判定（legacy）已下架 ⇒ 这里只留**还在用**的那几样：
+// ★★★ t34/t35：老判定（legacy）已下架 ⇒ 这里只留**还在用**的那几样：
 //   `disarmNativeGoal`（等你拍板 / 新判定的空转拦截都要暂停原生目标）、
 //   `takeIdleNotice`（取「下一轮开头念的那句」）、`IDLE_STOP_MESSAGE`（空转暂停提示的原文）。
-//   老引擎那几样（`judgeIdleTurn` / `decideIdleAction` / `idleAskCardText` / `readIdleWindowRounds`
-//   / `runIdleBlindSelfTest` / `getIdleEnabled` / `IDLE_ASK_CARD_ROUND`）**不再接线**，
-//   它们的实现留给「删老引擎」那一单收尾。
+//   ★ t35：老引擎那几样（`judgeIdleTurn` / `structuralIdleVerdict` / `readIdleWindowRounds`
+//   / `judgeIdleWindow` / `idleCodeEvidence` / `runIdleBlindSelfTest` …）**已经删掉**（src/idle-guard.js
+//   现在只剩节奏层 + 暂停动作）；判定只剩新判定那一条（src/detect-runtime.js）。
 import { disarmNativeGoal, takeIdleNotice, IDLE_STOP_MESSAGE } from './idle-guard.js';
 
 /**
@@ -231,8 +231,8 @@ export const GOAL_DEBUG_ENABLED = (() => {
     const raw = String(process.env.DSH_GOAL_DEBUG ?? '').trim().toLowerCase();
     return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
 })();
-// ★★★ t34：老判定已下架 ⇒ 自动核对（`auto-check.js`）**不再接线**（它只服务老引擎的判定）；
-//   它的实现与用例留给「删老引擎」那一单收尾。
+// ★★★ t35：老判定已下架 ⇒ 自动核对（`auto-check.js`，老引擎的判据之一）**整个模块已删**
+//   （它只服务老引擎的判定；新判定那条路不用它）。
 import {
     // ★ 2026-11-28：文本重复被拦下时写一条「异常提醒」——
     //   用户原话「代码原本的设计是拦截了要暴露在前端」，而 steer 发的是
@@ -581,7 +581,7 @@ export const PROMISE_DECLARE_EVERY_TURN_REMINDER = '★ 用户说过「以后要
 const pendingCompanionState = new Map();
 /** 只留最近这些会话的状态（别让长跑的宿主把内存撑起来）。 */
 const PENDING_COMPANION_STATE_MAX = 200;
-/** 抽取模型那一问的硬超时（毫秒）—— 与 idle-guard 的 IDLE_JUDGE_TIMEOUT_MS 同一档。 */
+/** 抽取模型那一问的硬超时（毫秒）—— 20 秒这一档（老引擎那一档常量随老引擎一起删了）。 */
 export const PENDING_JUDGE_TIMEOUT_MS = 20000;
 /** 抽取模型那一问最多要几个 token（判据很短，够用）。 */
 const PENDING_JUDGE_MAX_TOKENS = 512;
@@ -996,6 +996,12 @@ export function readPendingSettle(stateDir, sessionId, options = {}) {
 
 /**
  * 从**老单文件**里取某个会话的桶（迁移兼容；老文件**不删**）。
+ *
+ * ★★ t35（低-7）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：新分片目录里已经有这个会话的桶 ⇒ 这条老路**不再被读**
+ *     （新格式优先）；老文件**不存在** ⇒ 读不到，直接空桶。
+ *   · **何时可删**：等所有还在用老单文件的机器都迁完（分片里都有那份），
+ *     这一段连同老文件的读取一起删；**老文件不要删**（那是用户的结算记录）。
  *
  * @param {string} stateDir 插件状态目录。
  * @param {string} sessionId 会话 id。
@@ -4223,6 +4229,12 @@ export function stateDirPath() {
 
 /**
  * 旧的状态目录：`~/.dsh/storages/dsh-goal-board`（**只读**）。
+ *
+ * ★★ t35（低-7，一次性迁移的老路径）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：新目录 `~/.dsh/storages/dsh-goal-contract` 一旦存在，
+ *     这条分支就**永远走不到**（见 {@link resolveReadStateDir} 的三条分支：显式 > 新 > 旧）；
+ *   · **何时可删**：等**所有**还在用旧目录的机器都迁完（新目录已建、旧目录不再被读），
+ *     这一段连同 {@link migrateLegacyStateDir} 一起删；老目录里的文件**不要删**（用户的账本在那儿）。
  * @returns {string}
  */
 export function legacyStateDirPath() {
@@ -4288,6 +4300,12 @@ export function resolveReadStateDir(stateDir, { logger = console } = {}) {
  *   （半份目录会让下一次启动以为「已经迁过了」，那才是真的丢数据）。
  *
  * ★ 只在「新目录还不存在、旧目录还在」时做一次；之后每次启动都跳过。
+ *
+ * ★★ t35（低-7）：**何时不可达 / 何时可删** ——
+ *   · **不可达条件**：新目录存在 ⇒ 直接 `new-exists` 返回（这一步永远不再发生）；
+ *     旧目录不存在 ⇒ `no-legacy` 返回（**新装的机器永远走不到**）。
+ *   · **何时可删**：等**所有**还在用旧目录的机器都迁完（新目录已建好），
+ *     这一段连同 {@link legacyStateDirPath} 一起删；**老目录里的文件不要删**（用户的账本在那儿）。
  *
  * @param {{logger?: any}} [options]
  * @returns {{copied: boolean, reason: string, from: string, to: string}}
@@ -9218,7 +9236,8 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     /**
      * 待答问题清单 → 空转哨兵要的那种形状（`{ id, status, question }`）。
      *
-     * ★ 哨兵只认 `status === 'pending'`（见 idle-guard.js 的 structuralIdleVerdict）；
+     * ★ 哨兵只认 `status === 'pending'`（见 idle-v2.js 的层 1 等待态口径；
+     *   老引擎那条结构判据随老引擎一起删了）。
      *   投影里那条的 id 是 callId —— 就用它当 id。
      *
      * @param {string} sessionId 会话 id。

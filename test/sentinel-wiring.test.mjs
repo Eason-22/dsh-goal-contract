@@ -430,11 +430,11 @@ test('④ 终态：里程碑全部完成 ⇒ 判 terminal，不判空转、不�
 });
 
 // ══ ⑤ 既有功能回归（真跑既有用例）════════════════════════════════════════
-test('⑤ 回归：等你拍板 / autoCheck / native goal / stuck / shortfall 五份既有用例仍全绿', () => {
+test('⑤ 回归：等你拍板 / native goal / stuck / shortfall 四份既有用例仍全绿', () => {
     const root = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
     const files = [
         'test/ledger-waiting-human.test.mjs',
-        'test/auto-check.test.mjs',
+        // ★★★ t35：老判定（legacy）已下架 ⇒ `auto-check.test.mjs`（自动核对 = 老引擎的判据之一）随老引擎一起删。
         'test/native-complete-gate.test.mjs',
         'test/stuck-wiring.test.mjs',
         'test/shortfall-wiring.test.mjs',

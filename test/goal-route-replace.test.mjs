@@ -1,5 +1,5 @@
 /**
- * ★ t31：goal_route 的第六个动作 `replace`（**整段替换**目标文字）。
+ * ★ t31：旧路由闸 的第六个动作 `replace`（**整段替换**目标文字）。
  *
  * 与 append 的区别只有一个字，但差一个字就是差一整个语义：
  *   append = 目标末尾**追加**一段（原有目标一个字都不改）；
@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 
-test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段替换，目标就是 replaceText（不是拼接），修订号 +1', async () => {
+test('★★ t31 旧路由闸 replace：有契约 + 有待处理路由 → 整段替换，目标就是 replaceText（不是拼接），修订号 +1', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
@@ -56,7 +56,7 @@ test('★★ t31 goal_route replace：有契约 + 有待处理路由 → 整段�
   assert.match(String(replaced?.message ?? ''), /修订/u, '★ message 要说旧目标没丢、账本里可查回');
 });
 
-test('★★ t31 goal_route replace：replaceText 为空 → 当场拒，账本一条 amend 都不许多', async () => {
+test('★★ t31 旧路由闸 replace：replaceText 为空 → 当场拒，账本一条 amend 都不许多', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
@@ -85,7 +85,7 @@ test('★★ t31 goal_route replace：replaceText 为空 → 当场拒，账本�
   );
 });
 
-test('★★ t31 goal_route replace：这个会话还没有目标契约 → 当场拒，账本一个字都不写', async () => {
+test('★★ t31 旧路由闸 replace：这个会话还没有目标契约 → 当场拒，账本一个字都不写', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
@@ -100,7 +100,7 @@ test('★★ t31 goal_route replace：这个会话还没有目标契约 → 当�
   assert.equal((await ledger.history('s-t33')).length, 0, '★ 被拒的调用不许写账本');
 });
 
-test('★★ t31 goal_route replace：旧目标没丢 —— 账本那条 amend 的 from 仍是旧目标全文', async () => {
+test('★★ t31 旧路由闸 replace：旧目标没丢 —— 账本那条 amend 的 from 仍是旧目标全文', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({
     ledger,
@@ -133,12 +133,12 @@ test('★★ t31 goal_route replace：旧目标没丢 —— 账本那条 amend 
   assert.equal(amend?.to?.objective, '新目标全文', '★ to 里是新目标');
 });
 
-test('★★ t31 goal_route replace：tool schema 里**不再有** replace / replaceText（整段替换归 goal_lifecycle(action:"amend")）', async () => {
+test('★★ t31 旧路由闸 replace：tool schema 里**不再有** replace / replaceText（整段替换归 goal_lifecycle(action:"amend")）', async () => {
   const ledger = createLedger(memoryLedgerPort());
   const defs = buildGoalToolDefinitions({ ledger });
   const tool = defs.find((one) => one.name === 'goal_lifecycle');
   const actions = tool?.parameters?.properties?.action?.enum ?? [];
-  // ★★★ v5（0.5.0）/ P3-1：**replace 动作已下线**（老 goal_route 的第六个动作）。
+  // ★★★ v5（0.5.0）/ P3-1：**replace 动作已下线**（老 旧路由闸 的第六个动作）。
   //   整段替换目标现在走 **goal_lifecycle(action:"amend") + objective**（那才是现在真正对外的入口）。
   assert.ok(!actions.includes('replace'), '★ action 的 enum 不许再有 replace');
   assert.equal(

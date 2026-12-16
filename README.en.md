@@ -39,15 +39,17 @@ Loops and consecutive tool failures are **hard blocks**: they really stop you �
 
 Several rounds on the same problem with no progress: it stops and reports the way you configured, or researches first and then reports. Running out of rounds is only a **soft hint** — one reminder, no block.
 
-There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". When the unfinished milestones left either all need your decision or are all done — and the last round is still waiting for you (or there are pending questions you haven't answered) — it judges "idle" and **parks the goal** until you come back, instead of burning tokens for nothing. Three consecutive rounds with no new progress at all (no new milestone ticked, no new pending question, no new write) counts as idle too.
+There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". It judges idleness from **four deterministic layers** — waiting (a subagent is still running), terminal (everything is done — that is wrapping up, not idleness), evidence-based repetition (the same action over and over, the same error over and over, talking to yourself, ping-ponging between two actions) and a multi-window burn rate (too many rounds with no progress). It also watches the **message lifecycle**: if your message was not handled this round, you get one reminder. When the guard judges "idle" it **parks the goal** until you come back, instead of burning tokens for nothing.
 
-★ The guard judges in **two layers**: first **structurally** (milestone progress + pending questions + the last round's text); when the structure points to idle, the model gets the last word. When the structure says "there's still work", it also runs a **window judgment over the last 3 rounds** (the three rounds say the same core thing, and the last two produced no forward progress). If the model is unavailable, times out, or returns something that isn't JSON, it is judged "**not idle**" every time (better to miss than to stop wrongly — a wrong stop kills a session that is still working).
+★ The guard is **four deterministic layers** (cheapest first, the first hit wins, **no model, no guessing**): layer 1 **waiting** (only the host's own "a subagent is still running" signal), layer 2 **terminal** (every milestone is done — that is "wrapping up", **not** idleness), layer 3 **evidence-based repetition** (same action → same observation 4 times / same action → same error 3 times / 3 rounds of talking to yourself / 6 switches between two actions), layer 4 **multi-window burn rate** (the share of no-progress rounds in the long window is over the threshold **and** the most recent round still shows no progress). On top of that there is a **message lifecycle** check: if the user's message was **not handled** this round (not answered, no successful tool, no question asked), one reminder is produced.
+
+★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: it is delivered on the **2nd consecutive idle round** (with the default level that is the 4th round, riding along with the 2nd normal hint in one single injection).
 
 ★ **Rhythm**: with the default level, the 3rd consecutive idle round gets **one hint**, the 4th gets **a second hint**, and the 5th **parks the goal** until you are back; after a block it can block **at most once every 8 rounds**. The level is configurable on the panel's "Settings" page (see "The 'Idle intercept' row on the panel" at the end of the "Configuration options" section).
 
 ★ One more thing is **fixed**: on the **2nd consecutive idle round** the model always gets one prompt telling it to **post an ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer) — measured with the **same ruler as the normal hints above** (with the default level that is the 4th round, and it rides along with the 2nd normal hint in one single injection). It does **not** depend on the level (all four levels get it) and it is given **once per streak** — when the streak breaks, the next streak gets it again.
 
-★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: with the new detection it is delivered on the **2nd consecutive idle round**; with the old detection it is delivered on the **2nd round without progress** — and that counter spends its first round establishing the baseline ⇒ it actually lands on the **3rd** round.
+★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: it is delivered on the **2nd consecutive idle round** (with the default level that is the 4th round, riding along with the 2nd normal hint in one single injection).
 
 ★ Known edge: the "hint on round 3, block on round 4" level has only **one** normal hint — in the common case the fixed ask-card prompt rides along with that **first** normal hint; it is only **not delivered when it happens to land on the block round** (the normal hint was already used up and that round is the block).
 
@@ -305,7 +307,7 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 | Extraction model (routing / cards) | **Empty** | Falls back to heuristics when unset; everything still works |
 | Native goal sync | **Off** | Kept inside this plugin's own panel; the host's official goal is untouched |
 | Idle intercept | **On** (fail-open) | Unreadable config still counts as on; only you can turn it off |
-| Detector | **active** (new verdicts) | Can be switched back to the legacy verdicts |
+| Detector | **the new verdicts** (the only ones) | The legacy verdicts were retired in 0.5.3 — there is no second tier to pick |
 | Per-class injection switches | Per the v5 disposition table | Kept classes default to `true`; removed classes are not in the table at all |
 
 ## What you see when a check can't be ticked
@@ -322,25 +324,16 @@ When an acceptance is rejected, the panel's "what to do next" column gives every
 - Categories and next steps come from the **same source as the server** (11 categories × 3 actions = 33 identical entries).
 - At declaration time you also get a **falsifiable preflight**: a criterion that bundles several things, one written as an implementation detail, or one that cannot be proven is called out on the spot with a concrete rewrite — **advice only, it never blocks you**.
 
-## The "Detector" switch in settings
+## The detector (one set of verdicts)
 
-Settings has a **"检测器" (Detector) card**, alongside the reviewer / extraction model / round control cards:
+Settings **no longer has** the "检测器" (Detector) card — since 0.5.3 the legacy verdicts are retired, so there is no tier left to switch to:
 
-- it shows the current mode — **新判定** (new) or **老判定** (legacy) — with a one-line explanation;
-- one button switches between them (written to disk **before** it takes effect, and it survives a restart);
-- **only you can turn it off** — there is no automatic switch or auto-disable anywhere in the code;
-- when a switch fails it says why (cross-origin / illegal mode / write failure / unreachable) and says "this switch did not take effect" rather than pretending to have succeeded.
+- **one set of verdicts** (the new ones): message handling and idleness are judged by it, and it is the only source of reminders and intercepts;
+- the whole legacy engine (model judging / structural judging / semantic window / code-level evidence) is **gone** — there is no entry point left that could bring it back;
+- an old configuration left on your machine (the `sentinel/config.json` that still carries a `mode` field) is **migrated automatically**: the `mode` field is dropped on read and everything else is kept as-is (idempotent, never corrupts the file);
+- **round control / auto-continue / idle intercept are still yours alone** to turn off — the model has no switch (that sentence is still at the bottom of the settings page).
 
-## Falling back to the old detection
-
-The new rules are the default, but **falling back is available whenever you want it, and reversible**:
-
-1. Settings → the "检测器" card → click `切到老判定`;
-2. it takes effect immediately and **survives a restart** (the mode is written to the plugin's own state directory);
-3. while in legacy mode the new detector **only records an audit trail and injects nothing** — the old prompts behave as before;
-4. click `切到新判定` whenever you want the new behaviour back.
-
-In both modes **at most one source injects at a time** — the new and old reminders never both land in the same turn.
+★ The **rhythm** (how many reminders, which round intercepts) is still **your** choice: the "强制打断" group in the settings page offers four tiers, the default being "remind on rounds 3/4, intercept on round 5".
 
 ## Deviation records (the official exit when the criterion itself is wrong)
 
@@ -401,7 +394,7 @@ You can check it on a real machine: after creating or changing a goal, the `maxG
 In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it; in round 2 there is always a fixed prompt that asks the model to post an ask card).
 
 - **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
-- **Dropdown on the right**: four round-based levels — "**Hint on round 3, block on round 4**", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the semantic window is always the last 3 rounds).
+- **Dropdown on the right**: four round-based levels — "**Hint on round 3, block on round 4**", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the verdict comes from the four deterministic layers).
 - **The fixed round-2 prompt**: whatever level you pick, the **2nd round without progress** always gets one prompt telling the model to post an **ask card** with `goal_ask` when it needs your decision (asking in plain text never gets an answer), to do the other things that do not need your decision first, and to stop and wait rather than marking the goal as done. It is given **once per streak of rounds without progress** — any progress resets the streak and the next streak gets it again. Round 2 does **not** run the normal hints of the four levels above (those start at the level's own round: the default level starts at round 3, and so does the "hint on round 3" level).
 
 ### Forced interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
@@ -432,7 +425,7 @@ The two groups' **config keys, panel location and default models never overwrite
 | **Automatic goal-card extraction** | Strict JSON: only `quote` / `hint` / `near` / `conf` are accepted | No — which acceptance item it hangs on is decided by fixed rules in code | **No card, no queue entry**; the previous card is kept |
 | **"Did this answer a pending question?"** | Strict JSON: one verdict per pending question | No — code writes the settlement according to its verdict | **Nothing is withdrawn**; the model is merely prompted to withdraw it itself |
 | **Round control · semantic judgement of the soft hint** | Strict JSON: one "does this count as not meeting the goal" per utterance | No — a keyword list and the model are two channels; the model only supplies the signal | Degrades to **keyword mode** |
-| **Idle-sentinel verdict** | Strict JSON | No — the structural check goes first, and if the model says "not idle" the model is obeyed | fail-open: the round is let through as **"not idle"** |
+| **Idle-sentinel verdict** | — (no model involved: the four layers are deterministic) | No | fail-open: a layer that cannot be judged lets the round through as **"not idle"** |
 
 **What the model has to do** (these four apply to extraction only):
 

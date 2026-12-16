@@ -577,8 +577,8 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
 //   1. 人类回合 + conf≥0.6 + near 空/未命中 → 生成一条「待处理路由」；
 //   2. 低置信 / near 命中 → **不生成**（不拦；否则每轮都弹，闸变成噪音）；
 //   3. 有待处理路由时，有副作用的工具被拦，提示含「用户原话 + 验收条清单 + 三选项」；
-//   4. 只读工具与 goal_route 本身**不拦**；
-//   5. goal_route 三个 action 都走得通（append 只追加 / queue 写队列 / skip 须理由）；
+//   4. 只读工具与 旧路由闸 本身**不拦**；
+//   5. 旧路由闸 三个 action 都走得通（append 只追加 / queue 写队列 / skip 须理由）；
 //   6. skip 缺 reason → 直接拒绝并说明；填了才放行，理由进账本；
 //   7. append 只在人类回合允许（自动续轮里调它被拒并说明原因）；
 //   8. 选完任一项 → 待处理路由清除，后续调用恢复正常（不会卡死）；
@@ -752,7 +752,7 @@ test('★★ 目标路由闸：near 命中验收条 → 不生成待处理路由
     }
 });
 
-test('★★ 目标路由闸：只读工具与 goal_route 本身**不拦**（模型要先看清情况，出口不能堵）', async () => {
+test('★★ 目标路由闸：只读工具与 旧路由闸 本身**不拦**（模型要先看清情况，出口不能堵）', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },
     });
@@ -767,7 +767,7 @@ test('★★ 目标路由闸：只读工具与 goal_route 本身**不拦**（模
     }
 });
 
-// ── ② goal_route 三个 action ────────────────────────────────────────────
+// ── ② 旧路由闸 三个 action ────────────────────────────────────────────
 
 test('★★ 目标路由闸 append：objective **只追加**（原有文字一个字都不改），并记一条 amend + route', async () => {
     const ctx = await routeBoot({
@@ -877,7 +877,7 @@ test('★★ 目标路由闸：非人类回合（自动续轮）调 goal_lifecyc
             { agent: { session: { id: 'session-route-gate-0001' } } },
             async () => ({ messages: [routeInjectedMessage()] }),
         );
-        // ★ v5 / P3-1：路由工具（goal_route）已下线 ⇒ 它那条「非人类回合不许改目标」的
+        // ★ v5 / P3-1：路由工具（旧路由闸）已下线 ⇒ 它那条「非人类回合不许改目标」的
         //   工具级检查**随之下线**；改目标只剩 goal_lifecycle(action:'amend') 一条路，
         //   而它由**变更闸**管 —— 闸对「自动续轮 / 成员会话」是**豁免**的
         //   （授权来源是它接到的任务，不是「人说一句话」）。
@@ -919,7 +919,7 @@ test('★★ 目标路由闸：选完任一项 → 待处理路由清除（路�
     }
 });
 
-test('★★ 目标路由闸兜底：模型这一轮没调 goal_route → 下一轮自动按 queue 处理（不许卡死）', async () => {
+test('★★ 目标路由闸兜底：模型这一轮没调 旧路由闸 → 下一轮自动按 queue 处理（不许卡死）', async () => {
     const ctx = await routeBoot({
         extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },
     });
@@ -927,7 +927,7 @@ test('★★ 目标路由闸兜底：模型这一轮没调 goal_route → 下一
         await routeSpeak(ctx.handlers, '顺便把 README 也更新一下', 'm-1', 1);
         const blocked = await routeCall(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
         assert.equal(blocked, undefined, '★ 路由闸不再拦：还没处理之前也放行（只记一笔，轮末按 queue 处理）');
-        // 模型这一轮直接结束（没调 goal_route）→ 下一轮是自动续轮。
+        // 模型这一轮直接结束（没调 旧路由闸）→ 下一轮是自动续轮。
         // ★ t3：**「下一轮」用宿主回合号表达**（turn 1 → 2）——
         //   换轮的权威信号是 `payload.turn`；注入消息的 id 在同一回合内每个模型步都会变，
         //   拿它判「换轮」正是「有闸无出口」的根因。
@@ -987,7 +987,7 @@ test('★★ 目标路由闸 isHumanTurnMessages：真人发话 = 人类回合�
     );
 });
 
-test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行只读的与 goal_route', () => {
+test('★★ 目标路由闸 isRouteBlockingTool：拦有副作用的，放行只读的与 旧路由闸', () => {
     assert.equal(isRouteBlockingTool('write'), true);
     assert.equal(isRouteBlockingTool('edit'), true);
     assert.equal(isRouteBlockingTool('pwsh'), true);
@@ -1015,14 +1015,14 @@ test('★★ 目标路由闸：三个动作与账本 kind 白名单必须同步�
 
 // ★★★ t148（§16「删掉机制，连名字一起删」）：这里原来有一条**接线守卫**
 //   「旧路由闸的会话态必须层层转发（registerGoalTools → buildGoalToolDefinitions）」——
-//   它测的是**旧 `goal_route` 的那份注入**，而旧工具整套已按 §16 删除
+//   它测的是**旧 `旧路由闸` 的那份注入**，而旧工具整套已按 §16 删除
 //   （连那个注入名一起删了：工具层不再有任何调用方）。
 //   ⇒ 这条守卫跟着删；**不是放松**：同文件下面「4 个新工具必须真的被构造出来」
 //   与 `test/tool-registry.test.mjs` 的注册层守卫仍逐条钉着现行工具面。
 // ★ 什么条件下该加回来：将来若再引入「由 index.js 注入给工具层的会话态」，
 //   就按**当时的新名字**重写这条守卫（不是恢复旧名字）。
 
-test('★★ 目标路由闸 goal_route 的参数 schema 必须严格（动作 + 理由 + 各动作的正文）', () => {
+test('★★ 目标路由闸 旧路由闸 的参数 schema 必须严格（动作 + 理由 + 各动作的正文）', () => {
     const defs = buildGoalToolDefinitions({
         ledger: {
             read: async () => null,
@@ -1277,7 +1277,7 @@ test('★★ R1：验收条为空 → 闸照样记一笔（路由闸不再拦）
         await route2Speak(ctx.handlers);
         const allowed = await route2Call(ctx.handlers, 'write', { file_path: join(ctx.dir, 'x.txt') });
         assert.equal(allowed, undefined, '★ 验收条为空时闸也不拦（路由闸已改成「只记一笔」）');
-        // ★ 用户那句话没丢：待处理路由仍在，出口（goal_route）还能用。
+        // ★ 用户那句话没丢：待处理路由仍在，出口（旧路由闸）还能用。
         const pending = await ctx.noteTool.execute({ action: 'add', text: '顺便把 README 也更新一下 —— 这句先记下，不改目标', cue: { keywords: ['README'] } },
             ctx.exec,
         );
@@ -1607,7 +1607,7 @@ test('★★ t1 常驻拦：没有任何契约的会话调 update_goal 带 objec
     }
 });
 
-test('★★ t1 常驻拦：只改 status（不带 objective，且不是宣布完成）仍放行；goal_route 与只读工具不被误伤', async () => {
+test('★★ t1 常驻拦：只改 status（不带 objective，且不是宣布完成）仍放行；旧路由闸 与只读工具不被误伤', async () => {
     const ctx = await route2Boot();
     try {
         const allowed = await route2Call(ctx.handlers, 'update_goal', {
@@ -1619,7 +1619,7 @@ test('★★ t1 常驻拦：只改 status（不带 objective，且不是宣布�
         });
         assert.equal(allowed, undefined, '★ 只改 status（不改目标、也不是宣布完成）必须放行');
         // ★ 其它工具零影响：出口与只读工具一个都不许被这次改动误伤。
-        for (const name of ['goal_route', 'read', 'grep', 'goal_query']) {
+        for (const name of ['旧路由闸', 'read', 'grep', 'goal_query']) {
             const ok = await route2Call(ctx.handlers, name, { file_path: join(ctx.dir, 'x.txt') });
             assert.equal(ok, undefined, `★ ${name} 不该被这次改动误伤`);
         }
@@ -1842,7 +1842,7 @@ test('★★ t5：命令执行族（exec / run / run_command / python / node）+
         );
     }
     // 反证：只读工具与出口不许被误伤。
-    for (const tool of ['read', 'grep', 'glob', 'goal_query', 'goal_debts', 'goal_route', 'web_search']) {
+    for (const tool of ['read', 'grep', 'glob', 'goal_query', 'goal_debts', '旧路由闸', 'web_search']) {
         assert.equal(isRouteBlockingTool(tool), false, `★ ${tool} 是只读/出口 → 不拦`);
     }
     // ★ 分段边界：`brunch` 里含 run，但**不是**命令族（宽松子串会误伤）。
@@ -1853,7 +1853,7 @@ test('★★ t5：命令执行族（exec / run / run_command / python / node）+
 // ★★★ 2026-11-12 真机事故修复（用户原话：「正常的工作被路由闸拦截了也是 bug 吧？」）
 //
 //   · ① 路由闸按**工具名**一刀切 → 把只读命令与用户明确要求的派活也拦了；
-//   · ② 「有闸无出口」：闸说有 pending route，goal_route 却回「没有待处理的路由」；
+//   · ② 「有闸无出口」：闸说有 pending route，旧路由闸 却回「没有待处理的路由」；
 //   · ③ 诊断文件从未生成（用户说状态目录里一个 route 相关文件都没有）。
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -1973,7 +1973,7 @@ test('★★ ① 真机链路：存在待处理路由时，连续多条只读命
     }
 });
 
-test('★★ ② 有闸无出口：闸拦下之后，goal_route 必须能读到那条路由并三选一', async () => {
+test('★★ ② 有闸无出口：闸拦下之后，旧路由闸 必须能读到那条路由并三选一', async () => {
     const ctx = await route2Boot();
     try {
         // ① 用户发话 → 闸挂上。
@@ -2110,7 +2110,7 @@ test('★★ ③ 诊断文件真的生成：arm / superseded / settle 各写一�
 
 test('★★ ② v5：归位出口**不读路由状态** —— 中间层没注入那份会话态也照样能落地（不是「接线断了」）', async () => {
     // ★★ v5（0.5.0）/ P3-1 的口径变化（队长裁决，t14 R3）：
-    //   老 `goal_route` 那个「出口」会读**待处理路由的会话态** ⇒ 中间层没转发时它要说
+    //   老 `旧路由闸` 那个「出口」会读**待处理路由的会话态** ⇒ 中间层没转发时它要说
     //   「出口没接上（接线断了）」。
     //   4 工具 13 动作之后，**归位出口不再读路由状态**：
     //     append/replace → goal(amend)｜queue/skip → note(add)｜add → milestone(add)
@@ -2157,7 +2157,7 @@ test('★★ ② v5：归位出口**不读路由状态** —— 中间层没注�
 // ★★★ t3（repair-round-2）：复核意见的三组回归
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('★★ ③ 回归：没有 payload.turn、每个模型步换一条新注入 id → 路由不被结算，goal_route 仍能三选一', async () => {
+test('★★ ③ 回归：没有 payload.turn、每个模型步换一条新注入 id → 路由不被结算，旧路由闸 仍能三选一', async () => {
     const ctx = await route2Boot();
     try {
         // ① 用户发话（宿主这一轮**没给** payload.turn）→ arm。
@@ -3339,7 +3339,7 @@ test('★★ t30：重开 = goal_lifecycle(action:"amend") 改那条的措辞 �
     }
 });
 
-test('★★ t30：goal_route 的 add → 新增一条里程碑，目标回到「进行中」，原目标一个字都没改', async () => {
+test('★★ t30：旧路由闸 的 add → 新增一条里程碑，目标回到「进行中」，原目标一个字都没改', async () => {
     const { reduceAcceptanceState, reduceGoalState } = await import('../src/ledger.js');
     const ctx = await routeBoot({
         extraction: { quote: '顺便把 README 也更新一下', hint: '还想顺手更新 README', near: '', conf: 0.9 },

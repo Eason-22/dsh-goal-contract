@@ -16,8 +16,9 @@ import {
     captureAdjudicatedIn,
     createCaptureReminderStore,
 } from '../src/index.js';
-// ★★★ t31：这份用例里有「老通道（捕获提醒）注入」的端到端场景，
-//   必须显式把它切到 legacy 再挂插件（默认模式已是 active —— 提醒通道归新检测器）。
+// ★★★ t31：这份用例里有「老通道（捕获提醒）注入」的端到端场景；
+//   ★★ t34/t35：老判定（legacy）已下架 ⇒ **不再切模式**（捕获提醒按 v5 的口径**不注入**，
+//   静默落 note + 按线索召回 —— 这份用例验的就是「一条都不许有」）。
 
 test('注入消息带非空字符串 id，形状仍是 user + system 来源', () => {
     const message = injectedSessionMessage('测试文本');

@@ -36,8 +36,9 @@ import {
     CAPTURE_MERGE_MAX_QUOTES,
     CAPTURE_NOTICE_TEMPLATE,
 } from '../src/index.js';
-// ★★★ t31：这份用例测的是**老通道**（捕获提醒），必须显式把它切到 legacy 再挂插件
-//   （默认模式已是 active —— 提醒通道归新检测器；见用例内那一段注释）。
+// ★★★ t31：这份用例测的是**捕获提醒**这一路；
+//   ★★ t34/t35：老判定（legacy）已下架 ⇒ **不再切模式**；捕获提醒按 v5 的口径
+//   **不注入**（静默落 note + 按线索召回）—— 用例验的就是「一条都不许有」。
 
 /** 取一条消息的正文。 */
 const messageText = (message) => String(message?.content?.[0]?.text ?? '');
