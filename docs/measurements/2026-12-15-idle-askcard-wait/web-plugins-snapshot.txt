@@ -1,0 +1,150 @@
+[p1 "DeepSeek Harness" | space "goal-release-web-20261215"(9): 1 managed, 0 untracked — p1* "DeepSeek Harness"]
+root
+  container
+    container
+      button "打开侧边栏" [ref=37, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=38, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=39, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "dsh-superagent" [ref=40, loc=css:button[aria-label="dsh-superagent"]]
+            svg_root
+          button "自动化任务" [ref=41, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "更多" [ref=42, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=43, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=44, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        button "收工关机：等所有会话收工后关机" [ref=45, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+          svg_root
+        button "账号菜单" [ref=46, loc=css:button[aria-label="账号菜单"]]
+          image
+    container [ref=47]
+      container
+        heading
+          text "插件"
+        container
+          text "安装、启用和配置插件"
+          button "插件说明" [ref=48, loc=css:button[aria-label="插件说明"]]
+            svg_root
+        container
+          button "刷新" [ref=49, loc=css:button[aria-label="刷新"]]
+            svg_root
+            text "刷新"
+          group "添加插件"
+            button "添加插件" [ref=50, loc=css:button[aria-label="添加插件"]]
+              svg_root
+              text "添加插件"
+            button "选择添加插件方式" [ref=51, loc=css:button[aria-label="选择添加插件方式"]]
+              svg_root
+      container
+        container
+          heading
+            text "内置插件配置"
+          unordered_list
+            list_item
+              svg_root
+              container
+                button "查看 子智能体" [ref=52, loc=css:button[aria-label="查看 子智能体"]]
+                  text "子智能体"
+                text "设置子智能体的递归层级、数量和模型。"
+            list_item
+              svg_root
+              container
+                button "查看 网页搜索与获取" [ref=53, loc=css:button[aria-label="查看 网页搜索与获取"]]
+                  text "网页搜索与获取"
+                text "选择网页搜索与网页获取使用的提供方。"
+            list_item
+              svg_root
+              container
+                button "查看 Agent 循环" [ref=54, loc=css:button[aria-label="查看 Agent 循环"]]
+                  text "Agent 循环"
+                text "控制 Agent 派发工具调用的方式。"
+            list_item
+              svg_root
+              container
+                button "查看 终端" [ref=55, loc=css:button[aria-label="查看 终端"]]
+                  text "终端"
+                text "限制每条命令最多能跑多久、最多输出多少内容。"
+        container
+          container
+            heading
+              text "实验性插件"
+            button [ref=56]
+              text "更多"
+              svg_root
+          unordered_list
+            list_item
+              image
+              container
+                container
+                  button "查看 语音输入" [ref=57, loc=css:button[aria-label="查看 语音输入"]]
+                    text "语音输入"
+                  text "实验性"
+                text "在本机使用 SenseVoice 转写录音，首次使用需安装依赖。"
+              container
+                status
+                switch "启用 语音输入" [ref=58, loc=css:button[aria-label="启用 语音输入"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 自定义插件索引" [ref=59, loc=css:button[aria-label="查看 自定义插件索引"]]
+                    text "自定义插件索引"
+                  text "实验性"
+                text "在插件页添加“发现”标签页，从你添加的插件索引中浏览和安装插件。"
+              container
+                status
+                switch "启用 自定义插件索引" [ref=60, loc=css:button[aria-label="启用 自定义插件索引"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 自动授权审查" [ref=61, loc=css:button[aria-label="查看 自动授权审查"]]
+                    text "自动授权审查"
+                  text "实验性"
+                text "提供“自动审查”访问模式：每次工具调用前，由模型对照你的要求检查，获准的调用立即运行，被拒绝的调用等你审批。"
+              container
+                status
+                switch "启用 自动授权审查" [ref=62, loc=css:button[aria-label="启用 自动授权审查"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 变更请求与工作树" [ref=63, loc=css:button[aria-label="查看 变更请求与工作树"]]
+                    text "变更请求与工作树"
+                  text "实验性"
+                text "在会话侧栏集中跟踪关联的 GitHub PR：查看检查状态、评审意见与代码差异，并把修改建议交给智能体继续处理。也可查看本地改动，用独立工作树隔离任务。GitHub 功能需要本机安装 gh 并登录。"
+              container
+                status
+                switch "启用 变更请求与工作树" [ref=64, loc=css:button[aria-label="启用 变更请求与工作树"]]
+        container
+          heading
+            text "已安装插件"
+          unordered_list
+            list_item
+              svg_root
+              container
+                button "查看 dsh-agent-teams" [ref=65, loc=css:button[aria-label="查看 dsh-agent-teams"]]
+                  text "dsh-agent-teams"
+                text "异常"
+                text "包不可用"
+              container
+                status
+                switch "启用 dsh-agent-teams" [ref=66, loc=css:button[aria-label="启用 dsh-agent-teams"]]
+            list_item
+              image
+              container
+                button "查看 dsh-autorestart — 重启不断线" [ref=67, loc=css:button[aria-label="查看 dsh-autorestart — 重启不断线"]]
+                  text "dsh-autorestart — 重启不断线"
+                text "让 DeepSeek Harness 重启后接着干活：落盘的检查点、启动时重新武装 goal 或给一条续接提示，以及一次等人闲下来的优雅重启。"
+              container
+                status
+                switch "启用 dsh-autorestart — 重启不断线" [ref=68, loc=css:button[aria-label="启用 dsh-autorestart — 重启不断线"]]

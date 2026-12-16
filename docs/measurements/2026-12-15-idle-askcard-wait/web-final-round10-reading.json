@@ -1,0 +1,17 @@
+{
+  "info": {
+    "len": 21001,
+    "checks": {
+      "newTierLabel": true,
+      "oldTierLabel": false,
+      "newSentence": true,
+      "completionNeedsUser": false,
+      "confirmAgainHeading": true,
+      "confirmCardCopy": true,
+      "restartNoApproval": false,
+      "restartRest": true
+    },
+    "head": "新会话\nCtrl\n+\nAlt\n+\nN\n插件\ndsh-superagent\n自动化任务\n更多\n工作区\ndsh-superagent\ntest\n建立目标契约与里程碑\n20小时\n调用工具创建目标契约\n22小时\n显式重启工具调用并输出字段\n1天\n显式重启并返回字段\n1天\n显式重启并返回结果\n2天\n展开其余 171 个会话\nmini-hr\n收工关机\nE.C\n插件\n卸载\n目标契约\nv0.5.2\n\ndsh-goal-contract\n\n展示会话的目标契约、本会话未完结事项与 append-only 变更台账；动作越界时给出可读的提示。\n\ndsh-goal-contract\n\n中文 | English\n\n当前"
+  },
+  "at": "2026-12-16T00:56:13.417Z"
+}
