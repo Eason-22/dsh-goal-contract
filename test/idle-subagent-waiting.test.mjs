@@ -213,7 +213,6 @@ test('★ t13（G-A）：等待态 ⇒ 不注入那句 ask 卡提示、不置「
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -260,7 +259,6 @@ test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空�
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -382,7 +380,6 @@ test('★ t16（H，判别力）：非根会话（自己 + 兄弟都在跑）⇒
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -508,7 +505,6 @@ test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',
@@ -566,7 +562,6 @@ test('★★ t32 / F3（t30 复审）：反复用同一个派活类工具（同�
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
-        mode: 'active',
         now: () => 1_700_000_000_000,
         logger,
         rhythm: 'r3-hint2-stop5',

@@ -556,6 +556,9 @@ import './sentinel-injection-gate.test.mjs';
 //   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
 import './sentinel-legacy-migration.test.mjs';
 import './sentinel-wiring.test.mjs';
+// ★★★ t37（中-4 判别力）：`completionPending` 必须按**全量账本**算（不受回包 200 条裁剪影响）。
+//   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './completion-pending-full-ledger.test.mjs';
 // 面板（t56）：勾不上诊断区 + 偏差单展示（t34：检测器开关那张卡已随老判定下架删掉）。
 //   ★ 为什么单列一行：t56 新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
 import './sentinel-panel.test.mjs';

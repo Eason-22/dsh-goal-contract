@@ -336,6 +336,25 @@ export function idleV2IsDispatchTool(name) {
 }
 
 /**
+ * 这个工具名算不算「派活类」？（**推进标记**与**层3 跳过集合**必须用同一份判定。）
+ *
+ * ★★★ R10-F2：以前这两处**各写一份** ——
+ *   · 推进标记（{@link idleV2WindowAdvance}）只认 `idleV2IsDispatchTool` + 宿主那个 `subagent`；
+ *   · 层3 的跳过集合（{@link idleV2ActionPairs}）**多认**了一个 `*_subagent` 后缀。
+ *   ⇒ 像 `defer_execute_subagent` 这种「名字像派活、却不在派活后缀表里」的工具：
+ *   **被层3 跳过**（不算重复动作）**却不算推进** ⇒ 反复调用它反而撞上第三条证据
+ *   「连续自说自话」⇒ 误判空转（假空转）。
+ *   ⇒ 现在两份判定合到这一处（一个决定一条路）：派活类工具**既算推进、也不进层3 重复证据**。
+ *
+ * @param {unknown} name 工具名。
+ * @returns {boolean} true = 算派活类。
+ */
+function idleV2IsDispatchLikeTool(name) {
+    const key = String(name ?? '');
+    return idleV2IsDispatchTool(key) || key === 'subagent' || key.endsWith('_subagent');
+}
+
+/**
  * 一个任务/里程碑是不是终态。
  *
  * @param {object} item
@@ -434,7 +453,10 @@ export function idleV2WindowAdvance(rounds = [], options = {}) {
         }
         for (const call of calls) {
             const name = String(call?.name ?? '');
-            if (idleV2IsDispatchTool(name) || name === 'subagent') {
+            // ★★★ R10-F2：**派活类**的判定用同一份（与层3 的跳过集合一致）——
+            //   名字像派活但不在派活后缀表里的工具（如 `defer_execute_subagent`）
+            //   **也算推进** ⇒ 不会因为「被层3 跳过」而反被第三条证据判成空转。
+            if (idleV2IsDispatchLikeTool(name)) {
                 advance = true; why.push('新派活:' + name);
             }
         }
@@ -513,8 +535,10 @@ function idleV2ActionPairs(round, kind) {
         //   不跳过的话，反复用同一个派活工具（同名同参同结果）第 1 次就可能被层3 判空转；
         //   而它没有子代理 running 时又不再算等待 ⇒ 单纯派活会被误报成空转。
         //   ⇒ 跳过派活类（含宿主自带的 subagent 入口）。真实重复的非派活动作照常走层3。
+        //   ★★ R10-F2：跳过集合与**推进标记**用同一份判定（{@link idleV2IsDispatchLikeTool}）——
+        //   否则「被跳过却不算推进」的工具（`*_subagent` 后缀那一类）会反被第三条证据判成空转。
         const callName = String(call?.name ?? '');
-        if (idleV2IsDispatchTool(callName) || callName === 'subagent' || callName.endsWith('_subagent')) continue;
+        if (idleV2IsDispatchLikeTool(callName)) continue;
         const result = results.find((r) => String(r?.callId ?? '') === callId);
         if (!result) continue;
         const sig = kind === 'error' ? idleV2ErrorSignature(result) : idleV2ResultFingerprint(result?.text ?? '');

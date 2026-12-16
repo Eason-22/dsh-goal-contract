@@ -97,6 +97,29 @@ function runPolicy(verdict, { stopEnabled = true } = {}) {
 
 // ── 层1：等待态 ───────────────────────────────────────────────────────────
 
+test('★★ R10-F2（判别力）：推进标记与层3 的跳过集合**用同一份判定** ⇒ `*_subagent` 那类工具也算派活（有推进）', () => {
+    // ★ 病根（t36 复审）：以前「推进标记」（idleV2WindowAdvance）只认派活后缀表 + 宿主那个 `subagent`，
+    //   而层3 的跳过集合（idleV2ActionPairs）**多认**了一个 `*_subagent` 后缀
+    //   ⇒ 这一类工具**被层3 跳过**（不算重复动作）却**不算推进**
+    //   ⇒ 反复调用它反而撞上第三条证据「连续自说自话」⇒ 误判空转（假空转）。
+    // ★ 修法：两份判定合到同一处（派活类工具**既算推进、也不进层3 重复证据**）。
+    const rounds = [];
+    for (let i = 0; i < 4; i += 1) {
+        rounds.push(mkCallRound('defer_execute_subagent', { name: 'x' }, '已派活', { turn: i + 1 }));
+    }
+    const advance = idleV2.idleV2WindowAdvance(rounds);
+    assert.equal(advance.length, 4, '★ 四轮');
+    for (const one of advance) {
+        assert.equal(one.advance, true, '★★ 派活类工具必须算推进（与层3 的跳过集合同一份判定）：' + JSON.stringify(advance));
+    }
+    const repeat = idleV2.idleV2RepeatEvidence(rounds, advance);
+    assert.equal(
+        repeat.hits.length,
+        0,
+        '★★ 不许命中层3 的任何证据（含「连续自说自话」）：' + JSON.stringify(repeat.evidence),
+    );
+});
+
 test('层1-a（t28 判别力）：刚调过派活类工具、但宿主接口没人 running ⇒ 不算等待（不再拿工具调用记录猜）', () => {
     // ★ 旧逻辑：这一轮（NOW-60s）有 agent_teams_create_task ⇒ 判 waiting。
     //   t28 起等待态只认 runningSubagents（宿主运行态）⇒ 这里没有人 running ⇒ 当轮就回正常判定。

@@ -4551,6 +4551,11 @@ const GOAL_COMPLETE_OUTPUT = {
             confirmationAt: { type: 'integer' },
             restarted: { type: 'boolean' },
             declined: { type: 'boolean' },
+            // ★★★ R10-F1：**确认通道没接上 / 问不到人**（t32 高-1 的 fail-closed 那一支）。
+            //   ★ 这个键**一直会产出**（不需要时是 false）⇒ 必须在这里声明 ——
+            //     「产出键 ↔ schema 必须对齐」：产出没声明的键 ⇒ 宿主按 schema 判 invalid output，
+            //     整只工具当场报废（本仓 4328 行那段注释记的同型坑）。
+            channelUnavailable: { type: 'boolean' },
             // ★★ #85：目标完成后把「未完结事项（新想法）」摆出来逐项裁决（空数组 = 没有）。
             //   ★ 输出 schema 是严格模式：新增字段必须在这里声明，否则整次调用会报
             //     "X is not a declared property" 而报废。
@@ -10904,7 +10909,9 @@ downgradeApproved = null,
                 confirmationRequested: true,
                 confirmed: false,
                 confirmationAt: 0,
-                ...(channelUnavailable ? { channelUnavailable: true } : {}),
+                // ★★★ R10-F1：**总是带**（不需要时是 false）⇒ 产出键 ↔ schema 对齐，
+                //   模型也能一眼看出「这次是问不到人」还是「通道在、等回复」。
+                channelUnavailable,
                 message: (channelUnavailable
                     ? `「${reason}」—— 但收尾要用户点头，而现在**没法直接问你**（宿主没接上完成确认通道）⇒ **目标先挂着等你，不结案**（fail-closed）。`
                         + '这不是完成：没有写完成记录、原生目标不会结掉。'

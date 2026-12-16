@@ -5464,7 +5464,11 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     // ★★★ t24：**原生目标已收尾、账本却说目标还在进行中**（错位：restart 没重同步成 / 别处把原生目标结了）。
     //   这时同步那条线其实已经走不动了（原生目标不会再往前推）—— 不能再说「已同步」，更不是「已完成」；
     //   如实报「同步丢了」（提示里本来就写着「可能被标成完成」—— 点两下重新同步把它补回来）。
-    const nativeGoalSpent = enabled && syncKnown && nativeDone && !finished;
+    // ★★★ R10-F3：**账本状态未知时不许报「同步丢了」** ——
+    //   「错位」这个说法**建立在「账本说还在跑」**上；账本状态只是**不知道**（调用方没传 goalState /
+    //   取数失败）⇒ 那是「不知道」，不是「指控丢了」⇒ 这一支要求账本状态**已知**。
+    //   未知时走保守口径（synced / 其它态），不许冒称故障。
+    const nativeGoalSpent = enabled && syncKnown && ledgerKnown && nativeDone && !finished;
     const syncBroken = nativeGoalLost || nativeGoalSpent;
     // ★★ 2026-11-24（用户报障）：「已同步」之后目标**一次都没跑过**，界面却写「推进中」。
     //   真机读数：nativeGoal = { phase: 'active', activation: 'armed', roundsStarted: 0 }

@@ -252,6 +252,32 @@ test('★★★ t24 反证：把 finished 改回旧公式（|| nativeDone || con
     }
 });
 
+// ── 8. R10-F3：账本状态**未知**时，不许说「同步丢了」 ──────────────────────────
+//
+// ★ 病根（t36 复审）：「错位 lost」那一支只看「原生目标已收尾 + 账本不是已完成」，
+//   而**账本状态未知**（调用方没传 goalState / 取数失败）时它也成立
+//   ⇒ 按钮显示「同步丢了」—— 那是**指控**（「原生目标已经不在了」），
+//   而实情只是「**不知道**账本状态」⇒ 莫须有的指控。
+// ★ 修法：那一支要求**账本状态已知**（ledgerKnown）；未知走保守口径。
+test('★★ R10-F3：账本状态未知 + 原生目标 complete ⇒ 不许显示「同步丢了」（不知道 ≠ 丢了）', () => {
+    const unknown = formatSyncButtonState(
+        { available: true, enabled: true, source: 'session' },
+        false,
+        null,
+        null,
+        { outcome: null, nativeGoal: { state: 'complete', phase: 'complete', roundsStarted: 3 }, entries: [] },
+        true,
+    );
+    assert.notEqual(unknown.state, 'lost', '★★ 账本状态未知 ⇒ 不许指控「同步丢了」（实际 ' + unknown.state + '）');
+    assert.notEqual(unknown.text, '同步丢了', '★★ 文案也不许是「同步丢了」');
+    assert.equal(unknown.state, 'synced', '★ 未知时走保守口径（同步那条线本身没坏）');
+
+    // ★ 对照组：账本状态**已知**（active）+ 原生目标已收尾 ⇒ 那才是真的「错位」⇒ lost。
+    const known = syncNow('active', ALL_ACCEPTED, { state: 'complete', phase: 'complete', roundsStarted: 3 });
+    assert.equal(known.state, 'lost', '★ 账本说还在跑、原生已收尾 ⇒ 那才是「同步丢了」');
+    assert.equal(known.text, '同步丢了');
+});
+
 // ── 8. 界面级：真渲染同步按钮（进度条左侧那颗）＋ 面板徽标 ─────────────────────────────
 const FAKE_REACT = [
     (harness) => Object.fromEntries([

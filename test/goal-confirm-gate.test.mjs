@@ -596,6 +596,37 @@ test('★★ t32 高-1：确认通道问不到人（抛错）⇒ 同样 fail-clo
     assert.equal(waitingHumanOf(await env.ledger.history(sessionId)).waiting, true);
 });
 
+test('★★ R10-F1：complete 的**每个产出键**都在 output.schema 里声明（产出键 ↔ schema 必须对齐）', async () => {
+    const env = makeEnv({ confirm: 'none' });
+    const sessionId = 's-r10-f1-schema';
+    const exec = await declareAndAccept(env, sessionId);
+
+    // ① 没通道 ⇒ pending_confirmation 那一路（带 channelUnavailable）。
+    const asked = await env.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec);
+    assert.equal(asked.status, 'pending_confirmation');
+    assert.equal(asked.channelUnavailable, true, '★ 这次是「通道没接上」⇒ 如实说 true');
+
+    // ② 声明表里必须有 channelUnavailable（以前它**产出但不声明** ⇒ 宿主会判 invalid output）。
+    const declared = Object.keys(env.lifecycle.output?.schema?.properties ?? {});
+    assert.ok(declared.includes('channelUnavailable'), '★★ output.schema 里必须声明 channelUnavailable');
+
+    // ③ **每个产出键**都要在声明表里（产出键 ↔ schema 对齐）。
+    for (const key of Object.keys(asked)) {
+        assert.ok(declared.includes(key), `★★ 产出键「${key}」没有在 output.schema 里声明（宿主会判 invalid output）`);
+    }
+
+    // ④ 有通道（不需要标 channelUnavailable）⇒ 那一路**也带**这个键，且是 false（口径稳定）。
+    const env2 = makeEnv({ confirm: CONFIRM_YES });
+    const sid2 = 's-r10-f1-schema-2';
+    const exec2 = await declareAndAccept(env2, sid2);
+    const asked2 = await env2.lifecycle.execute({ action: 'complete', reason: '收尾：验收条目都判完了' }, exec2);
+    assert.equal(asked2.status, 'pending_confirmation');
+    assert.equal(asked2.channelUnavailable, false, '★ 通道在 ⇒ channelUnavailable=false（这个键总是带）');
+    for (const key of Object.keys(asked2)) {
+        assert.ok(declared.includes(key), `★★ 产出键「${key}」没有在 output.schema 里声明`);
+    }
+});
+
 test('★ 0.5.3 反证：把「完成要确认」改回去（complete 直接完成）⇒ ② ③ 两条必须红', async () => {
     // ★ 反证做法：把源码里「申请完成」那一格**换掉**（模拟有人把闸拆了），
     //   在**临时副本**里真跑一遍 —— 判据必须当场报出来（不是靠嘴说）。
