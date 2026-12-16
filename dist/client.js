@@ -1,4 +1,4 @@
-/* source-sha256: a7e80febf380679c */
+/* source-sha256: 67e73e1637fbd578 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -5201,11 +5201,22 @@ window.__ModuleLoader__.load({
             aria: '本会话的目标已经完成（原生目标也收尾了），不需要再同步',
             localeKey: 'sync.finished',
         },
+        // ★★★ 0.5.3 真机修复（t24）：**申请完成、等你确认**（账本里有一条待你点头的完成申请）。
+        //   这时目标仍是「进行中」、自动续跑暂停：既不是「已完成」（你还没点确认），也不是「推进中」
+        //   （它停着等你）⇒ 单独一态。文案与面板那句「等你确认完成」是同一个词（同一个口径）。
+        awaiting: {
+            state: 'awaiting',
+            icon: 'sync',
+            text: '等你确认完成',
+            aria: '目标在等你确认完成：你点了确认才会真的结案；等你确认期间自动续跑已暂停',
+            localeKey: 'sync.awaiting',
+        },
         paused: {
             state: 'paused',
             icon: 'warn',
             text: '同步已暂停',
-            aria: 'DSH 原生目标被暂停或阻塞了，同步没结束，恢复目标后会继续',
+            // ★ t24：暂停也可能来自**账本侧**（等你拍板的 pause）—— 不只原生目标暂停/阻塞。
+            aria: '目标已暂停（等你拍板，或原生目标被暂停/阻塞了），同步没结束，恢复目标后会继续',
             localeKey: 'sync.paused',
         },
     };
@@ -5325,18 +5336,25 @@ window.__ModuleLoader__.load({
      *   **服务端给的错误码**）。
      *   给了 → tooltip 与 aria-label 都要说清**为什么读不到**（不再只有一句「宿主没有 goals 服务」），
      *   并且**带上服务端错误码**（403 也有好几种原因，光有状态码没法定位）。
-     * @param {any} [sync] 同步现场（{ outcome, nativeGoal }）：
+     * @param {any} [sync] 同步现场（{ outcome, nativeGoal, entries, contractCompleted, contractPending }）：
      *   `outcome` = 这次同步的真实结果（写路由回的，或状态里带的 lastSync）；
-     *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）。
-     *   `contractCompleted` = **契约是不是全做完了**（调用方按「契约 + 账本」自己归约，
-     *   口径见 {@link formatContractCompletion}，与服务端 ledger.goalCompletion 的 ② 一致）：
-     *   true ⇒ 按「已完成」显示，**不许**再写「已同步 · 推进中」
-     *   （2026-11-24 真机：7 条验收 / 18 个里程碑全做完，按钮还写「推进中」）。
-     *   ★ 这个参数**可以不传**（面板那处就不传）：不传 = 不知道原生目标还在不在，
+     *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）；
+     *   `entries` = 账本条目（状态载荷里的 `entries`）—— 用来认「申请完成、等你确认」
+     *   （pending 的完成申请；读法与面板那句「等你确认完成」同一把尺 completionPendingHintOf，
+     *   与 ledger.completionRequestOf 同口径：遇 complete / restart 立刻不算 pending）。
+     *   `contractCompleted` = **契约侧的验收是不是全勾完了**（{@link formatContractCompletion}）。
+     *   ★★★ 0.5.3 真机修复（t24）：**它不再单独算「已完成」** —— 0.5.3 起完成要用户确认：
+     *   验收全勾完只是「活干完了」，还要模型申请完成、你点确认（账本写 complete）。
+     *   ⇒ 只有 `nativeSync.goalState`（服务端按全量账本 reduceGoalState 归约）是 `complete` 时
+     *   按钮才写「已完成」；`contractCompleted` 仅在**账本状态未知**（老调用方没传 goalState）时兜底。
+     *   `contractPending` = 账本说 complete、可当前契约还有没勾完的验收（收尾后又追加了里程碑）⇒
+     *   不算完成（task-16 的「phase 是历史、契约是现在」防线保留）。
+     *   ★ 这个参数**可以不传**（老调用方）：不传 = 不知道原生目标还在不在，
      *     只能按开关判定，**绝不会被误判成「同步丢了」**；
      *     传了才按 `hasOwnProperty('nativeGoal')` 作数：键在且值是对象 = 原生目标在，
-     *     键在但值为 null = 原生目标没了 → 第四态「同步丢了」。
+     *     键在但值为 null = 原生目标没了 → 「同步丢了」。
      * @returns {{available: boolean, enabled: boolean, failed: boolean, problem: boolean, state: string, icon: string, text: string, tooltip: string, ariaLabel: string}}
+     *   state ∈ loading | unavailable | no-goal | idle | done | awaiting | paused | lost | synced。
      */
     function formatSyncButtonState(nativeSync, failed = false, translate = null, loadFailure = null, sync = null, hasGoal = null) {
         const source = isPlainObject(nativeSync) ? nativeSync : null;
@@ -5392,36 +5410,57 @@ window.__ModuleLoader__.load({
             || (source && source.goalState !== undefined ? source.goalState : '')
             || '',
         ).trim().toLowerCase();
-        // ★★ 2026-11-25（用户报障）：「新建的 0/3 目标还显示已完成」。
-        //   **phase 是历史，契约是现在。** 用户 goal_amend 换成一套全新验收条之后，
-        //   账本里最后一条 phase 事件仍然是上一版目标写的 'complete' ⇒ goalDone 一直为真。
-        //   所以在**读 phase 之前**就先算出「当前契约还有没做完的」，用它压住 phase：
-        //   · phase 说完成、契约还有没勾完的 ⇒ 这个 phase 属于上一版目标，不采信；
-        //   · 契约真的全做完 ⇒ contractPending 必为 false，一行都不受影响
-        //     （task-16 修好的「全做完就显示已完成」原样保留）。
-        //   ★ 压在这里（goalDone 本身）而不是只压 finished：`running`、`finished`、
-        //     tooltip 全都依赖 goalDone —— 只压 finished 会出现「显示已同步、其实在推进」。
+        // ★★★ 0.5.3 真机修复（t24）· **一个决定一条路**：按钮的「目标走到哪一步」= **账本权威读侧**。
+        //
+        // ★ 真机报障（2026-12-16）：用户点确认 → 目标「已完成」→ 模型调 restart ⇒ 账本里
+        //   `restart` state=active、已打勾的验收 13/13 一条不丢；可进度条左侧这个按钮
+        //   还挂着绿色「✓ 已完成」。
+        //   ★ 根因：`finished = goalDone || nativeDone || contractCompleted` —— 后两项都在
+        //     **绕过账本**猜「完成了」：
+        //       · contractCompleted（「所有验收条都勾完了」）—— restart 后勾选一条不丢 ⇒ 它恒为 true
+        //         ⇒ 不管账本写 active，按钮都说已完成；**申请完成、等你确认**那会儿（账本还是
+        //         active、自动续跑暂停）同样被它说成已完成；
+        //       · nativeDone（原生目标 phase=complete）—— 原生侧收尾了、账本却还是 active
+        //         （比如 restart 时没重同步成 / 别处把原生目标结了）⇒ 同样按「已完成」显示。
+        //   ⇒ 现在：
+        //     · **已完成 ⇔ 账本归约状态是 complete**（`nativeSync.goalState` 由服务端按全量账本
+        //       `reduceGoalState` 算出 —— restart / amend / declined 之后它就是 active；
+        //       见 ledger.js 的 `reduceGoalState` / `waitingHumanOf` / `completionRequestOf`）；
+        //     · 原生目标 / 「验收全勾完」**都不能再把 active 改写成已完成** ——
+        //       0.5.3 起真正完成要用户确认（账本写 complete），那之前的任何状态都还是「进行中」；
+        //     · 账本状态**未知**（老调用方没传 goalState）才退回旧口径（看 nativeDone / contractCompleted）。
+        //   ★ contractPending：账本说 complete、可契约里还有没勾完的验收（收尾后又追加了里程碑）——
+        //     此时不算「已完成」（task-16 那道「phase 是历史、契约是现在」的防线保留）。
         const contractPending = syncInfo !== null && syncInfo.contractPending === true;
-        const goalDone = !contractPending
-            && (goalStateRaw === 'complete' || goalStateRaw === 'completed');
+        const ledgerComplete = goalStateRaw === 'complete' || goalStateRaw === 'completed';
+        const ledgerPaused = goalStateRaw === 'paused';
+        const ledgerKnown = ledgerComplete || ledgerPaused || goalStateRaw === 'active';
+        const goalDone = !contractPending && ledgerComplete;
         const nativeStateRaw = nativeGoalPresent
             ? String(syncInfo.nativeGoal.state ?? syncInfo.nativeGoal.status ?? '').trim().toLowerCase()
             : '';
         const nativeDone = nativeStateRaw === 'complete' || nativeStateRaw === 'completed';
         const nativePaused = nativeStateRaw === 'paused' || nativeStateRaw === 'blocked';
-        // ★★ task-16（2026-11-24 用户报障）：**契约全做完**也算完成。
-        //   为什么必须加这一条（原来只看 phase，所以真机一直写「推进中」）：
-        //     · 原生目标的 phase 只有宿主能改，而本插件的闸**不许**模型自行把原生目标
-        //       标成完成（rules.js 的 nativeGoalSetsComplete → 拒绝）⇒ 它永远是 'active'；
-        //     · 账本 phase 也只有 goal_complete 落地才会变 'complete'
-        //       （reduceGoalState 只认 declare / amend / complete / pause 四种条目）。
-        //   于是「7 条验收 / 18 个里程碑全勾完」时两个 phase 都还是 'active'，
-        //   按钮一路写「已同步 · 推进中」——活干完了还说在推进。
-        //   ★ 判据与**服务端 ledger.goalCompletion 的 ②**一致（所有验收条都勾完了就算完成），
-        //   由调用方按「契约 + 账本」自己归约（见 formatContractCompletion），不另发明一套。
+        // ★★ task-16 的「契约全做完」与 2026-11-23 的「原生目标收尾」都**不再是「已完成」的判据**：
+        //   · 账本状态已知 ⇒ **只认账本**（上面 ledgerComplete）；
+        //   · 账本状态未知（老调用方 / 老夹具没传 goalState）⇒ 退回旧口径，保持兼容。
         const contractCompleted = syncInfo !== null && syncInfo.contractCompleted === true;
-        // ★ contractPending 已在读 phase 之前算好（见上面 goalDone 那里）。
-        const finished = goalDone || nativeDone || contractCompleted;
+        const finished = ledgerKnown ? goalDone : (goalDone || nativeDone || contractCompleted);
+        // ★★★ t24：**申请完成、等你确认**（pending_confirmation）—— 账本里有一条待你点头的完成申请。
+        //   这时目标是「进行中」+ 自动续跑暂停（账本 waitingHumanOf.waiting=true）：
+        //   既不是已完成（还没点确认），也不是推进中（停着等你）⇒ 单独一态「等你确认完成」。
+        //   ★ 读法与面板那句「等你确认完成」**同一份**：completionPendingHintOf(entries)
+        //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 complete / restart 立刻不算 pending）。
+        //   ★ entries 由调用方从状态载荷带进来（`state.entries` / 横幅取数那份）——
+        //     页面刷新后照样从账本重放，不依赖任何内存态。
+        const completionEntries = syncInfo !== null && Array.isArray(syncInfo.entries) ? syncInfo.entries : null;
+        const awaitingConfirmation = !finished && completionEntries !== null
+            && completionPendingHintOf(completionEntries) !== '';
+        // ★★★ t24：**原生目标已收尾、账本却说目标还在进行中**（错位：restart 没重同步成 / 别处把原生目标结了）。
+        //   这时同步那条线其实已经走不动了（原生目标不会再往前推）—— 不能再说「已同步」，更不是「已完成」；
+        //   如实报「同步丢了」（提示里本来就写着「可能被标成完成」—— 点两下重新同步把它补回来）。
+        const nativeGoalSpent = enabled && syncKnown && nativeDone && !finished;
+        const syncBroken = nativeGoalLost || nativeGoalSpent;
         // ★★ 2026-11-24（用户报障）：「已同步」之后目标**一次都没跑过**，界面却写「推进中」。
         //   真机读数：nativeGoal = { phase: 'active', activation: 'armed', roundsStarted: 0 }
         //   —— `resume()` 只是把引信重新装好（解除暂停），**不会打出第一轮**；
@@ -5451,12 +5490,12 @@ window.__ModuleLoader__.load({
         //   `hasGoal === false` = 确知没有目标/里程碑 ⇒ 按钮写「未创建目标」（不许假装能同步）。
         //   `hasGoal === null`  = **还不知道**（还没取到数 / 取数失败）⇒ 保持老口径，不乱说话。
         const noGoal = hasGoal === false;
-        // ★★★ 2026-11-26（用户报障「本会话从未开启原生目标同步，按钮却写『同步丢了』」）：
-        //   **判定顺序**必须是「开关没开 → 未开启态」在前：
-        //     · 开关没开 ⇒ 「未开启」态（没目标 → 'no-goal'；有/不知道 → 'idle'「点此开启同步」），
-        //       **绝不许落进「同步丢了」**（那是莫须有的指控：用户从没开过同步）；
-        //     · 开关开着 ⇒ 才轮到「已完成 / 已暂停 / 同步丢了 / 已同步」那一串，
-        //       而「同步丢了」还额外要求「原生目标**确实**不在」（见 nativeGoalLost）。
+        // ★★★ 0.5.3 真机修复（t24）：**判定顺序**（开关开着时）——
+        //   已完成（账本说 complete）→ 等你确认完成（有 pending 的完成申请 / 账本挂起等你）→
+        //   已暂停（等你拍板 / 原生暂停）→ 同步丢了（原生不在了 / 原生完成但账本说还在跑）→ 已同步。
+        //   · 「等你确认完成」必须排在「已完成」之前不可能同时成立（finished 要求账本 complete，
+        //     awaitingConfirmation 要求 completionPendingHintOf 非空 —— 后者见 complete/restart 立刻为空）；
+        //   · 已暂停：账本 paused（等你拍板那条 pause）或原生 paused/blocked。
         const state = (!sourceReady && !broken)
             ? 'loading'
             : (problem
@@ -5467,12 +5506,18 @@ window.__ModuleLoader__.load({
                         ? (noGoal ? 'no-goal' : 'idle')
                         : (finished
                             ? 'done'
-                            : (nativePaused ? 'paused' : (nativeGoalLost ? 'lost' : 'synced'))))));
+                            : (awaitingConfirmation
+                                ? 'awaiting'
+                                : ((ledgerPaused || nativePaused)
+                                    ? 'paused'
+                                    : (syncBroken ? 'lost' : 'synced')))))));
         const preset = SYNC_BUTTON_STATES[state];
         // ★ 文案走 locale；**缺翻译就用中文兜底**（按钮永远不显示空文案）。
         // ★★ 2026-11-24：「已同步」有两层意思，必须分开说 ——
         //   跑过轮次 → 「已同步 · 推进中」；一轮没跑 → 「已同步 · 待启动」。
         //   后者是**如实描述**：目标挂上去了、连上了，但机器还没动。
+        // ★★★ t24：restart 之后账本 active、勾选全在，可原生目标还没重新跑起来（roundsStarted=0 /
+        //   nativeNotStarted）⇒ 文案是「已同步 · 待启动」—— 不是「已完成」，也不是「推进中」。
         const text = problem
             ? problem.text
             : (state === 'synced' && running
@@ -5483,8 +5528,8 @@ window.__ModuleLoader__.load({
         // ★ 取数失败的诊断（读不到状态 → 原因必须**看得见**）。
         const detail = isPlainObject(loadFailure) ? formatLoadFailureDetails(loadFailure) : null;
         const failureReason = detail ? detail.reason : '';
-        // ★ 目标已完成 / 已暂停：tooltip 用该状态自己的说明，不许落回「同步丢了」那套话术。
-        const tooltip = (state === 'done' || state === 'paused' || state === 'no-goal') ? preset.aria : (problem
+        // ★ 目标已完成 / 等你确认 / 已暂停 / 未创建目标：tooltip 用该状态自己的说明，不许落回「同步丢了」那套话术。
+        const tooltip = (state === 'done' || state === 'awaiting' || state === 'paused' || state === 'no-goal') ? preset.aria : (problem
             ? problem.tooltip
             : (failureReason !== ''
                 ? `没读到宿主的目标状态：${failureReason} · ${detail.sessionText} · ${detail.requestText}`
@@ -5494,7 +5539,7 @@ window.__ModuleLoader__.load({
                     : (!available
                         ? '宿主没有 goals 服务，这个会话没法把目标同步到 DSH 原生目标；关掉只停止后续同步，不会删除已建好的原生目标'
                         : (enabled
-                            ? (nativeGoalLost
+                            ? (syncBroken
                                 ? '开关还开着，但 DSH 原生目标已经不在了（可能被标成完成、或被外部删掉）。点一下会先关掉同步开关，再点一下才会重新同步、把原生目标补回来：关掉只停止后续同步，不会删除已建好的原生目标'
                                 : '本会话的目标已同步到 DSH 原生目标（替换+联动一起生效）。再点一次可关闭：关掉只停止后续同步，不会删除已建好的原生目标')
                             : '点一下，本会话的目标才会同步到 DSH 原生目标（默认不同步）。关闭只停止后续同步，不会删除已建好的原生目标')))));
@@ -6271,9 +6316,16 @@ window.__ModuleLoader__.load({
             //   所以「刚同步成功」时它还是 null —— 那是**过期读数**，不是「原生目标没了」。
             //   判定器（formatSyncButtonState）已经把「这次同步刚成功」算进「原生目标还活着」，
             //   所以这里**不需要**把 nativeGoal 假装成对象（那会伪造状态字段）。
+            // ★★★ 0.5.3 真机修复（t24）：把**账本条目**也递给判定器 —— 它据此认出
+            //   「申请完成、等你确认」（pending 的完成申请，自动续跑暂停），与面板那句
+            //   「等你确认完成」同一把尺（completionPendingHintOf）。账本状态 goalState 本来就由
+            //   服务端按**全量账本**归约后下发（nativeSync.goalState），「已完成 ⇔ 账本 complete」。
+            //   ★ 对「目标已同步」那几态（synced）**照旧用这里的契约完成度 / 原生状态**：
+            //     contractCompleted 只在**账本状态未知**时才算「已完成」的兜底（老调用方）。
             const view = formatSyncButtonState(nativeSync, failed, translate, loadFailure, {
                 outcome: syncOutcome,
                 nativeGoal,
+                entries: ledgerEntries,
                 contractCompleted: contractCompletion.completed,
                 // ★★ 2026-11-25（用户报障）：**当前契约还有没做完的验收**。
                 //   用来压住「历史 phase 说完成」那种过判 —— 用户 goal_amend 换了一整套新
@@ -14122,12 +14174,19 @@ window.__ModuleLoader__.load({
                 const syncNativeGoalKnown = state
                     && Object.prototype.hasOwnProperty.call(state, 'nativeGoal')
                     && (state.nativeGoal === null || isPlainObject(state.nativeGoal));
+                // ★★★ 0.5.3 真机修复（t24）：面板的徽标与按钮**用同一个判定器、同一份输入**——
+                //   把账本条目（state.entries）也递进去，判定器据此认出「申请完成、等你确认」；
+                //   「已完成」只认账本归约状态（nativeSync.goalState）。面板与输入框左侧那颗按钮
+                //   从此不会一个说「已完成」一个说「进行中」。
                 const sync = formatSyncButtonState(
                     state?.nativeSync,
                     false,
                     null,
                     null,
-                    syncNativeGoalKnown ? { nativeGoal: state.nativeGoal } : null,
+                    {
+                        ...(syncNativeGoalKnown ? { nativeGoal: state.nativeGoal } : {}),
+                        ...(Array.isArray(state?.entries) ? { entries: state.entries } : {}),
+                    },
                 );
 
                 // ★★ 2026-11-24：取数失败**不再抢整页**（老式的「失败卡」整块撤了 ——
@@ -14184,23 +14243,35 @@ window.__ModuleLoader__.load({
                 //   输入框左侧的同步按钮上本来就是警告三角（图形那一半），
                 //   这里保留的是**文字**那一半（已同步 / 未同步 / 同步丢了 / 无法同步）。
                 //   2026-11-24 起它挪到「契约详情」页顶部（不再占主视图的一行）。
+                // ★★★ 0.5.3 真机修复（t24）：面板这枚徽标的**文案与配色**也改成跟按钮同一套状态值
+                //   （以前只认 synced / lost / unavailable 三种，其余全写成「未同步」——
+                //    于是「已完成 / 等你确认完成 / 同步已暂停」在面板上全被说成「未同步」，
+                //    而且 done 还是绿色成功色 ⇒ 与输入框左侧按钮两套说法）。
+                const syncBadgeText = sync.state === 'synced'
+                    ? '已同步'
+                    : (sync.state === 'done'
+                        ? '已完成'
+                        : (sync.state === 'awaiting'
+                            ? '等你确认完成'
+                            : (sync.state === 'paused'
+                                ? '同步已暂停'
+                                : (sync.state === 'lost'
+                                    ? '同步丢了'
+                                    : (sync.state === 'unavailable' ? '无法同步' : '未同步')))));
+                const syncBadgeWarn = sync.state === 'lost' || sync.state === 'awaiting' || sync.state === 'paused';
                 const syncBadge = h('span', {
                     key: 'sync',
                     style: {
                         ...badgeStyle,
-                        // ★ 第四态「同步丢了」走**警告色** —— 不许再是绿的「已同步」
+                        // ★ 第四态「同步丢了」/ 等你确认 / 已暂停 走**警告色** —— 不许再是绿的「已同步」
                         //   （按钮那处早就是警告三角了，面板这处不能两套说法）。
-                        color: sync.state === 'lost'
+                        color: syncBadgeWarn
                             ? 'var(--dsw-alias-state-warn-primary)'
                             : (sync.enabled
                                 ? 'var(--dsw-alias-state-success-primary)'
                                 : 'var(--dsw-alias-label-tertiary)'),
                     },
-                }, sync.state === 'synced'
-                    ? '已同步'
-                    : (sync.state === 'lost'
-                        ? '同步丢了'
-                        : (sync.state === 'unavailable' ? '无法同步' : '未同步')));
+                }, syncBadgeText);
                 // ★ 会话级同步开关：这一段**始终**显示（哪怕还没建过原生目标），
                 //   并写清「关掉只停止后续同步，不删除已建好的原生目标」。
                 const syncNote = h('div', { 'data-role': 'sync-note', style: noteStyle },

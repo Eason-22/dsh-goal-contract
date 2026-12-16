@@ -25,6 +25,7 @@
 - **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。
 - **冻结判据的模型复核能看到证据原文**：评审员现在拿到「这次提交的证据原文」和「同一验收条目最近几轮的评审记录」，并要求前后一致（上次判过、没有新证据不得无故改判不过；上次判不过、新证据直接回应了应改判过）。
 - **修复：恢复（restart）的回执被宿主判「invalid output」**（真机实测抓到的）：恢复时原生目标重同步成功，回执里「原生目标那边的状态」给的是 `resynced`（原生目标已重新激活），而工具的输出契约里合法值只写了三个（completed / skipped / degraded），漏了它 ⇒ 真机上账本里恢复其实写成功了，回执却被宿主判废、模型拿不到。现在把 `resynced` 补进合法值（并让实现与声明同源），顺手把 `goal_lifecycle` 所有输出路径的枚举值都过了一遍输出契约（没有别的同型洞），补了会红的守卫用例。
+- **修复：恢复（restart）之后，进度条左侧的同步按钮还挂着绿色「已完成」**（真机实测抓到的）：账本里 restart 已经写成「进行中」、13/13 勾选一条没丢，可按钮仍显示「✓ 已完成」。根因是按钮的「已完成」除了看账本，还偷偷看了「验收全勾完了」和「原生目标收尾了」——勾选不随 restart 清空，所以前者一直是真。现在**按钮的已完成只认账本归约状态**（服务端按全量账本算的 `goalState`）：restart / 用户拒绝之后回到「已同步 · 推进中」（原生目标还没跑起来时是「已同步 · 待启动」）；**申请完成、等你确认**单独一态「等你确认完成」（以前那会儿验收全勾完，按钮就已经写成「已完成」了）；原生目标已收尾而账本还说进行中 ⇒ 如实报「同步丢了」，不再冒称完成；「等你拍板」的暂停（账本 paused）也显示「同步已暂停」（以前显示「推进中」）。面板上的同步徽标与按钮走同一个判定器、同一份账本条目，不再一个说「已完成」一个说「未同步」。
 - **没有放宽的闸**：改范围 / 改验收 / 豁免验收仍要你确认；新增里程碑仍然不用你批准。
 
 ### 如实披露：三处陈旧的码点守卫从 1000 对齐到 1100
@@ -33,7 +34,7 @@
 - 同一轮里文字方向是「收紧回原文」：`goal_lifecycle` 的说明从改动版（997 码点）恢复成用户确认过的原文 + 只留两处必要改动（1078 码点）；不是为了让新文案过关而临时抬尺。
 - 实测四条主描述：1078 / 807 / 798 / 997 码点。全仓复查还剩两处写 1000 的守卫，量的是 `goal_milestone`（实测 807 码点，离 1000 尚远）⇒ 保留不动。
 
-验证口径：全量 3583 条测试全绿（0 失败）；其中收尾确认门相关用例 39 条、`goal_lifecycle` 输出枚举守卫 2 条；客户端产物与源码同步。
+验证口径：全量 3592 条测试全绿（0 失败）；其中收尾确认门相关用例 39 条、`goal_lifecycle` 输出枚举守卫 2 条、同步按钮状态守卫 9 条；客户端产物与源码同步。
 
 ## 0.5.3 — Closing needs your go-ahead; restarting does not
 
@@ -56,6 +57,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted.
 - **Model review of frozen criteria can see the submitted evidence**: the reviewer now receives the evidence text you submitted and the review records of recent rounds for the same acceptance item, and is asked to stay consistent (a criterion that passed is not flipped without new evidence; one that failed should flip when the new evidence answers it directly).
 - **Fix: the restart receipt was rejected by the host as "invalid output"** (caught on a real host): when restarting re-synced the native goal successfully, the receipt's native-goal status came back as `resynced` (native goal reactivated), while the tool's output contract listed only three legal values (completed / skipped / degraded) and missed it — on a real host the ledger did record the restart, but the receipt was rejected by the host and the model never saw it. `resynced` is now a declared legal value (implementation and declaration share one source), every enum value of every `goal_lifecycle` output path has been checked against the output contract (no other hole of the same kind), and guard tests that go red if it regresses were added.
+- **Fix: after a restart, the sync button left of the progress bar still showed a green "已完成" (Completed)** (caught on a real host): the ledger already said the goal was active again and all 13/13 ticks were kept, yet the button still read "✓ 已完成". The button's "completed" looked not only at the ledger but also at "all acceptance items ticked" and "the native goal finished" — ticks survive a restart, so the first was always true. Now the button's completed state trusts only the ledger's reduced state (the server-computed `goalState` over the full ledger): after restart / a decline it goes back to "已同步 · 推进中" ("已同步 · 待启动" while the native goal has not started running yet); "completion requested, waiting for you" gets its own state "等你确认完成" (previously the button already read "已完成" at that point when all items were ticked); native goal finished while the ledger still says in progress now honestly reports "同步丢了" instead of claiming completion; a pause waiting for your decision (ledger paused) shows "同步已暂停" (it used to show "推进中"). The panel's sync badge and the button share one judge and the same ledger entries, so they no longer disagree.
 - **What was not relaxed**: changing scope / acceptance / waiving acceptance still needs your confirmation; adding a milestone still needs no approval from you.
 
 ### Full disclosure: three stale codepoint guards aligned from 1000 to 1100
@@ -64,7 +66,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - In the same round the wording went the other way ("tighten back to the original"): the `goal_lifecycle` description went from the edited version (997 codepoints) back to the user-confirmed original plus only the two necessary edits (1078 codepoints); the limit was not raised to let new copy pass.
 - Measured: the four main descriptions are 1078 / 807 / 798 / 997 codepoints. A repository-wide recheck leaves two guards still written 1000, both measuring `goal_milestone` (measured 807 codepoints, far from 1000), left untouched.
 
-Verification: all 3583 tests green (0 failures), including 39 cases around the closing-confirmation gate and 2 output-enum guard cases for `goal_lifecycle`; the client artifact matches its source.
+Verification: all 3592 tests green (0 failures), including 39 cases around the closing-confirmation gate, 2 output-enum guard cases for `goal_lifecycle` and 9 sync-button state guard cases; the client artifact matches its source.
 
 ## 0.5.2 — 2026-12-13
 

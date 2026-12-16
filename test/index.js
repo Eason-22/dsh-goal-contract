@@ -60,6 +60,8 @@ import './goal-lifecycle.test.mjs';
 import './goal-confirm-gate.test.mjs';
 // ★★★ 0.5.3 真机修复（t23）：goal_lifecycle 每条输出路径的嵌套枚举值 ⊆ output.schema 声明（restart 的 resynced）。
 import './goal-lifecycle-output-enum.test.mjs';
+// ★★★ 0.5.3 真机修复（t24）：同步按钮状态以账本权威读侧为唯一来源（restart 后不许再显示「已完成」；待确认单独一态）。
+import './sync-button-restart-state.test.mjs';
 import './goal-item.test.mjs';
 import './goal-contract.test.mjs';
 import './rules.test.mjs';
