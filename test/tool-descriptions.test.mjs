@@ -30,15 +30,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import {
-    GOAL_SYSTEM_PROMPT_SECTION_TEXT,
-    buildGoalToolDefinitions,
-} from '../src/tools.js';
+import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { MILESTONE_PLAN_SYNC_REQUIREMENT } from '../src/rules.js';
 
 // 威胁句式（英文稿的等价物）：只会让模型敷衍地摆个空句应付，而不是照着做。
-// ★ 2026-12-15（t17）：四条主描述与系统提示段换成用户逐字确认的英文稿 ⇒ 「威胁句式」词表也跟着换成
+// ★ 2026-12-15（t17）：四条主描述换成用户逐字确认的英文稿 ⇒ 「威胁句式」词表也跟着换成
 //   英文等价物（旧中文词保留：中文参数说明仍在）。注意英文稿里 "must supply evidence" /
 //   "the user must approve" 是用户确认稿里的正常要求，不列入威胁词；这里专抓「否则就…/会被拒/被拦」那类恐吓句式。
 const THREAT = /否则拒绝|不建就|会被拦|\bor else\b|otherwise[^.]*\b(?:rejected|blocked|refused)\b|will be (?:rejected|blocked|refused)\b/iu;
@@ -190,17 +187,12 @@ test('goal_ask 的英文 description 写清「挂上之后继续做别的」，�
 
 test('四个 description：无威胁句式、各不超 1100 码点（语言换算后的尺 + t31 余量）、逐字等于确认稿、无中文残留', () => {
     // ★★ t17：四条主描述换成用户逐字确认的英文稿。旧稿末尾的中文段 MILESTONE_PLAN_SYNC_REQUIREMENT
-    //   已从工具描述里删掉 —— 内容并入系统提示段（英文稿，每轮在场）。规则常量本身仍在 rules.js（闸照旧用）。
+    //   已从工具描述里删掉；规则常量本身仍在 rules.js（闸照旧用）。
     const milestoneText = textOf('goal_milestone');
     assert.equal(
         milestoneText.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
         false,
-        '★★ 旧的中文段已从 goal_milestone 描述里删掉（内容并入系统提示段）',
-    );
-    assert.equal(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
-        true,
-        '★ 旧中文段的英文等价内容在系统提示段里（每轮在场）',
+        '★★ 旧的中文段已从 goal_milestone 描述里删掉',
     );
 
     const names = ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask'];
@@ -333,11 +325,6 @@ test('★★★ t5 F2：goal_note 的英文 description 把边界写清，且与
     assert.ok(noteText.includes('changing what counts as done uses goal_lifecycle(action:"amend")'),
         '★ goal_note 正文要点名「改什么算做完走 goal_lifecycle(action:"amend")」');
     assert.ok(noteText.includes('neither is a note'), '★ goal_note 正文要写清「这两条都不是 note」');
-    // 「新增里程碑不用等批准」那句现在写在系统提示段（每轮在场）里。
-    assert.ok(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user\'s consent.'),
-        '★ 「新增里程碑不用等批准、改范围/验收才要用户同意」写在系统提示段',
-    );
     // ④ index.js 的捕获提示里，同一条路由也是 add（两边不许分叉）。
     const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     assert.match(indexSource, /一件新东西\*\* → goal_milestone\(action:"add"\)/u,

@@ -165,8 +165,8 @@ const seedState = (sid, { stepSeq = 0, lastInjectedStep = 0, lastInjectedTurn = 
 
 test('T-D7 规则层：新类 milestone-reminder 唯一、默认开启、排在 pending-question 之后；状态行无方案版本', () => {
     assert.equal(INJECTION_TOGGLE_CLASSES.filter((one) => one === 'milestone-reminder').length, 1, '★ 类名唯一');
-    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1], 'milestone-reminder', '★ 末尾追加');
-    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2], 'pending-question', '★ 挂在 pending-question 之后');
+    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1], 'goal-create-reminder', '★ 末尾追加的是目标创建提醒');
+    assert.equal(INJECTION_TOGGLE_CLASSES.indexOf('milestone-reminder'), INJECTION_TOGGLE_CLASSES.indexOf('pending-question') + 1, '★ milestone-reminder 仍紧跟 pending-question（其后是 goal-create-reminder）');
     assert.equal(INJECTION_TOGGLE_DEFAULTS['milestone-reminder'], true, '★ 默认开启');
     for (const one of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'subagent-interrupt', 'session-status-line', 'recall', 'closing-list', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question']) {
         assert.ok(INJECTION_TOGGLE_CLASSES.includes(one), `★ 既有类 ${one} 仍在`);

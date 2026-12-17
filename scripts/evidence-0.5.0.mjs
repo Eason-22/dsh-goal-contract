@@ -12,6 +12,8 @@
  *   它同时是**交付物的复核入口**：别人 clone 下来 `node scripts/evidence-0.5.0.mjs` 就知道过没过。
  * ★ 本轮口径迁移：已删除的执行方案 / 执行文档旧断言不再要求；[2.1] 改验「执行方案整套移除」，
  *   [2.3] 改验「里程碑更新提醒（完成句+实词线索 + 24 步/4 turn 双冷却）」，
+ *   [2.4] 增验「目标创建提醒（逐字文案 / 通用交付证据 / 首次后每个新 turn 一次直到建目标 / 已有目标不注入 / 开关）
+ *   + Goals and milestones 系统提示段不再注册（源码零残留、四条工具描述保留）」，
  *   [3.2] 增验「state.notes 归约（31 surfaced→1 条、固定 8 键、超 200 条裁剪仍保留）」。
  *
  * ★ 干净检出可跑（验收硬要求）：
@@ -34,6 +36,15 @@ import {
     milestoneReminderCoolingDown,
     milestoneReminderText,
 } from '../src/milestone-reminder.js';
+import {
+    GOAL_CREATE_REMINDER_TEXT,
+    goalCreateReminderDue,
+    goalCreateReminderTurnKey,
+    isGoalCreateDeliveryEvidence,
+    normalizeGoalCreateReminderState,
+} from '../src/goal-create-reminder.js';
+import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS } from '../src/rules.js';
+import * as goalToolsApi from '../src/tools.js';
 import { listJsFiles, scanBareLedgerAwaits, scanErrorPaths } from '../test/_error-path-scan.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -79,7 +90,7 @@ function readAllSources(dir) {
 
 const SNAPSHOT = readAllSources(SRC);
 
-// ── 14 条检查 ────────────────────────────────────────────────────────────────
+// ── 15 条检查 ────────────────────────────────────────────────────────────────
 // 每条：{ id, title, run() ⇒ { ok, reading } }。读数一律**现算**，不许写死。
 
 /** 1.1 父子结构：里程碑为父、验收条目为子 —— **逐条 id + 文本 diff 为空**（不是只比数量）。 */
@@ -398,6 +409,160 @@ async function checkMilestoneReminder() {
     };
 }
 
+/**
+ * 2.4 目标创建提醒 + 去掉 Goals and milestones 系统提示段：
+ *   · 文案逐字（独立字面量比对，181 码点）；
+ *   · 通用交付证据：改工作区文件 / 非只读命令 / 对外改状态 = true；只读 / run_code / 临时目录写 / 临时脚本 / 本插件工具 = false；
+ *   · turn 键：有宿主 turn 用 turn:<n>；缺失退回 human:<真人消息标识>；都无 → ''；
+ *   · 节奏：首次 true；同 turn false；新 turn 无新证据仍 true（不按步数冷却）；已有目标 false；空 turn false；
+ *   · 状态规整、开关末尾追加且默认开；
+ *   · 系统提示段不再注册：src 零残留 + tools 不再导出旧段 + 四条工具描述仍保留。
+ */
+async function checkGoalCreateReminder() {
+    const EXPECTED_TEXT = '【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。';
+    const textOk = GOAL_CREATE_REMINDER_TEXT === EXPECTED_TEXT
+        && Array.from(GOAL_CREATE_REMINDER_TEXT).length === 181;
+
+    const tmpDir = os.tmpdir();
+    // ★ 合成一个**不在系统临时目录下**的工作区根：干净检出副本本身可能就在 tmpdir 下（那时
+    //   ROOT 会被「临时目录路径不算交付」正确排除）—— 证据判定要用与仓库实际位置无关的路径。
+    const workspaceRoot = path.join(path.parse(tmpDir).root, 'ev-goal-create-reminder-workspace');
+    const workspaceFile = path.join(workspaceRoot, 'src', 'ev-goal-create-reminder-probe.js');
+    const tmpFile = path.join(tmpDir, 'ev-goal-create-reminder-probe.mjs');
+    const positiveCases = [
+        isGoalCreateDeliveryEvidence({
+            tool: 'write',
+            args: { file_path: workspaceFile },
+            action: { tool: 'write', kind: 'write', path: workspaceFile },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'pwsh',
+            args: { command: 'Set-Content -Path docs/a.md -Value x' },
+            action: { tool: 'pwsh', kind: 'command', command: 'Set-Content -Path docs/a.md -Value x' },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'plugin_manager',
+            args: {},
+            action: { tool: 'plugin_manager', kind: 'manage' },
+            tmpDir,
+            workspaceRoot,
+        }),
+    ];
+    const negativeCases = [
+        isGoalCreateDeliveryEvidence({
+            tool: 'read',
+            args: { file_path: path.join(workspaceRoot, 'README.md') },
+            action: { tool: 'read', kind: 'read' },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'pwsh',
+            args: { command: 'Get-ChildItem' },
+            action: { tool: 'pwsh', kind: 'command', command: 'Get-ChildItem' },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'cua_run_code',
+            args: { code: 'return 1;' },
+            action: { tool: 'cua_run_code', kind: 'command', command: 'return 1;' },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'write',
+            args: { file_path: tmpFile },
+            action: { tool: 'write', kind: 'write', path: tmpFile },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'pwsh',
+            args: { command: `node "${tmpFile}"` },
+            action: { tool: 'pwsh', kind: 'command', command: `node "${tmpFile}"` },
+            tmpDir,
+            workspaceRoot,
+        }),
+        isGoalCreateDeliveryEvidence({
+            tool: 'goal_lifecycle',
+            args: { action: 'declare' },
+            action: { tool: 'goal_lifecycle', kind: 'manage' },
+            tmpDir,
+            workspaceRoot,
+        }),
+    ];
+    const positiveHits = positiveCases.filter((one) => one === true).length;
+    const negativeHits = negativeCases.filter((one) => one === false).length;
+    const evidenceOk = positiveHits === positiveCases.length && negativeHits === negativeCases.length;
+
+    const turnPresent = goalCreateReminderTurnKey({ turn: 3, humanMark: 'id:u-1' }) === 'turn:3';
+    const turnMissing = goalCreateReminderTurnKey({ humanMark: 'id:u-1' }) === 'human:id:u-1';
+    const turnNone = goalCreateReminderTurnKey({}) === '';
+    const turnOk = turnPresent && turnMissing && turnNone;
+
+    const firstDue = goalCreateReminderDue({
+        goalExists: false, deliverySeen: true, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    });
+    const sameTurn = goalCreateReminderDue({
+        goalExists: false, deliverySeen: true, turnKey: 'turn:1', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: '',
+    });
+    const nextTurn = goalCreateReminderDue({
+        goalExists: false, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: '',
+    });
+    const goalExists = goalCreateReminderDue({
+        goalExists: true, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    });
+    const emptyTurn = goalCreateReminderDue({
+        goalExists: false, deliverySeen: true, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    });
+    const suppressedTurn = goalCreateReminderDue({
+        goalExists: false, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
+    });
+    const dueOk = firstDue === true && sameTurn === false && nextTurn === true
+        && goalExists === false && emptyTurn === false && suppressedTurn === false;
+
+    const emptyState = normalizeGoalCreateReminderState(null);
+    const stateOk = emptyState?.version === 1 && Object.keys(emptyState.sessions ?? {}).length === 0;
+
+    const toggleOk = INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-create-reminder'
+        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2] === 'milestone-reminder'
+        && INJECTION_TOGGLE_DEFAULTS['goal-create-reminder'] === true;
+
+    // 系统提示段「Goals and milestones」不再注册：src 零残留、tools 不再导出旧段、四条工具描述仍保留。
+    const SYSTEM_PROMPT_RESIDUE = /Goals and milestones|goals-and-milestones|GOAL_SYSTEM_PROMPT_SECTION|registerGoalSystemPromptSection|systemPrompt/gu;
+    let systemPromptResidual = 0;
+    for (const { text } of SNAPSHOT) {
+        systemPromptResidual += (text.match(SYSTEM_PROMPT_RESIDUE) ?? []).length;
+    }
+    const sectionExportsGone = !Object.keys(goalToolsApi)
+        .some((name) => /^GOAL_SYSTEM_PROMPT_SECTION_|^registerGoalSystemPromptSection$/.test(name));
+    const env = makeEnv();
+    const milestoneDef = env.defsByName.get('goal_milestone');
+    const milestoneDescription = String(milestoneDef?.description ?? '');
+    const descriptionsKept = env.defs.length === 4
+        && milestoneDescription.startsWith('Manage milestones and acceptance items:')
+        && milestoneDescription.includes('do not check one you have not finished');
+    const systemPromptOk = systemPromptResidual === 0 && sectionExportsGone && descriptionsKept;
+
+    const ok = textOk && evidenceOk && turnOk && dueOk && stateOk && toggleOk && systemPromptOk;
+    return {
+        ok,
+        reading: `逐字文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点）`
+            + `｜交付证据：正例 ${positiveHits}/${positiveCases.length}、反例不触发 ${negativeHits}/${negativeCases.length}`
+            + `（正：write 工作区 / pwsh 非只读 / plugin_manager；反：read / 只读命令 / cua_run_code / 临时目录写 / 临时脚本 / goal_lifecycle）`
+            + `｜turn 键：有 turn=${String(turnPresent)}、缺 turn=${String(turnMissing)}、都无=${String(turnNone)}`
+            + `｜每新 turn 一次：首次=${String(firstDue)}、同 turn=${String(sameTurn)}、新 turn 无新证据=${String(nextTurn)}、已有目标=${String(goalExists)}、空 turn=${String(emptyTurn)}、已抑制同 turn=${String(suppressedTurn)}`
+            + `｜状态规整=${String(stateOk)}｜开关末位 goal-create-reminder + 默认开=${String(toggleOk)}`
+            + `｜系统提示段残留 ${systemPromptResidual} 处（扫 ${SNAPSHOT.length} 个 src 文件；旧导出已删=${String(sectionExportsGone)}）`
+            + `｜四条工具描述保留=${String(descriptionsKept)}`,
+    };
+}
+
 /** 3.1 未完结事项只记一条 + cue：带线索能记、读回不丢，且**没线索的记不下来**。 */
 async function checkNoteCue() {
     const env = makeEnv();
@@ -573,7 +738,7 @@ async function checkGuards() {
 }
 
 /**
- * 14 条检查（5 个验收项 × 子里程碑 —— 序号与目标契约一致）。
+ * 15 条检查（5 个验收项 × 子里程碑 —— 序号与目标契约一致）。
  *
  * @type {Array<{id: string, title: string, run: Function}>}
  */
@@ -584,6 +749,7 @@ const CHECKS = [
     { id: '2.1', title: '执行方案整套移除（写侧拒旧字段 + 运行时契约无方案键 + 源码零残留）', run: checkPlanRemoved },
     { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
     { id: '2.3', title: '里程碑更新提醒（完成句+未勾项线索匹配 + 24 步/4 turn 双冷却）', run: checkMilestoneReminder },
+    { id: '2.4', title: '目标创建提醒（逐字文案 + 通用交付证据 + 每新 turn 一次直到建目标）+ Goals and milestones 系统提示段已移除', run: checkGoalCreateReminder },
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
     { id: '3.2', title: '未完结事项可召回 + state.notes 全量归约', run: checkNoteRecall },
     { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },

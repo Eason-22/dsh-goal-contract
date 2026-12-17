@@ -121,7 +121,6 @@ const ZERO_REFERENCE_WHITELIST = Object.freeze({
     ],
     'src/rules.js': [
         ['COORDINATION_TOOL_SUFFIXES', '规则面留下的常量（清理归「旧死代码」单）'],
-        ['noGoalReminderText', '规则面留下的文案（清理归「旧死代码」单）'],
         ['recordRecallSurfaced', '规则面留下的回调（清理归「旧死代码」单）'],
     ],
     'src/sessionlog.js': [
@@ -299,11 +298,16 @@ function withSrcCopy(fn) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零引用 ⇒ 白名单外一律红）', () => {
+    // ★ 工作树里「已从磁盘删除、但还没 commit」的 git 跟踪文件（例如按契约整文件删掉的旧测试）：
+    //   `git ls-files` 仍会列出它，扫描器逐个 readFileSync 会 ENOENT。只把**磁盘上确实不存在**的
+    //   跟踪文件从读取清单里排除（不改变 git 调用点宇宙的口径；提交后它们本就不在 ls-files 里）。
+    const trackedNow = listGitTrackedFiles(ROOT, ['.js', '.mjs']);
+    const missingTracked = (trackedNow.files ?? []).filter((one) => !fs.existsSync(one));
     const result = scanZeroReferenceExports({
         srcRoot: SRC,
         repoRoot: ROOT,
         // ★ 这两份文件**登记**了那些名字（白名单 / 扫描器）⇒ 登记不是调用点，排除掉。
-        excludeFiles: [fileURLToPath(import.meta.url), path.join(TEST, '_mechanism-scan.mjs')],
+        excludeFiles: [fileURLToPath(import.meta.url), path.join(TEST, '_mechanism-scan.mjs'), ...missingTracked],
     });
     // ★★★ t207（blocker）：**调用点宇宙必须是 git 跟踪口径**，不许是「本机目录里有什么」。
     //   本机有未跟踪的 `.work/` 历史备份 ⇒ 用目录遍历会把它们当调用点 ⇒

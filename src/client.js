@@ -15884,6 +15884,7 @@ export const INJECTION_TOGGLE_KEYS = Object.freeze([
     'task-notice',
     'pending-question',
     'milestone-reminder',
+    'goal-create-reminder',
 ]);
 
 /**
@@ -15966,6 +15967,11 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
                 key: 'milestone-reminder',
                 label: '里程碑更新提醒',
                 hint: '你说某条里程碑已做完、却还没勾选时，提醒你补勾并附证据。关掉只是不再提醒；不会自动勾选。',
+            }),
+            Object.freeze({
+                key: 'goal-create-reminder',
+                label: '目标创建提醒',
+                hint: '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
             }),
         ]),
     }),
