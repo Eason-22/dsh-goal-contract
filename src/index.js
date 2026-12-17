@@ -99,7 +99,6 @@ import {
     GOAL_CREATE_REMINDER_TEXT,
     goalCreateReminderDue,
     goalCreateReminderTurnKey,
-    isGoalCreateDeliveryEvidence,
     normalizeGoalCreateReminderState,
 } from './goal-create-reminder.js';
 // ★★ 捕获提醒的**去重状态**纯函数层（指纹 → 上次提醒时刻 + 30 分钟时间窗；零 fs 依赖）。
@@ -6765,7 +6764,7 @@ function writeMilestoneReminderState(stateDir, state, { logger = console } = {})
 }
 
 /** 目标创建提醒的固定审计原因。 */
-const GOAL_CREATE_REMINDER_REASON = '已出现真实交付动作且本会话仍无目标（每个新 turn 提醒一次，直到创建目标）';
+const GOAL_CREATE_REMINDER_REASON = '双数轮且本会话仍无目标（同回合至多提醒一次，直到创建目标）';
 
 /**
  * 目标创建提醒状态文件的完整路径（`<stateDir>/goal-create-reminder.json`）。
@@ -6782,7 +6781,7 @@ function goalCreateReminderStatePath(stateDir) {
  *
  * @param {string} [stateDir] 状态目录。
  * @param {{logger?: any}} [options]
- * @returns {{version:number, sessions: Record<string, {deliverySeen:boolean,evidenceAt:number,lastInjectedTurnKey:string,lastInjectedAt:number,lastSuppressedTurnKey:string}>}}
+ * @returns {{version:number, sessions: Record<string, {lastInjectedTurnKey:string,lastInjectedAt:number,lastSuppressedTurnKey:string}>}}
  */
 function readGoalCreateReminderState(stateDir, { logger = console } = {}) {
     try {
@@ -6865,8 +6864,8 @@ export function apply(ctx, config = {}) {
       return entry;
   };
   // ── ★★ 2026-12-17：目标创建提醒的运行态（只在 apply 闭包内；每 root 会话独立）────
-  //   · goalCreateReminderState：状态文件的内存副本（deliverySeen / 上次实际注入或抑制的 turn 键）；
-  //   · 没有候选队列 / 没有步数计时：到期完全由「当前是 root + 无目标 + 有证据 + 当前 turn 未处理」推导。
+  //   · goalCreateReminderState：状态文件的内存副本（上次实际注入或抑制的 turn 键）；
+  //   · 没有候选队列 / 没有步数计时：到期完全由「当前是 root + 无目标 + 正偶数 turn + 该 turn 未处理」推导。
   let goalCreateReminderState = null;
   const goalCreateReminderSessionStateOf = (sessionId) => {
       if (goalCreateReminderState === null) {
@@ -6876,8 +6875,6 @@ export function apply(ctx, config = {}) {
       let entry = Object.prototype.hasOwnProperty.call(sessions, sessionId) ? sessions[sessionId] : null;
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
           entry = {
-              deliverySeen: false,
-              evidenceAt: 0,
               lastInjectedTurnKey: '',
               lastInjectedAt: 0,
               lastSuppressedTurnKey: '',
@@ -6890,15 +6887,6 @@ export function apply(ctx, config = {}) {
           });
       }
       return entry;
-  };
-  const lookupGoalCreateReminderSession = (sessionId) => {
-      if (goalCreateReminderState === null) {
-          goalCreateReminderState = readGoalCreateReminderState(diagnosticDir, { logger });
-      }
-      const sessions = goalCreateReminderState.sessions;
-      if (!Object.prototype.hasOwnProperty.call(sessions, sessionId)) return null;
-      const entry = sessions[sessionId];
-      return entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
   };
 
   // ── ★★ 事件驱动（2026-12-02）：注册投影 + 造状态发布器 ────────────────────
@@ -8947,25 +8935,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
      * @returns {{role: 'root'|'member'|'unknown', label: string, parentLabel: string, parentId: string}}
      */
     const describeSession = (sessionId) => describeSessionDeep(sessionId, 0);
-
-    /**
-     * 目标创建提醒的归属目标 = root 会话：主会话自己 → 自己；子会话（含嵌套）沿 parentId 逐级上溯；
-     * 拿不到 / 成环 / 超深度一律 ''（保守不猜）。与 describeSession / SESSION_LINEAGE_MAX_DEPTH 同作用域。
-     */
-    const goalCreateReminderRootOf = (sessionId) => {
-        let current = String(sessionId ?? '').trim();
-        if (current === '') return '';
-        const seen = new Set();
-        for (let hop = 0; hop <= SESSION_LINEAGE_MAX_DEPTH; hop += 1) {
-            if (seen.has(current)) return '';
-            seen.add(current);
-            const info = describeSession(current);
-            if (info.role === 'root') return current;
-            if (info.role !== 'member' || info.parentId === '' || info.parentId === current) return '';
-            current = info.parentId;
-        }
-        return '';
-    };
 
     /**
      * 「子代理被打断 ⇒ 通知主代理」的**待办清单**（**只在本插件内存里**）。
@@ -12436,60 +12405,56 @@ const rememberAction = (sessionId, execution) => {
                         // degrade: 提醒处理失败只记调试日志，不阻断本轮
                         logger.debug?.(`[${name}] 里程碑更新提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
-                    // ── ★★ 2026-12-17：目标创建提醒（出现真实交付动作且仍无目标；首次后每个新 turn 一次直到建目标）
+                    // ── ★★ 2026-12-17（rev2）：目标创建提醒（只在主会话、无目标、正偶数轮（第 2、4、6…轮）时）
                     //   ★ 只提醒主会话（root）；子会话 pre-step 整段跳过。
-                    //   ★ 不按步数冷却：turn 键来自宿主 payload.turn，缺失时退回真人消息标识；都无 → '' 不注入。
-                    //   ★ 注入前查 root 目标账本：已有目标 → 清零 deliverySeen、不注入、不写该类审计。
+                    //   ★ turn 只认宿主 payload.turn 的正整数；缺失 / 非整数 / 非正数 → 不注入（不猜奇偶）。
+                    //   ★ 到期只看「无目标 + 正偶数 turn + 该 turn 尚未处理」：不看是否动过手 / 交付证据 / 步数。
+                    //   ★ 注入前查 root 目标账本：已有目标 → 不注入、不写该类审计、不写状态。
                     //   ★ 开关 / 审计只走统一出口 injectWithAudit；开关关 → injected:false, chars:0 且不更新实际注入态。
                     try {
                         const selfLineage = describeSession(sessionId);
                         if (selfLineage.role === 'root') {
-                            const goalReminderEntry = lookupGoalCreateReminderSession(sessionId);
-                            if (goalReminderEntry && goalReminderEntry.deliverySeen === true) {
-                                const goalReminderTurnKey = goalCreateReminderTurnKey({
-                                    turn: payload?.turn,
-                                    humanMark: userTurnMark(decision.messages),
-                                });
-                                let goalExistsForReminder = false;
-                                let goalLedgerReadable = true;
-                                try {
-                                    const goalReminderContract = await ledger.read(sessionId);
-                                    goalExistsForReminder = !contractIsEmpty(goalReminderContract);
-                                } catch (error) {
-                                    // degrade: 读 root 目标账本失败时本步保守不提醒，下一步重试
-                                    goalLedgerReadable = false;
-                                    logger.debug?.(`[${name}] 目标创建提醒读目标账本失败（本步不提醒）: ${error?.message ?? error}`);
-                                }
-                                if (goalLedgerReadable && goalExistsForReminder) {
-                                    goalReminderEntry.deliverySeen = false;
-                                    goalReminderEntry.evidenceAt = 0;
-                                    writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
-                                } else if (goalLedgerReadable && goalCreateReminderDue({
+                            const goalReminderTurnKey = goalCreateReminderTurnKey({ turn: payload?.turn });
+                            if (goalReminderTurnKey !== '') {
+                                const goalReminderEntry = goalCreateReminderSessionStateOf(sessionId);
+                                const goalReminderWindow = goalCreateReminderDue({
                                     goalExists: false,
-                                    deliverySeen: goalReminderEntry.deliverySeen,
                                     turnKey: goalReminderTurnKey,
                                     lastInjectedTurnKey: goalReminderEntry.lastInjectedTurnKey,
                                     lastSuppressedTurnKey: goalReminderEntry.lastSuppressedTurnKey,
-                                })) {
-                                    const goalReminderOut = injectWithAudit(decision, {
-                                        stateDir: diagnosticDir,
-                                        sessionId,
-                                        turn: injectionContext.turn,
-                                        toggles: injectionToggles,
-                                        className: GOAL_CREATE_REMINDER_CLASS,
-                                        text: GOAL_CREATE_REMINDER_TEXT,
-                                        reason: GOAL_CREATE_REMINDER_REASON,
-                                    });
-                                    decision = goalReminderOut.decision;
-                                    if (goalReminderOut.injected) {
-                                        goalReminderEntry.lastInjectedTurnKey = goalReminderTurnKey;
-                                        goalReminderEntry.lastInjectedAt = Date.now();
-                                    } else {
-                                        // 开关关掉（injected:false）：不更新实际注入态，只记本 turn 已评估，防同一 turn 重复审计。
-                                        goalReminderEntry.lastSuppressedTurnKey = goalReminderTurnKey;
+                                });
+                                if (goalReminderWindow) {
+                                    let goalExistsForReminder = false;
+                                    let goalLedgerReadable = true;
+                                    try {
+                                        const goalReminderContract = await ledger.read(sessionId);
+                                        goalExistsForReminder = !contractIsEmpty(goalReminderContract);
+                                    } catch (error) {
+                                        // degrade: 读 root 目标账本失败时本步保守不提醒，下一步/下一回合重试
+                                        goalLedgerReadable = false;
+                                        logger.debug?.(`[${name}] 目标创建提醒读目标账本失败（本步不提醒）: ${error?.message ?? error}`);
                                     }
-                                    writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
-                                    logger.info?.(`[${name}] 目标创建提醒${goalReminderOut.injected ? '已注入' : '未注入（开关关或形状不合法）'}（turnKey=${goalReminderTurnKey}）`);
+                                    if (goalLedgerReadable && !goalExistsForReminder) {
+                                        const goalReminderOut = injectWithAudit(decision, {
+                                            stateDir: diagnosticDir,
+                                            sessionId,
+                                            turn: injectionContext.turn,
+                                            toggles: injectionToggles,
+                                            className: GOAL_CREATE_REMINDER_CLASS,
+                                            text: GOAL_CREATE_REMINDER_TEXT,
+                                            reason: GOAL_CREATE_REMINDER_REASON,
+                                        });
+                                        decision = goalReminderOut.decision;
+                                        if (goalReminderOut.injected) {
+                                            goalReminderEntry.lastInjectedTurnKey = goalReminderTurnKey;
+                                            goalReminderEntry.lastInjectedAt = Date.now();
+                                        } else {
+                                            // 开关关掉（injected:false）：不更新实际注入态，只记本 turn 已评估，防同一 turn 重复审计。
+                                            goalReminderEntry.lastSuppressedTurnKey = goalReminderTurnKey;
+                                        }
+                                        writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
+                                        logger.info?.(`[${name}] 目标创建提醒${goalReminderOut.injected ? '已注入' : '未注入（开关关或形状不合法）'}（turnKey=${goalReminderTurnKey}）`);
+                                    }
                                 }
                             }
                         }
@@ -13898,35 +13863,6 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 收尾清单判定失败（不影响这一轮）: ${error?.message ?? error}`);
                         }
-                        // ── ★★ 2026-12-17：目标创建提醒的证据记录（真实交付动作 → 归属 root）────
-                        //   · 只在成功结果里记：工具名 + 参数 + action + 工作区根，不看输出正文 / 不调模型；
-                        //   · 归属 root 未知 ⇒ 丢弃；只给 root 建条目；首次置位才写盘；
-                        //   · fail-open：出错只 debug，不影响本次工具结果。
-                        try {
-                            const deliveryArgs = argsOfExecution(execution);
-                            const deliveryAction = actionFromExecution(execution);
-                            if (isGoalCreateDeliveryEvidence({
-                                tool,
-                                args: deliveryArgs,
-                                action: deliveryAction,
-                                tmpDir: os.tmpdir(),
-                                workspaceRoot: sessionRoots.get(sessionId) ?? '',
-                            })) {
-                                const deliveryRoot = goalCreateReminderRootOf(sessionId);
-                                if (deliveryRoot !== '') {
-                                    const deliveryEntry = goalCreateReminderSessionStateOf(deliveryRoot);
-                                    if (deliveryEntry.deliverySeen !== true) {
-                                        deliveryEntry.deliverySeen = true;
-                                        deliveryEntry.evidenceAt = Date.now();
-                                        writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
-                                    }
-                                }
-                            }
-                        } catch (error) {
-                            // degrade: 目标创建提醒证据记录失败只记调试日志，不阻断工具结果
-                            logger.debug?.(`[${name}] 目标创建提醒证据记录失败（不影响本次调用）: ${error?.message ?? error}`);
-                        }
-
                         return;
                     }
                     const failureText = toolFailureText(result).slice(0, 200);

@@ -180,8 +180,8 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         const gcrPath = path.join(dir, 'src', 'goal-create-reminder.js');
         const gcrOrig = fs.readFileSync(gcrPath, 'utf8');
         const dueMutated = gcrOrig.replace(
-            'if (goalExists === true) return false;',
-            'if (false && goalExists === true) return false;',
+            'if (goalExists !== false) return false;',
+            'if (false && goalExists !== false) return false;',
         );
         assert.notEqual(dueMutated, gcrOrig, '★ 变异必须真的改到源码（goalExists 闸锚点没变说明反证失效）');
         fs.writeFileSync(gcrPath, dueMutated, 'utf8');
@@ -193,7 +193,7 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         fs.writeFileSync(gcrPath, gcrOrig, 'utf8');
 
         // ③ 逐字文案改了一个逗号 ⇒ [2.4] 必须红。
-        const textMutated = gcrOrig.replace('【目标创建提醒】检测到', '【目标创建提醒】，检测到');
+        const textMutated = gcrOrig.replace('【目标创建提醒】如果', '【目标创建提醒】，如果');
         assert.notEqual(textMutated, gcrOrig, '★ 变异必须真的改到源码（文案锚点没变说明反证失效）');
         fs.writeFileSync(gcrPath, textMutated, 'utf8');
         const textRun = runEvidence(dir, script);

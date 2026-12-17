@@ -40,7 +40,6 @@ import {
     GOAL_CREATE_REMINDER_TEXT,
     goalCreateReminderDue,
     goalCreateReminderTurnKey,
-    isGoalCreateDeliveryEvidence,
     normalizeGoalCreateReminderState,
 } from '../src/goal-create-reminder.js';
 import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS } from '../src/rules.js';
@@ -419,115 +418,59 @@ async function checkMilestoneReminder() {
  *   · 系统提示段不再注册：src 零残留 + tools 不再导出旧段 + 四条工具描述仍保留。
  */
 async function checkGoalCreateReminder() {
-    const EXPECTED_TEXT = '【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。';
+    const EXPECTED_TEXT = '【目标创建提醒】如果你和用户已经确认了实施方案，且接下来是要落地并验收的多步任务，请先调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收，再动手；如果还在讨论方案、只是查资料或回答提问，或者只是简单改个文档这类小活，不用创建目标，忽略本条即可。';
     const textOk = GOAL_CREATE_REMINDER_TEXT === EXPECTED_TEXT
-        && Array.from(GOAL_CREATE_REMINDER_TEXT).length === 181;
+        && Array.from(GOAL_CREATE_REMINDER_TEXT).length === 210
+        && GOAL_CREATE_REMINDER_TEXT.includes('已经确认了实施方案')
+        && GOAL_CREATE_REMINDER_TEXT.includes('简单改个文档这类小活，不用创建目标')
+        && !GOAL_CREATE_REMINDER_TEXT.includes('检测到你已经开始动手干活了');
 
-    const tmpDir = os.tmpdir();
-    // ★ 合成一个**不在系统临时目录下**的工作区根：干净检出副本本身可能就在 tmpdir 下（那时
-    //   ROOT 会被「临时目录路径不算交付」正确排除）—— 证据判定要用与仓库实际位置无关的路径。
-    const workspaceRoot = path.join(path.parse(tmpDir).root, 'ev-goal-create-reminder-workspace');
-    const workspaceFile = path.join(workspaceRoot, 'src', 'ev-goal-create-reminder-probe.js');
-    const tmpFile = path.join(tmpDir, 'ev-goal-create-reminder-probe.mjs');
-    const positiveCases = [
-        isGoalCreateDeliveryEvidence({
-            tool: 'write',
-            args: { file_path: workspaceFile },
-            action: { tool: 'write', kind: 'write', path: workspaceFile },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'pwsh',
-            args: { command: 'Set-Content -Path docs/a.md -Value x' },
-            action: { tool: 'pwsh', kind: 'command', command: 'Set-Content -Path docs/a.md -Value x' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'plugin_manager',
-            args: {},
-            action: { tool: 'plugin_manager', kind: 'manage' },
-            tmpDir,
-            workspaceRoot,
-        }),
-    ];
-    const negativeCases = [
-        isGoalCreateDeliveryEvidence({
-            tool: 'read',
-            args: { file_path: path.join(workspaceRoot, 'README.md') },
-            action: { tool: 'read', kind: 'read' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'pwsh',
-            args: { command: 'Get-ChildItem' },
-            action: { tool: 'pwsh', kind: 'command', command: 'Get-ChildItem' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'cua_run_code',
-            args: { code: 'return 1;' },
-            action: { tool: 'cua_run_code', kind: 'command', command: 'return 1;' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'write',
-            args: { file_path: tmpFile },
-            action: { tool: 'write', kind: 'write', path: tmpFile },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'pwsh',
-            args: { command: `node "${tmpFile}"` },
-            action: { tool: 'pwsh', kind: 'command', command: `node "${tmpFile}"` },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'goal_lifecycle',
-            args: { action: 'declare' },
-            action: { tool: 'goal_lifecycle', kind: 'manage' },
-            tmpDir,
-            workspaceRoot,
-        }),
-    ];
-    const positiveHits = positiveCases.filter((one) => one === true).length;
-    const negativeHits = negativeCases.filter((one) => one === false).length;
-    const evidenceOk = positiveHits === positiveCases.length && negativeHits === negativeCases.length;
-
-    const turnPresent = goalCreateReminderTurnKey({ turn: 3, humanMark: 'id:u-1' }) === 'turn:3';
-    const turnMissing = goalCreateReminderTurnKey({ humanMark: 'id:u-1' }) === 'human:id:u-1';
-    const turnNone = goalCreateReminderTurnKey({}) === '';
-    const turnOk = turnPresent && turnMissing && turnNone;
+    const turnPresent = goalCreateReminderTurnKey({ turn: 3 }) === 'turn:3'
+        && goalCreateReminderTurnKey({ turn: '3' }) === 'turn:3';
+    const turnMissing = goalCreateReminderTurnKey({ humanMark: 'id:u-1' }) === ''
+        && goalCreateReminderTurnKey({ turn: 3.5 }) === ''
+        && goalCreateReminderTurnKey({ turn: 0 }) === ''
+        && goalCreateReminderTurnKey({}) === '';
+    const turnOk = turnPresent && turnMissing;
 
     const firstDue = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    });
+    const oddTurn = goalCreateReminderDue({
+        goalExists: false, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const sameTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:1', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: '',
+        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
     });
-    const nextTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: '',
+    const nextEven = goalCreateReminderDue({
+        goalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
     });
     const goalExists = goalCreateReminderDue({
-        goalExists: true, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        goalExists: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const emptyTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        goalExists: false, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const suppressedTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
+        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
     });
-    const dueOk = firstDue === true && sameTurn === false && nextTurn === true
-        && goalExists === false && emptyTurn === false && suppressedTurn === false;
+    const noEvidenceNeeded = goalCreateReminderDue({
+        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', deliverySeen: false,
+    });
+    const dueOk = firstDue === true && oddTurn === false && sameTurn === false && nextEven === true
+        && goalExists === false && emptyTurn === false && suppressedTurn === false && noEvidenceNeeded === true;
 
     const emptyState = normalizeGoalCreateReminderState(null);
-    const stateOk = emptyState?.version === 1 && Object.keys(emptyState.sessions ?? {}).length === 0;
+    const legacyState = normalizeGoalCreateReminderState({
+        version: 1,
+        sessions: { s: { deliverySeen: true, evidenceAt: 123, lastInjectedTurnKey: 'turn:2', lastInjectedAt: 5, lastSuppressedTurnKey: '' } },
+    });
+    const legacyEntry = legacyState?.sessions?.s ?? {};
+    const stateOk = emptyState?.version === 1 && Object.keys(emptyState.sessions ?? {}).length === 0
+        && legacyEntry.lastInjectedTurnKey === 'turn:2'
+        && Object.hasOwn(legacyEntry, 'deliverySeen') === false
+        && Object.hasOwn(legacyEntry, 'evidenceAt') === false
+        && Object.keys(legacyEntry).sort().join(',') === 'lastInjectedAt,lastInjectedTurnKey,lastSuppressedTurnKey';
 
     const toggleOk = INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-create-reminder'
         && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2] === 'milestone-reminder'
@@ -549,15 +492,16 @@ async function checkGoalCreateReminder() {
         && milestoneDescription.includes('do not check one you have not finished');
     const systemPromptOk = systemPromptResidual === 0 && sectionExportsGone && descriptionsKept;
 
-    const ok = textOk && evidenceOk && turnOk && dueOk && stateOk && toggleOk && systemPromptOk;
+    const indexSource = fs.readFileSync(path.join(SRC, 'index.js'), 'utf8');
+    const legacyCodeGone = !/isGoalCreateDeliveryEvidence|deliverySeen|evidenceAt|goalCreateReminderRootOf|lookupGoalCreateReminderSession/u.test(indexSource);
+    const ok = textOk && turnOk && dueOk && stateOk && toggleOk && systemPromptOk && legacyCodeGone;
     return {
         ok,
-        reading: `逐字文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点）`
-            + `｜交付证据：正例 ${positiveHits}/${positiveCases.length}、反例不触发 ${negativeHits}/${negativeCases.length}`
-            + `（正：write 工作区 / pwsh 非只读 / plugin_manager；反：read / 只读命令 / cua_run_code / 临时目录写 / 临时脚本 / goal_lifecycle）`
-            + `｜turn 键：有 turn=${String(turnPresent)}、缺 turn=${String(turnMissing)}、都无=${String(turnNone)}`
-            + `｜每新 turn 一次：首次=${String(firstDue)}、同 turn=${String(sameTurn)}、新 turn 无新证据=${String(nextTurn)}、已有目标=${String(goalExists)}、空 turn=${String(emptyTurn)}、已抑制同 turn=${String(suppressedTurn)}`
-            + `｜状态规整=${String(stateOk)}｜开关末位 goal-create-reminder + 默认开=${String(toggleOk)}`
+        reading: `逐字新文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点，条件式+小活例外）`
+            + `｜turn 键只认正整数字 turn=${String(turnOk)}（有 turn / 缺 turn / 非整数/0/空 → 空串）`
+            + `｜到期=无目标+正偶数轮+本 turn 未处理：首次(2)=${String(firstDue)}、奇数(1)=${String(oddTurn)}、同 turn=${String(sameTurn)}、下个偶数(4)=${String(nextEven)}、已有目标=${String(goalExists)}、空 turn=${String(emptyTurn)}、已抑制=${String(suppressedTurn)}、无需交付证据=${String(noEvidenceNeeded)}`
+            + `｜状态 3 键（丢弃旧 deliverySeen/evidenceAt）=${String(stateOk)}｜开关 goal-create-reminder 默认开=${String(toggleOk)}`
+            + `｜旧交付证据代码零残留=${String(legacyCodeGone)}`
             + `｜系统提示段残留 ${systemPromptResidual} 处（扫 ${SNAPSHOT.length} 个 src 文件；旧导出已删=${String(sectionExportsGone)}）`
             + `｜四条工具描述保留=${String(descriptionsKept)}`,
     };

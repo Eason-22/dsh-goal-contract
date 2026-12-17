@@ -608,7 +608,7 @@ test('★★ 目标创建提醒：镜像清单末尾是 goal-create-reminder（1
         'milestone-reminder',
         'goal-create-reminder',
     ];
-    const HINT = '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
+    const HINT = '这个会话还没有目标时，每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
     // ① 逐项相等：客户端镜像 == 服务端类清单 == 契约固定的 14 项顺序（不是拿源码自己比自己）。
     assert.deepEqual([...INJECTION_TOGGLE_KEYS], EXPECTED_KEYS, '★ 客户端镜像逐项等于契约 14 项顺序');
     assert.deepEqual([...INJECTION_TOGGLE_CLASSES], EXPECTED_KEYS, '★ 服务端类清单逐项等于契约 14 项顺序');
@@ -744,7 +744,7 @@ test('★★ 目标创建提醒：readInjectionTogglesFile 接受该类 false、
     }
     // 源码与产物都含新类 key / label / 逐字 hint。
     const DIST = fs.readFileSync(path.join(ROOT, 'dist', 'client.js'), 'utf8');
-    const HINT = '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
+    const HINT = '这个会话还没有目标时，每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
     for (const [name, text] of [['src/client.js', SOURCE], ['dist/client.js', DIST]]) {
         assert.ok(text.includes("'goal-create-reminder'"), `★ ${name} 含新类 key 'goal-create-reminder'`);
         assert.ok(text.includes('目标创建提醒'), `★ ${name} 含中文名「目标创建提醒」`);

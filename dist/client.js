@@ -1,4 +1,4 @@
-/* source-sha256: 61361fae8b1b9786 */
+/* source-sha256: 00622a443f0d347c */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -15975,7 +15975,7 @@ window.__ModuleLoader__.load({
                 Object.freeze({
                     key: 'goal-create-reminder',
                     label: '目标创建提醒',
-                    hint: '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
+                    hint: '这个会话还没有目标时，每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
                 }),
             ]),
         }),

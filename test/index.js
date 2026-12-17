@@ -618,8 +618,8 @@ import './client-two-cols-changes.test.mjs';
 // ── 2026-12-17 目标创建提醒 + 去掉系统提示段（t2 / t3 / t4）新增用例登记 ───────
 //   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
 //     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
-//   · goal-create-reminder.test.mjs：目标创建提醒纯模块（逐字文案 / turn 键 / due 真值表 / 状态规整 / 通用交付证据）（impl-A）。
-//   · goal-create-reminder-wiring.test.mjs：目标创建提醒运行层接线（首次 / 同 turn / 每新 turn / 已有目标 / root 归属 / 开关审计 / turn 缺失兜底）（impl-A）。
+//   · goal-create-reminder.test.mjs：目标创建提醒纯模块（2026-12-17 rev2：新文案 210 码点 / 只认正整数 turn / 无目标+正偶数轮 due / 3 键状态）。
+//   · goal-create-reminder-wiring.test.mjs：目标创建提醒运行层接线（rev2：只在主会话且无目标的双数轮注一次 / 奇数轮不注 / 同 turn 不重复 / 旧交付证据已删 / 开关审计 / turn 缺失不猜奇偶）。
 //   · system-prompt-section-removed.test.mjs：Goals and milestones 系统提示段已移除的防复活守卫（impl-B；旧 system-prompt-goals-milestones.test.mjs 已删）。
 import './goal-create-reminder.test.mjs';
 import './goal-create-reminder-wiring.test.mjs';
