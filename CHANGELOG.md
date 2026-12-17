@@ -4,6 +4,56 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.4 — 2026-12-17
+
+这一版的主轴：**真正开始动手时，模型会被提醒先建目标和里程碑；同一套引导不再挂在系统提示里重复念。**
+
+### 目标创建提醒上线（`goal-create-reminder`，默认开启）
+
+- **什么时候提醒**：主会话或它的子会话完成一次真实交付动作（改工作区文件、跑非只读命令、对外改状态）而主会话还没有目标时，在下一个主会话模型步提醒一次；首次之后只要还没建目标，**每个新 turn 提醒一次**，直到建立目标为止——不再按模型步数冷却，同一 turn 内多步只提醒一次；模型创建好目标后立刻停止。
+- **不依赖任何第三方插件**：没装 AgentTeams 也能正常提醒；纯只读调研（含只读 `run_code`）、系统临时目录里的临时脚本、普通问答与未落地讨论都不触发。
+- **只提醒，不代做也不拦**：只给主会话注入；子会话的真实改动算在主会话头上，但不给子会话注入；已有目标不注入、不写该类审计；不会自动创建目标，也不会阻断工具。
+- **开关与审计**：设置页「插话开关（事件类）」底部新增独立一行「目标创建提醒」，默认勾选（注入类共 14 类）；关闭后仍写审计（`injected:false`、`chars:0`）但不注入；状态按会话保存、重启续算，同一 turn 不重复。
+- **固定文案（逐字，181 码点）**：
+
+```
+【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。
+```
+
+### 去掉重复的系统提示段
+
+- 插件不再把「Goals and milestones」静态段挂到宿主的系统提示（相关常量、注册函数与调用已删除）；四条工具说明保持不变；目标创建引导由这条运行时提醒承担，不再两边重复。
+
+### 验证与说明
+
+- 中英文 README、设置页说明、测试与证据脚本同步。
+- 全量回归 **3508** 项（**3507** 通过、**0** 失败、1 项既有可选跳过）；桌面真实会话实际收到一次 181 码点提醒并留下审计（`injected:true`、`chars:181`）；桌面设置页真实看到新开关默认勾选。
+
+## 0.5.4 — Goal-creation reminder; no duplicate system prompt (English)
+
+This release centres on one change: **when the agent actually starts working, it is reminded to declare a goal and milestones first; the same guidance is no longer repeated in the system prompt.**
+
+### Goal-creation reminder (`goal-create-reminder`, on by default)
+
+- **When it fires**: when the main session or one of its sub-sessions completes a real delivery action (edits a workspace file, runs a non-read-only command, or changes external state) while the main session still has no goal, the model gets one reminder on its next main-session model step. After the first reminder, it fires **once per new turn** until a goal exists — no model-step cooldown and at most once per turn; it stops as soon as the model creates a goal.
+- **No dependency on any third-party plugin**: it works without AgentTeams installed; read-only research (including read-only `run_code`), temporary scripts in the system temp directory, ordinary Q&A and pre-plan discussion do not trigger it.
+- **It only reminds — it does not act for the model and never blocks**: only the main session receives it; real changes made by a sub-session count toward the main session but are never injected into the sub-session; if a goal already exists nothing is injected and no reminder audit is written; it never creates a goal automatically and never blocks a tool.
+- **Switch and audit**: Settings → interjection switches (event classes) gains a separate "目标创建提醒" (Goal-creation reminder) row, ticked by default (14 classes in total); switching it off still audits (`injected:false`, `chars:0`) but injects nothing; state is per session, survives restart, and never repeats within a turn.
+- **Fixed verbatim copy (181 code points)**:
+
+```
+【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。
+```
+
+### Duplicate static system prompt removed
+
+- The plugin no longer registers the "Goals and milestones" static section on the host system prompt (its constants, register function and call are removed); the four tool descriptions are unchanged; the runtime reminder is now the only place carrying this guidance.
+
+### Verification and docs
+
+- Chinese and English READMEs, settings copy, tests and the evidence script are in sync.
+- Full regression: **3508** tests (**3507** passed, **0** failed, 1 pre-existing optional skip). A real desktop session received one 181-code-point reminder and recorded it in the audit (`injected:true`, `chars:181`); the real desktop Settings page showed the new switch ticked by default.
+
 ## 0.5.3 — 2026-12-16
 
 这一版的主轴：**目标的完成要你点头，恢复不用你点头**；另外把空转提醒、等待态、设置页文案和模型看到的使用说明一起修顺。
