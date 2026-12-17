@@ -441,7 +441,7 @@ test('T-GC7 临时目录临时脚本不触发；同一 root 改工作区文件�
         api.feed('edit', { file_path: path.join(TMP_DIR, 'sub', 'x.txt') });
         api.feed('pwsh', { command: `node "${tmpScript}"` });
         api.feed('pwsh', { command: `Set-Content -Path "${tmpOut}" -Value x` });
-        api.feed('pwsh', { command: 'node "$env:TEMP\\verify-gc-wiring.mjs"' });
+        if (process.platform === 'win32') api.feed('pwsh', { command: 'node "$env:TEMP\\verify-gc-wiring.mjs"' });
         for (const turn of [1, 2, 3]) {
             const step = await api.step(turn);
             assert.equal(step.reminders.length, 0, `仅临时目录活动 turn ${turn} 不触发`);

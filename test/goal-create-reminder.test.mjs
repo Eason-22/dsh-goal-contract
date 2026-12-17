@@ -250,17 +250,23 @@ test('T-GC-U6 反例：只读调研 / run_code 族 / 桌面控制族 / 临时文
     assert.equal(evidence({ tool: 'edit', args: { file_path: path.join(TMP_DIR, 'sub', 'x.txt') }, workspaceRoot: WORKSPACE_ROOT }), false);
     assert.equal(evidence({ tool: 'write', args: { file_path: path.join(TMP_DIR, 'rel-probe.txt') }, workspaceRoot: '' }), false);
     // 临时目录跑脚本 / 写临时文件。
-    for (const command of [
+    const tempCommands = [
         `node "${path.join(TMP_DIR, 'verify-abc.mjs')}"`,
         `pwsh -File "${path.join(TMP_DIR, 'check.ps1')}"`,
         `Set-Content -Path "${path.join(TMP_DIR, 'out.txt')}" -Value x`,
-        'node "$env:TEMP\\verify-abc.mjs"',
-        'Set-Content -Path "$env:TMP\\out.txt" -Value x',
-        'node "%TEMP%\\verify-abc.mjs"',
-        'Set-Content -Path "%TMP%\\out.txt" -Value x',
         'node "${TMPDIR}/verify-abc.mjs"',
         'node "$TMPDIR/verify-abc.mjs"',
-    ]) {
+    ];
+    // Windows 环境变量 + 反斜杠的写法只在 Windows 有路径含义；Linux 上反斜杠是普通字符，不应当作临时路径。
+    if (process.platform === 'win32') {
+        tempCommands.push(
+            'node "$env:TEMP\\verify-abc.mjs"',
+            'Set-Content -Path "$env:TMP\\out.txt" -Value x',
+            'node "%TEMP%\\verify-abc.mjs"',
+            'Set-Content -Path "%TMP%\\out.txt" -Value x',
+        );
+    }
+    for (const command of tempCommands) {
         assert.equal(evidence({ tool: 'pwsh', args: { command }, action: { tool: 'pwsh', kind: 'command', command } }), false, `临时脚本不得触发: ${command}`);
     }
     // 本插件自己的工具。
