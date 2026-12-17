@@ -12,7 +12,7 @@
  *   它同时是**交付物的复核入口**：别人 clone 下来 `node scripts/evidence-0.5.0.mjs` 就知道过没过。
  * ★ 本轮口径迁移：已删除的执行方案 / 执行文档旧断言不再要求；[2.1] 改验「执行方案整套移除」，
  *   [2.3] 改验「里程碑更新提醒（完成句+实词线索 + 24 步/4 turn 双冷却）」，
- *   [2.4] 增验「目标创建提醒（逐字文案 / 通用交付证据 / 首次后每个新 turn 一次直到建目标 / 已有目标不注入 / 开关）
+ *   [2.4] 增验「目标创建提醒 rev2（逐字新文案 210 码点 / 无目标 + 正偶数轮（第 2、4、6…轮）才注入 / 同 turn 不重复 / 已有目标不注入 / turn 缺失不猜奇偶 / 开关）
  *   + Goals and milestones 系统提示段不再注册（源码零残留、四条工具描述保留）」，
  *   [3.2] 增验「state.notes 归约（31 surfaced→1 条、固定 8 键、超 200 条裁剪仍保留）」。
  *
@@ -410,11 +410,10 @@ async function checkMilestoneReminder() {
 
 /**
  * 2.4 目标创建提醒 + 去掉 Goals and milestones 系统提示段：
- *   · 文案逐字（独立字面量比对，181 码点）；
- *   · 通用交付证据：改工作区文件 / 非只读命令 / 对外改状态 = true；只读 / run_code / 临时目录写 / 临时脚本 / 本插件工具 = false；
- *   · turn 键：有宿主 turn 用 turn:<n>；缺失退回 human:<真人消息标识>；都无 → ''；
- *   · 节奏：首次 true；同 turn false；新 turn 无新证据仍 true（不按步数冷却）；已有目标 false；空 turn false；
- *   · 状态规整、开关末尾追加且默认开；
+ *   · 文案逐字（独立字面量比对，210 码点；条件式：已确认实施方案才建目标，讨论/查资料/简单改文档不用建）；
+ *   · 不再看交付证据：无目标 + 正偶数 turn + 该 turn 未处理即到期；奇数轮 / 无目标未知 / 空 turn / 非正偶数 turn 均 false；没有新增注入通道；
+ *   · turn 键只认宿主正整数 turn（数字或数字串）→ turn:<n>；缺失 / 小数 / 0 / 负数 / 非数字串 → ''（不用真人消息标识兜底）；
+ *   · 状态规整为 3 键（lastInjectedTurnKey / lastInjectedAt / lastSuppressedTurnKey），旧 deliverySeen / evidenceAt 丢弃、开关末尾追加且默认开；
  *   · 系统提示段不再注册：src 零残留 + tools 不再导出旧段 + 四条工具描述仍保留。
  */
 async function checkGoalCreateReminder() {
@@ -693,7 +692,7 @@ const CHECKS = [
     { id: '2.1', title: '执行方案整套移除（写侧拒旧字段 + 运行时契约无方案键 + 源码零残留）', run: checkPlanRemoved },
     { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
     { id: '2.3', title: '里程碑更新提醒（完成句+未勾项线索匹配 + 24 步/4 turn 双冷却）', run: checkMilestoneReminder },
-    { id: '2.4', title: '目标创建提醒（逐字文案 + 通用交付证据 + 每新 turn 一次直到建目标）+ Goals and milestones 系统提示段已移除', run: checkGoalCreateReminder },
+    { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 无目标的正偶数轮才注入 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除', run: checkGoalCreateReminder },
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
     { id: '3.2', title: '未完结事项可召回 + state.notes 全量归约', run: checkNoteRecall },
     { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },
