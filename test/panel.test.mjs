@@ -41,7 +41,6 @@ import {
   GOAL_TAB_LABEL,
   GOAL_TAB_ORDER,
   LEDGER_FILTERS,
-  LEDGER_TABLE_HEADERS,
   MODEL_CATALOG_EMPTY_NOTICE,
   MODEL_CATALOG_ROUTE_PATH,
   // ★ t23：路由抽取（目标卡抽取）那一路 —— 默认模型 / 两个来源 / 来源推导。
@@ -77,7 +76,6 @@ import {
   formatDraftView,
   formatEntryTime,
   formatGoalStatus,
-  formatLedgerScope,
   formatNativeGoalStatus,
   formatSourcePrefix,
   formatSyncButtonState,
@@ -90,7 +88,6 @@ import {
   createDebtWaivedList,
   // ★ t80：面板「轮次」区（数据来自 state 路由的 rounds，不新增工具名）。
   createRoundSection,
-  ledgerTableColumns,
   modelOptionsOf,
   registerGoalContract,
   resolveSessionId,
@@ -564,20 +561,6 @@ test('★ 修订号带来源：同一个裸「第 N 次」不再指向两个不�
   assert.equal(formatSourcePrefix({ role: 'member' }), '子代理');
   assert.equal(formatSourcePrefix(null), '来源未知');
   assert.equal(formatSourcePrefix({ role: '瞎写的' }), '来源未知');
-});
-
-test('★ 台账混了多个会话 → 表头旁写明「含 N 个会话的记录」', () => {
-  const same = formatLedgerScope([{ goalId: 's-root' }, { goalId: 's-root' }]);
-  assert.equal(same.mixed, false, '同一个会话的记录不算混排');
-  assert.equal(same.text, '', '单会话时不啰嗦');
-  const mixed = formatLedgerScope([{ goalId: 's-root' }, { goalId: 's-child' }]);
-  assert.equal(mixed.mixed, true, '两个会话的记录算混排');
-  assert.equal(mixed.count, 2);
-  assert.ok(mixed.text.includes('含 2 个会话的记录'), '写明混了几个会话');
-  assert.ok(mixed.text.includes('修订号各会话各自计'), '写明修订号是各会话各自计的');
-  // 老数据没有 goalId → 算「来源未知」那一档，也算另一个会话。
-  const legacy = formatLedgerScope([{ goalId: 's-root' }, {}]);
-  assert.equal(legacy.count, 2, '来源不明的记录也算另一个会话');
 });
 
 // ── 二审模型：从 DSH 的模型清单里选（服务商 / 模型 / 思考强度 + 兜底） ─────────
@@ -1406,28 +1389,6 @@ test('★ 修订号带来源：子代理没有 label → 回退成「子代理�
   assert.equal(formatSourcePrefix({ role: '瞎写的' }), '来源未知');
 });
 
-test('★ 混排说明：两个会话 → 逐字写「含 N 个会话的记录（修订号各会话各自计）」', () => {
-  const rows = formatTimelineRows(MIXED_ENTRIES, MIXED_SOURCES);
-  const scope = formatLedgerScope(rows);
-  assert.equal(scope.count, 2);
-  assert.equal(scope.mixed, true);
-  assert.equal(scope.text, '含 2 个会话的记录（修订号各会话各自计）');
-});
-
-test('★ 混排说明：单会话时不出声（那句话在单会话时是噪音）', () => {
-  const rows = formatTimelineRows([MIXED_ENTRIES[0]], MIXED_SOURCES);
-  const scope = formatLedgerScope(rows);
-  assert.equal(scope.count, 1);
-  assert.equal(scope.mixed, false);
-  assert.equal(scope.text, '');
-});
-
-test('★ 混排说明：老数据没有 goalId 也算另一个会话', () => {
-  const scope = formatLedgerScope([{ goalId: 's-root' }, { goalId: '' }]);
-  assert.equal(scope.count, 2);
-  assert.equal(scope.mixed, true);
-});
-
 test('★ 归属信息：sourceOf 认主代理 / 子代理 / 未知三种', () => {
   assert.deepEqual(sourceOf(MIXED_SOURCES, 's-root'), { role: 'root', label: '队长', parentLabel: '' });
   assert.deepEqual(sourceOf(MIXED_SOURCES, 's-child'), { role: 'member', label: 'ui2', parentLabel: '队长' });
@@ -1716,17 +1677,6 @@ test('★ 对齐：行元素带静态属性 data-align="css"，界面不再有�
   assert.equal(shown.includes('对齐未生效'), false, '不再显示「对齐未生效」那一行');
 });
 
-test('★ 台账表格：宽屏四列、窄屏两列（窄屏把时间与修订并成一列）', () => {
-  const wide = ledgerTableColumns(900);
-  assert.equal(wide.narrow, false);
-  assert.deepEqual([...wide.headers], ['时间', '修订', '为什么改', '改成什么']);
-  const narrow = ledgerTableColumns(320);
-  assert.equal(narrow.narrow, true);
-  assert.deepEqual([...narrow.headers], ['时间 / 修订', '为什么改', '改成什么']);
-  assert.equal(ledgerTableColumns(0).narrow, false, '量不到宽度时按宽屏走');
-  assert.deepEqual([...LEDGER_TABLE_HEADERS], ['时间', '修订', '为什么改', '改成什么']);
-});
-
 test('★ 二审模型：宿主没给默认强度但模型有强度 → 取第一项并标出是推断的', () => {
   const options = modelOptionsOf({
     providers: [{ id: 'p', models: [{ id: 'm', name: 'M', efforts: [{ id: 'low' }, { id: 'high' }] }] }],
@@ -1890,7 +1840,7 @@ test('★ 面板：二审卡片永远展开（有轮数与保存按钮），且�
 //   （设计稿的二审卡永远展开），这条测试的前提不复存在，留着只会误导后来人
 //   （会让人以为还有收起态需要照顾）。改为在上面那条里断言「没有收起按钮」。
 
-test('★ 面板：台账的三枚筛选按钮已撤（旧 UI 的「变更台账」卡片整块删除）', () => {
+test('★ 面板：台账筛选已迁进改动记录浮窗 —— 仪表盘主视图不再渲染筛选按钮区，第三列台账卡已删', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: MIXED_ENTRIES, sources: MIXED_SOURCES },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1910,9 +1860,11 @@ test('★ 面板：台账的三枚筛选按钮已撤（旧 UI 的「变更台账
     for (const child of node.children ?? []) collect(child, role, out);
     return out;
   };
-  // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「变更台账」卡片连同筛选按钮**整块删除**
-  //   （台账改挂仪表盘第三列「目标和里程碑变更台账」）→ 筛选按钮区不许再渲染。
-  assert.equal(collect(tree, 'ledger-filters').length, 0, '筛选按钮区已撤');
+  // ★★ 旧 UI 的「变更台账」卡片连同筛选按钮整块删除；第三列也已删。
+  assert.equal(collect(tree, 'ledger-filters').length, 0, '旧筛选按钮区已撤');
+  // ★ 筛选按钮现在只在「改动记录」浮窗里（默认收起 ⇒ 主视图一个都没有）。
+  assert.equal(collect(tree, 'ledger-filter-chips').length, 0, '筛选组在浮窗里，主视图不渲染');
+  assert.equal(collect(tree, 'panel-col-recent').length, 0, '第三列台账卡已删除');
   const filterButtons = [];
   const walkFilter = (node) => {
     if (Array.isArray(node)) { for (const item of node) walkFilter(item); return; }
@@ -1921,12 +1873,18 @@ test('★ 面板：台账的三枚筛选按钮已撤（旧 UI 的「变更台账
     for (const child of node.children ?? []) walkFilter(child);
   };
   walkFilter(tree);
-  assert.deepEqual(filterButtons.map((one) => one.props['data-filter']), [], '没有带 data-filter 的按钮');
-  // ★ 台账本身改挂仪表盘第三列（那一列还在）。
-  assert.ok(collect(tree, 'panel-col-recent')[0], '台账改挂仪表盘第三列');
+  assert.deepEqual(filterButtons.map((one) => one.props['data-filter']), [], '没有带 data-filter 的旧按钮');
+  // ★ 左卡标题右侧的「改动记录」入口仍在；三档筛选按 LEDGER_FILTERS 生成在浮窗内容里（源码守卫）。
+  assert.equal(collect(tree, 'panel-changes-btn').length, 1, '改动记录入口在左卡标题右侧');
+  const clientSource = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
+  assert.ok(clientSource.includes("'data-role': `ledger-filter-${one.id}`"), '筛选按钮按 LEDGER_FILTERS 生成 data-role');
+  assert.ok(clientSource.includes("'aria-label': '台账筛选'"), '筛选组 aria-label=台账筛选');
+  for (const id of ['all', 'root', 'member']) {
+    assert.ok(Array.isArray(LEDGER_FILTERS) && LEDGER_FILTERS.some((one) => one.id === id), `LEDGER_FILTERS 含 ${id}`);
+  }
 });
 
-test('★ 面板：子代理的记录标明归属「属于：队长」（旧表格已撤，改挂仪表盘第三列）', () => {
+test('★ 面板：子代理的记录标明归属「属于：队长」（旧表格已撤，改动记录浮窗里仍带来源前缀）', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: MIXED_ENTRIES, sources: MIXED_SOURCES },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1934,11 +1892,15 @@ test('★ 面板：子代理的记录标明归属「属于：队长」（旧表�
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => {
+      const i = index++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
-  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const render = () => { index = 0; return createGoalPanel(React)({ sessionId: 's1' }); };
   const collect = (node, role, out = []) => {
     if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
     if (!node || typeof node !== 'object') return out;
@@ -1953,16 +1915,21 @@ test('★ 面板：子代理的记录标明归属「属于：队长」（旧表�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  // ① ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的台账**表格**（连同缩进那套）整块撤了
-  //   ⇒ 渲染树里不再有 ledger-row / ledger-row-child。
+  let tree = render();
+  // ① ★★ 旧 UI 的台账**表格**（连同缩进那套）整块撤了 ⇒ 不再有 ledger-row / ledger-row-child。
   assert.equal(collect(tree, 'ledger-row-child').length, 0, '旧的子代理行标记已撤');
   assert.equal(collect(tree, 'ledger-row').length, 0, '旧的主代理行标记已撤');
-  // ② 台账改挂仪表盘第三列：子代理那条也在（最新在上）。
-  const col = collect(tree, 'panel-col-recent')[0];
-  assert.ok(col, '台账在仪表盘第三列');
-  const items = collect(tree, 'panel-recent-item');
-  assert.equal(items.length, 2, '两条记录都在第三列（主代理 + 子代理）');
-  const colText = text(col).join('|');
+  // ② 第三列已删；点左卡标题右侧的「改动记录」开浮窗，两条记录都在（最新在上），来源前缀照旧。
+  assert.equal(collect(tree, 'panel-col-recent').length, 0, '第三列台账卡已删除');
+  const opener = collect(tree, 'panel-changes-btn')[0];
+  assert.ok(opener, '改动记录入口在');
+  opener.props.onClick();
+  tree = render();
+  const modal = collect(tree, 'goal-page-changes')[0];
+  assert.ok(modal, '改动记录浮窗在');
+  const items = collect(modal, 'panel-change-item');
+  assert.equal(items.length, 2, '两条记录都在浮窗里（主代理 + 子代理）');
+  const colText = text(modal).join('|');
   assert.match(colText, /子代理 ui2/, '子代理那条带来源前缀（子代理 ui2）');
   assert.match(colText, /主代理/, '主代理那条带来源前缀（主代理）');
   // ③ 「属于：队长」这层归属信息仍在**数据层**（渲染层不再画那张表，但不许把归属丢了）。
@@ -1975,7 +1942,7 @@ test('★ 面板：子代理的记录标明归属「属于：队长」（旧表�
   assert.equal(root.isChild, false, '主代理的记录不在子代理层');
 });
 
-test('★ 面板：混排时表头旁写明「含 N 个会话的记录」，单会话时不写', () => {
+test('★ 面板：不再渲染旧的「含 N 个会话」说明行（混排也一样）', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: MIXED_ENTRIES, sources: MIXED_SOURCES },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -1995,23 +1962,10 @@ test('★ 面板：混排时表头旁写明「含 N 个会话的记录」，单�
     for (const child of node.children ?? []) collect(child, role, out);
     return out;
   };
-  const text = (node, out = []) => {
-    if (typeof node === 'string') { out.push(node); return out; }
-    if (Array.isArray(node)) { for (const item of node) text(item, out); return out; }
-    if (!node || typeof node !== 'object') return out;
-    for (const child of node.children ?? []) text(child, out);
-    return out;
-  };
-  // ★★ 2026-11-25（task-25 第 2 条）：那句「含 N 个会话的记录」随旧 UI 的台账**一起撤了**
-  //   （新 UI 第三列是纯列表，不再有表头旁的说明行）。
+  // ★★ 那句「含 N 个会话的记录」随旧 UI 的台账一起撤了（两列仪表盘不再有表头旁的说明行）。
   assert.equal(collect(tree, 'ledger-scope').length, 0, '混排说明行已撤');
-  // ★ 但**数据层**那一层仍认得出来（纯函数还在用，不许把这份信息在数据层也丢了）。
-  const scope = formatLedgerScope(
-    sortLedgerRowsNewestFirst(formatTimelineRows(MIXED_ENTRIES, MIXED_SOURCES)),
-  );
-  assert.equal(scope.mixed, true, '两个会话 = 混排');
-  assert.equal(scope.count, 2, '两个会话');
-  assert.match(scope.text, /含 2 个会话的记录（修订号各会话各自计）/);
+  // ★ 源码层同样不再保留对应的旧导出（无消费者的死代码已清理）。
+  assert.equal('formatLedgerScope' in goalContractClient, false, 'formatLedgerScope 已从导出表移除');
 });
 
 test('★ 面板：单会话时不渲染「含 N 个会话」说明行（那句话是噪音）', () => {
@@ -2380,7 +2334,7 @@ test('★ 契约视图：允许 / 禁止为空时显示「—」（不留空白�
   assert.deepEqual(view.rows[1].items, []);
 });
 
-test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕阅读器也认得）', () => {
+test('★ 面板：旧变更台账卡片/表格已撤；改动记录浮窗有标题「改动记录」，逐条列出记录', () => {
   const states = [
     { contract: CONTRACT, revision: 2, entries: MIXED_ENTRIES, sources: MIXED_SOURCES },
     null, 'all', true, null, '', { loaded: true, options: [], unavailable: false, notice: '' }, 0,
@@ -2388,11 +2342,15 @@ test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕�
   let index = 0;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states[index++], () => {}],
+    useState: (initial) => {
+      const i = index++;
+      if (states.length <= i) states[i] = typeof initial === 'function' ? initial() : initial;
+      return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
+    },
     useEffect: () => {},
     useRef: () => ({ current: null }),
   };
-  const tree = createGoalPanel(React)({ sessionId: 's1' });
+  const render = () => { index = 0; return createGoalPanel(React)({ sessionId: 's1' }); };
   const collect = (node, role, out = []) => {
     if (Array.isArray(node)) { for (const item of node) collect(item, role, out); return out; }
     if (!node || typeof node !== 'object') return out;
@@ -2407,19 +2365,24 @@ test('★ 面板：变更台账卡片有标题，表格有 aria-label（屏幕�
     for (const child of node.children ?? []) text(child, out);
     return out;
   };
-  // ★★ 2026-11-25（task-25 第 2 条）：旧 UI 的「变更台账」卡片（连同那张真表格）**整块删除**
-  //   ⇒ 渲染树里不再有 ledger-card / ledger-table。
+  let tree = render();
+  // ★★ 旧 UI 的「变更台账」卡片（连同那张真表格）与第三列整块删除。
   assert.equal(collect(tree, 'ledger-card').length, 0, '变更台账卡片已撤');
   assert.equal(collect(tree, 'ledger-table').length, 0, '旧台账表格已撤');
-  // ★ 台账改挂仪表盘第三列，标题逐字是「目标和里程碑变更台账」。
-  const col = collect(tree, 'panel-col-recent')[0];
-  assert.ok(col, '台账在仪表盘第三列');
-  const heading = collect(tree, 'panel-col-recent-title')[0];
-  assert.ok(heading, '第三列有标题');
-  assert.equal(text(heading).join(''), '目标和里程碑变更台账', '第三列标题逐字是它');
-  // ★ 每条记录各占一行（读屏能逐条读）。
-  const items = collect(tree, 'panel-recent-item');
+  assert.equal(collect(tree, 'panel-col-recent').length, 0, '第三列台账卡已删除');
+  assert.equal(collect(tree, 'panel-col-recent-title').length, 0, '旧卡标题已删除');
+  // ★ 打开改动记录浮窗：标题逐字「改动记录」，role=dialog，逐条列出记录（读屏能逐条读）。
+  collect(tree, 'panel-changes-btn')[0].props.onClick();
+  tree = render();
+  const overlay = collect(tree, 'panel-overlay')[0];
+  assert.ok(overlay, '改动记录浮窗在');
+  assert.equal(overlay.props.role, 'dialog', '浮窗 role=dialog');
+  assert.equal(overlay.props['aria-label'], '改动记录', '浮窗 aria-label 逐字「改动记录」');
+  assert.equal(text(collect(overlay, 'panel-overlay-title')[0]).join(''), '改动记录', '浮窗标题逐字「改动记录」');
+  assert.equal(collect(tree, 'panel-col-recent').length, 0, '打开浮窗后仍没有第三列台账卡');
+  const items = collect(overlay, 'panel-change-item');
   assert.equal(items.length, 2, '两条记录各占一行');
+  assert.ok(collect(overlay, 'panel-changes-body').length === 1, '记录列表在浮窗内');
 });
 
 // ── 改名后的新口径用例（dsh-goal-contract → dsh-goal-contract） ──────────────────────
@@ -3752,9 +3715,9 @@ test('★ 审法开关：默认「只用代码核对」、两态文案都在、�
   );
 });
 
-// ── ★ A 仪表盘（2026-11-23 用户拍板）：顶部通栏 + 三列 + 窄屏塌一列 ─────────────
+// ── ★ A 仪表盘（2026-11-23 用户拍板）：顶部通栏 + 两列 + 窄屏塌一列 ─────────────
 
-test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三个 panel-col-*），现有卡片一张都没少', () => {
+test('★ A 仪表盘：仪表盘与两个列区都在（panel-dashboard + 两个 panel-col-*），第三列台账卡已删', () => {
     const hooks = [];
     const preset = {
         contract: { objective: '做目标面板', allow: ['plugins/x/**'], acceptance: ['第一条验收', '第二条验收'] },
@@ -3783,14 +3746,25 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
         for (const child of node.children ?? []) queue.push(child);
     }
     const roles = nodes.map((one) => one.props?.['data-role']).filter((one) => typeof one === 'string');
-    // ① 仪表盘 + 三个列区，一个都不能少。
-    for (const role of ['panel-dashboard', 'panel-col-next', 'panel-col-debts', 'panel-col-recent']) {
+    // ① 仪表盘 + 两个列区（左「目标里程碑详情」+ 中「未完结事项」）；第三列台账卡已删。
+    for (const role of ['panel-dashboard', 'panel-col-next', 'panel-col-debts']) {
         assert.ok(roles.includes(role), `★ 面板上要有 ${role} 这一块`);
     }
-    // ② 三列各有一个标题（读屏要能读到）。
-    for (const role of ['panel-col-next-title', 'panel-col-debts-title', 'panel-col-recent-title']) {
+    for (const gone of ['panel-col-recent', 'panel-col-recent-title', 'panel-recent-item', 'panel-recent-scroll', 'panel-recent-empty']) {
+        assert.ok(!roles.includes(gone), `★ 面板上不再有 ${gone}`);
+    }
+    // ② 两列各有一个标题（读屏要能读到）。
+    for (const role of ['panel-col-next-title', 'panel-col-debts-title']) {
         assert.ok(roles.includes(role), `★ ${role} 要有`);
     }
+    assert.equal(roles.filter((one) => one === 'panel-col-next').length, 1, '★ 左列恰一个');
+    assert.equal(roles.filter((one) => one === 'panel-col-debts').length, 1, '★ 中列恰一个');
+    // ★ 网格仍是 CSS auto-fit 自适应（窄屏自动塌一列）。
+    const colsNode = nodes.find((one) => one.props?.['data-role'] === 'panel-dashboard-cols');
+    assert.equal(String(colsNode?.props?.style?.gridTemplateColumns ?? ''), 'repeat(auto-fit, minmax(240px, 1fr))',
+        '★ 两列靠 auto-fit + minmax(240px, 1fr) 自适应（窄屏塌一列）');
+    // ★ 改动记录入口挂左卡标题右侧；召回记录入口挂中卡标题右侧（在下面 colNext / colDebts 断言）。
+
     // ③ 顶部通栏：目标一句话 + 状态点 + 进度 + 设置入口。
     for (const role of [
         'panel-dashboard-bar',
@@ -3811,7 +3785,7 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
     assert.ok(String(status?.props?.title ?? '').length > 0, '★ 状态点要有 title');
     assert.ok(roles.includes('panel-dashboard-status-text'), '★ 状态点旁边要有文字（不只靠颜色）');
     // ⑤ 现有卡片一张都不许少（契约卡 / 验收清单都还在；契约卡搬到了仪表盘左列）。
-    //   ★★ 旧 UI 的「变更台账」卡片**整块删除**（台账改挂仪表盘第三列）→ 不在这一列里。
+    //   ★★ 旧 UI 的「变更台账」卡片**整块删除**（第三列台账卡也已删）→ 不在仪表盘里。
     for (const role of [
         'contract-card',
         'acceptance-list',
@@ -3819,7 +3793,8 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
     ]) {
         assert.ok(roles.includes(role), `★ 现有卡片 ${role} 不许被仪表盘顶掉`);
     }
-    assert.ok(!roles.includes('ledger-card'), '★ 旧台账卡片已撤（台账改挂第三列）');
+    assert.ok(!roles.includes('ledger-card'), '★ 旧台账卡片已撤');
+    assert.ok(!roles.includes('ledger-table'), '★ 旧台账表格已撤');
     // ⑤b ★★ 2026-11-24：契约卡**搬到了仪表盘左列**（panel-col-next），标题叫「目标里程碑详情」；
     //     契约详情页里不再有它（不两处都显示）。
     const colNext = nodes.find((one) => one.props?.['data-role'] === 'panel-col-next');
@@ -3828,6 +3803,15 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
         JSON.stringify(colNext).includes('contract-card'),
         '★ 契约卡在 panel-col-next 子树里（不是还在契约详情页）',
     );
+    assert.ok(JSON.stringify(colNext).includes('panel-changes-btn'), '★ 改动记录入口在左卡标题行里');
+    const colDebts = nodes.find((one) => one.props?.['data-role'] === 'panel-col-debts');
+    assert.ok(colDebts, '★ 仪表盘中列（未完结事项）在');
+    assert.ok(JSON.stringify(colDebts).includes('panel-recall-btn'), '★ 召回记录入口在中卡标题行里');
+    assert.ok(JSON.stringify(colDebts).includes('panel-col-debts-title'), '★ 中卡标题在');
+    const colsDirectChildren = (nodes.find((one) => one.props?.['data-role'] === 'panel-dashboard-cols')?.children ?? [])
+        .filter((one) => one && typeof one === 'object');
+    assert.deepEqual(colsDirectChildren.map((one) => one.props?.['data-role']), ['panel-col-next', 'panel-col-debts'],
+        '★ panel-dashboard-cols 直接子列恰是左 / 中两张卡');
     const contractPage = nodes.find((one) => one.props?.['data-role'] === 'goal-page-contract');
     assert.ok(contractPage, '★ 契约详情页在');
     assert.ok(
@@ -3842,11 +3826,11 @@ test('★ A 仪表盘：仪表盘与三个列区都在（panel-dashboard + 三�
     // ★ 「设置」改成弹层了 —— 默认视图里**没有**设置内容（开着弹层才有）。
     assert.ok(!roles.includes('goal-page-settings'), '★ 默认视图不渲染设置弹层内容');
     assert.ok(!roles.includes('critic-card'), '★ 二审卡片只在设置弹层里');
-    // ⑥ ★ 2026-11-23 去重：未完结事项已经在三列的第二列（panel-col-debts），
+    // ⑥ ★ 2026-11-23 去重：未完结事项已经在两列的第二列（panel-col-debts），
     //   原来那个「未完结事项」子页签不许再出现第二份（欠账卡已并入「契约详情」页）。
     //   ★ 注意：欠账卡（debt-card）是**按数据渲染**的——这份假数据里没有欠账，它本来就不该出现，
     //     所以这里只断言子页签消失，不断言卡片存在（否则等于要求「没数据也画空卡」）。
-    assert.ok(!roles.includes('goal-page-debts'), '★ 「未完结事项」子页签已删（三列已承载，不许两处都有）');
+    assert.ok(!roles.includes('goal-page-debts'), '★ 「未完结事项」子页签已删（两列已承载，不许两处都有）');
     // ⑦ 同一信息的唯一来源：状态 / 目标 / 进度各只有一处。
     for (const role of ['panel-dashboard-objective', 'panel-dashboard-progress', 'panel-dashboard-status-text']) {
         assert.equal(roles.filter((one) => one === role).length, 1, `★ ${role} 在整棵树里只许出现一次`);

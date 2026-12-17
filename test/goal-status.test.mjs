@@ -199,13 +199,15 @@ test('goal_query（what:"status"）：全部完成 → 100%', async () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// v5（0.5.0）/ P1-1：**方案与进度汇总**（goal_query what:"status"）
+// goal_lifecycle(action:"status")：进度汇总（无执行方案字段）
 // ═══════════════════════════════════════════════════════════════════════════
 //
-// ★ 守的是**回执里那几项**（模型读的是它们，不是那份 md）：
-//   方案版本 / 进度（里程碑 done·total）/ 未结事项数 / 偏差 / 最近变更 / 下一步。
+// ★ 回执里保留：进度 / 未结事项数 / 偏差 / 下一步；不再有 plan / planVersion /
+//   hasPlan / planScope / recentChanges 等方案字段。
 
-test('★ v5：goal.status 返回方案版本、进度、未结事项数、偏差、最近变更与下一步', async () => {
+const STATUS_REMOVED_PLAN_KEYS = ['plan', 'planVersion', 'hasPlan', 'planScope', 'recentChanges'];
+
+test('★ status 返回进度、未结事项数、偏差、下一步；不含任何方案字段', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-status-plan-'));
     try {
         const file = path.join(dir, 'ledger.json');
@@ -213,8 +215,7 @@ test('★ v5：goal.status 返回方案版本、进度、未结事项数、偏�
         const ledger = fileLedger(file);
         const defs = buildGoalToolDefinitions({ ledger });
         const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
-        const query = defs.find((one) => one.name === 'goal_lifecycle');
-        assert.ok(lifecycle && query, '★ goal_lifecycle 与 goal_query 都必须注册上');
+        assert.ok(lifecycle, '★ goal_lifecycle 必须注册上');
 
         const declared = await lifecycle.execute({
             action: 'declare',
@@ -222,64 +223,40 @@ test('★ v5：goal.status 返回方案版本、进度、未结事项数、偏�
             milestones: [{
                 id: 'm1',
                 title: '验收结构改正',
-                workItemId: 'w1',
                 acceptance: [
                     { id: 'a1', claim: '契约顶层键是 milestones', judge: 'human', rubric: [] },
                     { id: 'a2', claim: '老契约能迁移', judge: 'human', rubric: [] },
                 ],
             }],
-            plan: {
-                objective: '把插件升到 0.5.0',
-                scope: { in: ['src/**'], out: ['面板改版'] },
-                constraints: ['不改 src/index.js'],
-                decisions: [{
-                    id: 'd1',
-                    decision: '里程碑为父、验收条目为子',
-                    why: '用户纠正',
-                    alternatives: ['保留验收条目为父'],
-                    status: 'accepted',
-                }],
-                workItems: [{ id: 'w1', title: '验收结构改正' }],
-            },
         }, EXEC);
         assert.equal(declared?.ok, true, `声明必须成功：${String(declared?.message ?? '')}`);
 
-        const value = await query.execute({ action: 'status' }, EXEC);
+        const value = await lifecycle.execute({ action: 'status' }, EXEC);
         assert.equal(value?.ok, true);
-        // ★ 方案版本。
-        assert.equal(value.planVersion, 1, '★ 方案版本要报出来');
-        assert.equal(value.hasPlan, true, '★ 这个目标有方案');
-        assert.equal(value.plan?.present, true);
-        assert.equal(value.plan?.version, 1);
-        assert.equal(value.plan?.status, 'draft');
-        assert.deepEqual(value.plan?.scope?.in, ['src/**'], '★ 方案范围要报出来');
-        assert.equal(value.plan?.workItems?.[0]?.id, 'w1', '★ workItem 要报出来');
-        // ★ 进度（**里程碑级**：done / total / percent）。
-        assert.equal(value.planProgress?.total, 1, '★ 里程碑总数');
-        assert.equal(value.planProgress?.done, 0, '★ 还没做完');
-        assert.equal(value.planProgress?.percent, 0);
-        // ★ 未完结事项数 / 偏差 / 最近变更 / 下一步。
-        // ★ v5 / P2-1：**两个口径不许同名两义**（t8-F9）——
-        //   notesOpen = 未结 note 数（未完结事项）；debtsOpen = 未清欠账数。
+        for (const key of STATUS_REMOVED_PLAN_KEYS) {
+            assert.equal(Object.prototype.hasOwnProperty.call(value, key), false, `status 不再返回 ${key}`);
+        }
+        assert.deepEqual(value.scope, { allow: [], deny: [] }, 'scope 只剩生效范围 {allow, deny}');
+        assert.equal(value.totalCount, 2, '★ 验收条目总数');
+        assert.equal(value.doneCount, 0, '★ 还没做完');
         assert.equal(typeof value.notesOpen, 'number', '★ 未结 note 数要报出来');
         assert.equal(typeof value.debtsOpen, 'number', '★ 未清欠账数要报出来');
         assert.equal(
             Object.prototype.hasOwnProperty.call(value, 'openNotes'),
             false,
-            '★ 老字段 openNotes（原本装的是欠账数）已改名 notesOpen —— 不许同名两义',
+            '★ 老字段 openNotes 已改名 notesOpen —— 不许同名两义',
         );
         assert.ok(Array.isArray(value.deviations), '★ 偏差要报出来');
-        assert.ok(Array.isArray(value.recentChanges), '★ 最近变更要报出来');
         assert.ok(String(value.nextStep ?? '').length > 0, '★ 下一步要有一句人话');
-        assert.ok(String(value.nextStep ?? '').includes('0/1'), `★ 下一步要说清进度：${String(value.nextStep ?? '')}`);
+        assert.ok(String(value.nextStep ?? '').includes('0/2'), `★ 下一步要说清进度：${String(value.nextStep ?? '')}`);
         // ★ 形状过自己的 schema。
-        assertMatchesSchema(value, query.output.schema);
+        assertMatchesSchema(value, lifecycle.output.schema);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('★ v5：没有方案的老目标 ⇒ plan 是一份空的（present=false），形状照样稳', async () => {
+test('★ 老式 acceptance 目标也能 status；同样无任何方案字段', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-status-noplan-'));
     try {
         const file = path.join(dir, 'ledger.json');
@@ -287,19 +264,18 @@ test('★ v5：没有方案的老目标 ⇒ plan 是一份空的（present=false
         const ledger = fileLedger(file);
         const defs = buildGoalToolDefinitions({ ledger });
         const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
-        const query = defs.find((one) => one.name === 'goal_lifecycle');
         await lifecycle.execute({
             action: 'declare',
             objective: '老目标',
             acceptance: [{ title: '跑通测试', milestones: [{ id: 'm1', title: '全绿' }] }],
         }, EXEC);
 
-        const value = await query.execute({ action: 'status' }, EXEC);
-        assert.equal(value?.hasPlan, false, '★ 老目标没有方案');
-        assert.equal(value.plan?.present, false, '★ plan 是一份空的（present=false）');
-        assert.equal(value.planVersion, 0, '★ 没有方案 ⇒ 版本 0');
-        assert.equal(value.plan?.workItems?.length, 0);
-        assertMatchesSchema(value, query.output.schema);
+        const value = await lifecycle.execute({ action: 'status' }, EXEC);
+        assert.equal(value?.ok, true);
+        for (const key of STATUS_REMOVED_PLAN_KEYS) {
+            assert.equal(Object.prototype.hasOwnProperty.call(value, key), false, `status 不再返回 ${key}`);
+        }
+        assertMatchesSchema(value, lifecycle.output.schema);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

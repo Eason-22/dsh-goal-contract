@@ -350,7 +350,7 @@ test('★★ 纯函数：状态行 / 收尾清单 / 审计记录 / 开关', () =
     });
     assert.ok(line.includes('目标：'), '★ 有目标');
     assert.ok(line.includes('进度 3/8'), '★ 有进度');
-    assert.ok(line.includes('方案 v2'), '★ 有方案版本');
+    assert.equal(line.includes('方案'), false, '★ 不再有方案版本片段（方案已整套移除）');
     assert.ok(line.includes('未结 note 1 条'), '★ 有未结 note 数');
     assert.ok(line.includes('下一步：判 m2/a1'), '★ 有下一步');
     assert.ok(Array.from(line).length <= 80, '★ ≤80 字');

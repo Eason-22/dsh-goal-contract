@@ -4,6 +4,86 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.4 — 简化目标契约，上线两类提醒
+
+这一版有三块用户能看到的变化：**目标契约瘦身**（去掉执行方案 / 执行文档那一套）、**新增里程碑更新提醒**、**新增目标创建提醒**；同时把重复挂在系统提示里的「Goals and milestones」静态段去掉。
+
+### 一、目标契约更精简：执行方案整套退出，面板收成两列
+
+- **执行方案整套移除**：契约不再接收 `plan` / `planPatch` / `execDoc` 这些参数，也不再生成、读取或展示执行方案与执行文档；不再往磁盘写执行文档或调整记录，启动时也不再清理这类旧文件。历史账本里的旧方案字段原样留在原始条目里，运行时不再读取、不再生效，也不改写原始记录。
+- **面板从三列收成两列**：左「目标里程碑详情」、右「未完结事项」；原第三列「目标和里程碑变更台账」卡去掉。改动记录统一到「目标里程碑详情」卡标题右侧的「改动记录」浮窗里查看，保留「全部 / 仅主代理 / 仅子代理」三档筛选、裁剪提示与「加载全部」。
+- **未完结事项以服务端归约清单为准**：服务端从完整账本按 id 归约，同一条备忘无论被召回多少次只显示一行；账本回包被裁剪时，较早的备忘也不会消失，面板不再自己扫原始条目。
+- **系统临时目录里的验证脚本不算待办**：新发现的这类临时物不再记为未完结事项；历史遗留的自动结清并留痕，不进面板、不计数、不挡收尾。工作区里的文档、用户明确让记的备忘不受影响。
+- **没有放宽的闸**：改范围（`allow` / `deny`）、改验收条目或目标陈述照旧需要你点头；碰不许碰的路径或跑禁止的命令仍会被当场拒绝。历史账本和旧磁盘文件不删不改。
+
+### 二、新增里程碑更新提醒（`milestone-reminder`，默认开启）
+
+- **什么时候提醒**：目标仍在进行中且还有未勾的里程碑 / 验收条目；助手在给你看的**最终回复**里明确说某项已完成，并且这句话与那条**仍未勾选**的条目有共有的实词线索，才会提醒一句（一次最多提两条）。只凭「完成 / 测试 / 通过 / 验证 / 修复 / 实现 / 合并 / 发布 / 上线」这类泛词不算命中；没有线索、已经勾过或不满足条件都不提醒。
+- **只看最终回复文本**：不读推理过程、工具调用或工具输出；问句、否定句、或在说以后计划 / 还没做的句子不算完成句；不自动勾选，也不阻断工具或回合。
+- **双冷却**：同一会话距上次**实际提醒**至少 **24 个模型步** AND 至少 **4 个 turn** 才会再次提醒（例如上次在第 t turn 提醒，t+1、t+2、t+3 都不提醒，最早 t+4 且步差 ≥24 才可能再提）；冷却中的旧完成句直接丢弃、不排队不补发；从未提醒过不冷却。模型步按会话累计，重启续算。
+- **独立开关与审计**：设置页「插话开关（事件类）」新增独立一行「里程碑更新提醒」，默认勾选；关掉只停提醒，命中时仍写审计（`injected:false`、`chars:0`）但不注入。状态按会话保存（`milestone-reminder.json`）。
+
+### 三、新增目标创建提醒（`goal-create-reminder`，默认开启）
+
+- **什么时候提醒**：主会话或它的子会话完成一次真实交付动作（改工作区文件、跑非只读命令、对外改状态）而主会话还没有目标时，在下一个主会话模型步提醒一次；首次之后只要还没建目标，**每个新 turn 提醒一次**，直到建立目标为止——不再按模型步数冷却，同一 turn 内多步只提醒一次；模型创建好目标后立刻停止。
+- **不依赖任何第三方插件**：没装 AgentTeams 也能正常提醒；纯只读调研（含只读 `run_code`）、系统临时目录里的临时脚本、普通问答与未落地讨论都不触发。
+- **只提醒，不代做也不拦**：只给主会话注入；子会话的真实改动算在主会话头上，但不给子会话注入；已有目标不注入、不写该类审计；不会自动创建目标，也不会阻断工具。
+- **独立开关与审计**：设置页「插话开关（事件类）」底部新增独立一行「目标创建提醒」，默认勾选（注入类共 14 类）；关闭后仍写审计（`injected:false`、`chars:0`）但不注入；状态按会话保存、重启续算，同一 turn 不重复。
+- **固定文案（逐字，181 码点）**：
+
+```
+【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。
+```
+
+### 四、去掉重复的系统提示段
+
+- 插件不再把「Goals and milestones」静态段挂到宿主的系统提示（相关常量、注册函数与调用已删除）；四条工具说明保持不变；目标创建引导由这条运行时提醒承担，不再两边重复。
+
+### 验证与说明
+
+- 中英文 README、设置页说明、测试与证据脚本同步；全量回归 **3508** 项全部通过（**0** 失败、**0** 跳过）。
+- 真实桌面会话实际收到一次目标创建提醒并留下审计（`injected:true`、`chars:181`）；桌面设置页真实看到「目标创建提醒」与「里程碑更新提醒」两个开关默认勾选。
+
+## 0.5.4 — Leaner goal contract and two new reminders (English)
+
+This release brings three user-visible changes: a **leaner goal contract** (the execution-plan and execution-document layer is gone), a **new milestone-update reminder**, and a **new goal-creation reminder**. It also removes the duplicate static "Goals and milestones" system prompt section.
+
+### 1. A leaner goal contract: execution plans retired, dashboard down to two columns
+
+- **Execution plans are removed**: the contract no longer accepts `plan` / `planPatch` / `execDoc`; it no longer generates, reads or displays an execution plan or execution document, writes no execution document or adjustment log to disk, and no longer cleans up such legacy files at startup. Old plan fields already in the historical ledger stay untouched in their original entries; the runtime no longer reads, applies or rewrites them.
+- **The dashboard goes from three columns to two**: left, "目标里程碑详情" (goal & milestone details); right, "未完结事项" (open items). The third "目标和里程碑变更台账" (goal and milestone change ledger) card is removed. Changes are now viewed in the "改动记录" (change log) modal opened from the right side of the "目标里程碑详情" card title, keeping the three filters ("全部 / 仅主代理 / 仅子代理" — all / main agent only / sub-agents only), the truncation notice and "加载全部" (load all).
+- **Open items come from the server-reduced list**: the server reduces the full ledger by id, so one note shows as one row however many times it was recalled; older notes remain visible when a ledger response is truncated, and the panel no longer scans raw entries itself.
+- **Validation scripts in the system temp directory are not debts**: newly detected temp artifacts of this kind are no longer booked as open items; legacy ones are settled automatically with a ledger record, excluded from the panel, not counted and never block closing. Workspace documents and notes the user explicitly asked to keep are unaffected.
+- **No gate was loosened**: changing scope (`allow` / `deny`), acceptance items or the objective still needs your approval; touching forbidden paths or running forbidden commands is still refused on the spot. Historical ledgers and legacy files on disk are neither deleted nor modified.
+
+### 2. New milestone-update reminder (`milestone-reminder`, on by default)
+
+- **When it fires**: while a goal is still in progress and has unticked milestones / acceptance items, the assistant gets a short reminder only when its **final reply to you** clearly says something is done and that sentence shares a concrete topic clue with the unticked item (up to two items per reminder). Generic words alone ("完成 / 测试 / 通过 / 验证 / 修复 / 实现 / 合并 / 发布 / 上线" — done / tested / passed / verified / fixed / implemented / merged / released / shipped) never trigger it; no shared clue, already ticked items or other unmet conditions do not trigger it.
+- **Final-reply text is the only evidence**: reasoning, tool calls and tool output are never read; questions, negations and statements about future plans or unfinished work are not completion sentences; nothing is ticked automatically and neither tools nor turns are blocked.
+- **Dual cooldown**: after the last actual reminder, at least **24 model steps** AND at least **4 turns** must pass in that session (for example, after a reminder in turn t, turns t+1, t+2 and t+3 stay silent; turn t+4 is the earliest, and only with ≥24 steps since the reminder). Stale completion sentences during cooldown are dropped, never queued or replayed; a session that has never been reminded has no cooldown. Model steps accumulate per session and survive restarts.
+- **Independent switch and audit**: Settings → interjection switches (event classes) gains a separate "里程碑更新提醒" (Milestone-update reminder) row, ticked by default; switching it off only stops the reminder, and a matching candidate is still audited (`injected:false`, `chars:0`) without being injected. State is per session (`milestone-reminder.json`).
+
+### 3. New goal-creation reminder (`goal-create-reminder`, on by default)
+
+- **When it fires**: when the main session or one of its sub-sessions completes a real delivery action (edits a workspace file, runs a non-read-only command, or changes external state) while the main session still has no goal, the model gets one reminder on its next main-session model step. After the first reminder, it fires **once per new turn** until a goal exists — no model-step cooldown and at most once per turn; it stops as soon as the model creates a goal.
+- **No dependency on any third-party plugin**: it works without AgentTeams installed; read-only research (including read-only `run_code`), temporary scripts in the system temp directory, ordinary Q&A and pre-plan discussion do not trigger it.
+- **It only reminds — it does not act for the model and never blocks**: only the main session receives it; real changes made by a sub-session count toward the main session but are never injected into the sub-session; if a goal already exists nothing is injected and no reminder audit is written; it never creates a goal automatically and never blocks a tool.
+- **Independent switch and audit**: Settings → interjection switches (event classes) gains a separate "目标创建提醒" (Goal-creation reminder) row at the bottom, ticked by default (14 classes in total); switching it off still audits (`injected:false`, `chars:0`) but injects nothing; state is per session, survives restart, and never repeats within a turn.
+- **Fixed verbatim copy (181 code points)**:
+
+```
+【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。
+```
+
+### 4. Duplicate static system prompt removed
+
+- The plugin no longer registers the "Goals and milestones" static section on the host system prompt (its constants, register function and call are removed); the four tool descriptions are unchanged; the runtime reminder is now the only place carrying this guidance.
+
+### Verification and docs
+
+- Chinese and English READMEs, settings copy, tests and the evidence script are in sync; full regression: **3508** tests, all passed (**0** failed, **0** skipped).
+- A real desktop session received one goal-creation reminder and recorded it in the audit (`injected:true`, `chars:181`); the real desktop Settings page showed both the "目标创建提醒" and "里程碑更新提醒" switches ticked by default.
+
 ## 0.5.3 — 2026-12-16
 
 这一版的主轴：**目标的完成要你点头，恢复不用你点头**；另外把空转提醒、等待态、设置页文案和模型看到的使用说明一起修顺。

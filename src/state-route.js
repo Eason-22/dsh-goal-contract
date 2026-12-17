@@ -38,7 +38,6 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import {
     DEBT_KINDS,
@@ -62,9 +61,8 @@ import {
 // ★★ T3：把面板条数上限**再导出**一份（面板/测试/别的模块都从这里取，
 //   免得各自去 import ledger.js —— 一份真相，几十个入口）。
 export { PANEL_ENTRY_LIMIT };
-// ★★ 「目标执行文档」的下发（面板顶栏那两个按钮的数据源）。
-//   changelog-store.js **不依赖** state-route.js（单向依赖，不会成环）。
-import { EXEC_DOC_FILE_NAME, goalDirPath, readExecDoc } from './changelog-store.js';
+// ★★ 未完结事项的归约（notes.js 是叶子模块，不依赖 state-route.js ⇒ 不成环）。
+import { actionableOpenNotes, notesFromEntries } from './notes.js';
 // ★★ t84：目标卡与未完结（新想法）事项（面板只读展示，数据源就是账本里的 card / queue 条目）。
 import { reduceGoalCard, reduceGoalQueue } from './ledger.js';
 // ★★ t83：验收「条目 + 里程碑」两层的口径（面板勾选也要按里程碑来）。
@@ -2941,88 +2939,6 @@ export function buildGoalStatus(input) {
 }
 
 /**
- * 插件根目录（**插件自己的**目录 —— 目标文档就落在 `<插件目录>/data/<目标id>/`）。
- *
- * ★ 从 `import.meta.url` 推（`src/state-route.js` 的上一级就是插件根）——
- *   与 `src/tools.js` 里 `PLUGIN_ROOT` **同一套算法**（写文档与读文档必须是同一个目录）。
- */
-const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-/** 目标执行文档的最大字节数（512KB）：超了截断，免得一个巨型文档把状态接口撑爆。 */
-const EXEC_DOC_MAX_BYTES = 512 * 1024;
-
-/** 文档太长时末尾补的这一行（面板上要能看出「这是截断过的」）。 */
-export const EXEC_DOC_TRUNCATED_NOTICE = '（内容过长已截断）';
-
-/**
- * 组装「目标执行文档」的下发内容（面板顶栏那两个按钮的数据源）。
- *
- * ★★ **读不到是常态，不是异常**：
- *   没有文档 / 插件根目录缺失 / 目标 id 不合法 / 读盘失败 ——
- *   一律返回 `{ exists: false, content: '', path: <预期的绝对路径> }`，**绝不抛错**。
- *   （抛错会把整个状态接口带崩 → 面板整块空白 —— 本仓已经吃过一次这种亏。）
- *
- * @param {string} goalId 目标 id（就是会话 id —— 与 `goalIdOf` 同一口径）。
- * @param {string} [pluginRoot] 插件根目录（不给就用本插件自己的目录）。
- * @returns {{exists: boolean, content: string, path: string}}
- */
-export function buildExecDocPayload(goalId, pluginRoot = PLUGIN_ROOT) {
-    const dir = goalDirPath(pluginRoot, goalId);
-    const expectedPath = dir === '' ? '' : path.join(dir, EXEC_DOC_FILE_NAME);
-    let raw = null;
-    try {
-        raw = readExecDoc(goalId, pluginRoot);
-    } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        raw = null; // readExecDoc 自己不抛；这里只是双保险（绝不把异常穿出去）
-    }
-    if (typeof raw !== 'string') {
-        return { exists: false, content: '', path: expectedPath };
-    }
-    let content = raw;
-    try {
-        const bytes = Buffer.byteLength(raw, 'utf8');
-        if (bytes > EXEC_DOC_MAX_BYTES) {
-            let cut = Buffer.from(raw, 'utf8').subarray(0, EXEC_DOC_MAX_BYTES).toString('utf8');
-            // 截断可能把一个多字节字符劈成两半 → 尾巴那个替换字符去掉（不然面板上会出现「」）。
-            if (cut.endsWith('\uFFFD')) cut = cut.slice(0, -1);
-            content = `${cut}\n${EXEC_DOC_TRUNCATED_NOTICE}`;
-        }
-    } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        content = raw; // 量长度失败就原样下发（不许因为量长度把文档丢了）
-    }
-    return { exists: true, content, path: expectedPath };
-}
-
-/**
- * 把「目标执行文档」这一段整理成**面板能直接用**的形状。
- *
- * ★ 调用方显式给了 `execDoc` 就用给的（测试与将来的别的数据源都能塞进来）；
- *   没给 → 按会话 id 从磁盘读（读不到就是「没有」，不抛错）。
- *
- * @param {any} explicit 调用方给的 execDoc（可以是 null / undefined / 形状不对）。
- * @param {string} sessionId 会话 id（= 目标 id）。
- * @param {string} [pluginRoot] 插件根目录。
- * @returns {{exists: boolean, content: string, path: string}}
- */
-export function normalizeExecDocPayload(explicit, sessionId, pluginRoot = PLUGIN_ROOT) {
-    if (explicit !== null && typeof explicit === 'object' && !Array.isArray(explicit)) {
-        return {
-            exists: explicit.exists === true,
-            content: typeof explicit.content === 'string' ? explicit.content : '',
-            path: typeof explicit.path === 'string' ? explicit.path : '',
-        };
-    }
-    try {
-        return buildExecDocPayload(typeof sessionId === 'string' ? sessionId : '', pluginRoot);
-    } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        return { exists: false, content: '', path: '' };
-    }
-}
-
-/**
  * 解析面板送来的「强制打断」三个检测器（**逐项校验：非法的就忽略那一项**）。
  *
  * ★ 口径（与其它字段同一套「没送就沿用现值」）：
@@ -3131,7 +3047,7 @@ function buildPendingQuestionsPayload(raw) {
     return { pendingCount: pending.length, pending };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, execDoc, pluginRoot, pending, onboarding, criticUnreviewed, visibleEntries, entryTotal, entriesTruncated, entryLimit } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, pending, onboarding, criticUnreviewed, visibleEntries, entryTotal, entriesTruncated, entryLimit } = {}) {
     // ★★★ T3（回包瘦身）：**派生字段一律按全量算**，只有 `entries` 字段被裁剪。
     //   `allEntries` = 全量条目（派生字段的数据源）；
     //   `visibleEntries` = 调用方裁好的那一份（回给面板的那一份）。
@@ -3154,6 +3070,25 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         if (own !== '') return debt;
         return { ...debt, sessionId: typeof sessionId === 'string' ? sessionId : '' };
     });
+    // ★ 未完结事项：从**完整账本**（裁剪前的 allEntries）归约，按 id 去重、取最后状态，
+    //   只下发可处理的 open 项（系统临时目录里的验证脚本临时物不算待办）。
+    const reducedNotes = notesFromEntries(allEntries, Array.isArray(debts) ? debts : []);
+    const openNotes = actionableOpenNotes(reducedNotes);
+    const stateNotes = openNotes.map((note) => ({
+        id: String(note?.id ?? ''),
+        text: String(note?.text ?? ''),
+        status: 'open',
+        source: String(note?.source ?? ''),
+        cue: {
+            milestone: String(note?.cue?.milestone ?? ''),
+            paths: Array.isArray(note?.cue?.paths) ? note.cue.paths.map((one) => String(one ?? '')) : [],
+            keywords: Array.isArray(note?.cue?.keywords) ? note.cue.keywords.map((one) => String(one ?? '')) : [],
+            at: String(note?.cue?.at ?? ''),
+        },
+        surfacedCount: Array.isArray(note?.surfaced) ? note.surfaced.length : 0,
+        createdAt: Number(note?.createdAt) || 0,
+        legacy: note?.legacy === true,
+    }));
     return {
         ok: true,
         sessionId: typeof sessionId === 'string' ? sessionId : '',
@@ -3183,6 +3118,8 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         // ★ 欠账清单（面板「欠账清单」子页的数据源）：已清的**也在**里面，
         //   由面板决定只显示未清的那些（服务端不做显示决策）。
         debts: buildDebtsPayload(owned, Number.isFinite(Number(now)) ? Number(now) : Date.now()),
+        // ★ 未完结事项清单（唯一数据源）：恒定数组，只含可处理的 open 项；每项固定 8 个顶层键。
+        notes: stateNotes,
         // ★★★ t80：轮次流水（面板「轮次」区的数据源，不新增工具名）。
         //   ★★★ T3：按**全量**条目算（不是裁剪后那一份）。
         rounds: buildRoundsPayload(allEntries),
@@ -3282,11 +3219,6 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         //   ★ 推导放在这个纯函数里而不是调用处：调用处推的话这里测不到（我第一次就放错了）。
         contractStale: contractStale ?? ((Array.isArray(debts) ? debts : []).some((d) => String(d?.status ?? '') !== 'done'
             && String(d?.content ?? '').includes('用户发过话，但没有对目标契约做对账')) ? 'pending' : null),
-        // ★★ 「目标执行文档」（面板顶栏「目标执行文档」按钮的数据源）。
-        //   ★ 形状永远是 `{ exists, content, path }` —— **读不到不是异常**，
-        //     读不到就返回 `{ exists: false, content: '', path: <预期路径> }`。
-        //   ★ 为什么必须由服务端下发：面板跑在浏览器里，**读不了磁盘**。
-        execDoc: normalizeExecDocPayload(execDoc, sessionId, pluginRoot),
     };
 }
 

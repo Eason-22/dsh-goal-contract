@@ -752,9 +752,12 @@ test('★★★ t209 机制一：扫描面 = 整棵参数树（失明句子数�
         + readings.exportedTexts + readings.panelExports + readings.inlineTexts,
         '★ 可见面 = 工具说明 + 递归到的全部参数说明 + 文案表字符串 + 导出文案常量'
         + ' + 面板/欠账导出文案 + 面板/欠账内联长句（一个都不能漏）');
-    assert.ok(readings.paramDescriptions > 180,
+    // ★ 下限按当前 schema 现算（旧顶层口径的 2 倍），不写死历史数字：
+    //   参数树删字段后仍须保证「递归确实多扫到东西」的实质判据不失守。
+    const nestedDescriptionFloor = readings.legacyTopLevelParams * 2;
+    assert.ok(readings.paramDescriptions > nestedDescriptionFloor,
         `★★ 参数树里的 description 必须**递归**取（实际 ${readings.paramDescriptions} 条；`
-        + `旧口径只有顶层 ${readings.legacyTopLevelParams} 条）`);
+        + `旧口径只有顶层 ${readings.legacyTopLevelParams} 条；现算下限为旧顶层的 2 倍 = ${nestedDescriptionFloor}）`);
     assert.ok(readings.paramDescriptions > readings.legacyTopLevelParams * 3,
         `★★ 递归必须真的多扫到东西（顶层 ${readings.legacyTopLevelParams} 条 vs 全树 ${readings.paramDescriptions} 条）`);
     // ② 深层那几类说明（t205 点名的 checks / judge / rubric / claim）必须在面上。
@@ -886,9 +889,9 @@ test('★★★ t217 F1：面板/内联文案已在面上 —— 把那句话**�
         assert.equal(before.duplicated.filter((line) => line.includes(JSON.stringify(target.slice(0, 40)))).length, 0,
             '★ 前置：抽成常量之后这句话只有一个来源（判据绿）');
 
-        // ★ 真抄：把它原样写进**另一个文件**（plan.js）的内联字符串里（临时副本，不碰真仓库）。
-        const planPath = path.join(tmp, 'src', 'plan.js');
-        fs.appendFileSync(planPath, `\nexport const COPIED_NOTE = '${fullNote}';\n`);
+        // ★ 真抄：把它原样写进**另一个文件**（notes.js）的内联字符串里（临时副本，不碰真仓库）。
+        const carrierPath = path.join(tmp, 'src', 'notes.js');
+        fs.appendFileSync(carrierPath, `\nexport const COPIED_NOTE = '${fullNote}';\n`);
         CARRIER_INDEX_CACHE.clear();
 
         const after = duplicateAudit(tmp);

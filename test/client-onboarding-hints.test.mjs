@@ -395,7 +395,8 @@ test('★ 设置页横幅①：抽取模型**没单独配过**时，卡片上方
 });
 
 test('★ 设置页横幅②：二审当前是「只用代码核对」时给一句；开着大模型复核就不给', () => {
-    // 钩子 0 = 面板读到的状态（预设）；钩子 11 = 设置弹层开着（settingsOpenRaw）。
+    // 钩子 0 = 面板读到的状态（预设）；钩子 9 = 设置弹层开着（settingsOpenRaw）。
+    //   （旧 copyHint 与已删除的台账宽度测量 tableWidth 两个钩子均已移除：docOverlayRaw=7、expandedPathsRaw=8、settingsOpenRaw=9。）
     const states = [];
     let cursor = 0;
     const react = {
@@ -407,7 +408,7 @@ test('★ 设置页横幅②：二审当前是「只用代码核对」时给一�
                     ? { contract: null, revision: 1, entries: [], critic: { enabled: false } }
                     : (typeof initial === 'function' ? initial() : initial);
             }
-            if (index === 11) states[index] = true;   // 设置弹层开着
+            if (index === 9) states[index] = true;   // 设置弹层开着
             return [states[index], () => {}];
         },
         useEffect: () => {},

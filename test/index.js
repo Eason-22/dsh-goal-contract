@@ -365,34 +365,22 @@ import './sync-goal-lifecycle.test.mjs';
 import './lane-fail-counter.test.mjs';
 // ★ 失败计数器**接线**：建实例 + 复用 tools/result 钩子计数 + 现有 guard 里的连续失败拦截（含对照组）。
 import './lane-fail-wire.test.mjs';
-// ★ lane-changelog：账本**变更事件** → 用户要的「调整记录」条目（纯函数模块，accept 不进结果）—— 6 条行为级用例。
-import './lane-changelog.test.mjs';
-// ★ lane-changelog-store：目标执行文档 / 调整记录落盘到插件目录 data/ + 两级过期清理（基准是**文档 mtime**）—— 7 条行为级用例。
-import './lane-changelog-store.test.mjs';
+
 // ★ lane-milestone-count：面板上的「勾」与底下那个数字必须是同一个数（2026-11-26 用户报障）—— 6 条用例。
 import './lane-milestone-count.test.mjs';
 // ★ lane-queue-visible：「系统自动兜底记下的队列条目」（kind=route/action=queue、无 queue.id）也要在面板「你说的待定」里看得见 —— 5 条用例（归约含它 / 对照组 / 确定性 / 已结算不显示 / 混合 5 条）。
 import './lane-queue-visible.test.mjs';
-// ★ lane-execdoc-write：目标执行文档真的能被写出来（固定五小节齐了才落盘）+ 缺小节就拒绝写入 —— 7 条用例。
-import './lane-execdoc-write.test.mjs';
+
 // ★ shortfall：轮次控制 · 软提示的判定内核（自我验收标记 / 用户驳回分级 / 次数计数 / 三段文案，纯函数零件、尚未接线）—— 19 条用例。
 import './shortfall.test.mjs';
 // ★ shortfall-wiring：把上面那个内核**接进 pre-step**（模型自认 / 用户驳回 / 达阈值 + 防重复 + 待判队列）—— 11 条行为级用例（含真跑 pre-step 的端到端三条）。
 import './shortfall-wiring.test.mjs';
 // ★ shortfall-model：软提示接上**抽取模型**的语义判断（批量 JSON 判定 + 异步流水线 + 队列上限）—— 6 条行为级用例（全用假 llm 桩，不发真请求）。
 import './shortfall-model.test.mjs';
-// ★ execdoc-sections：五节二审的**逐节对照**（缺任一节都拒 + 点名缺哪节 + 账本不留半截）+ 标题必须独占整行 + 不传 execDoc 完全不参与 —— 11 条用例。
-import './execdoc-sections.test.mjs';
+
 // ★ acceptance-replace-guard：**canonical milestones 入口**上的验收替换闸（替换掉已勾的条目 ⇒ 拒绝；没有问句卡的 confirmReplace ⇒ 仍拒绝；有卡 ⇒ 放行 + acceptance-replaced 留痕；没勾的条目照旧放行；整份重抄不许抹掉已挣到的勾）—— 5 条用例。
 import './acceptance-replace-guard.test.mjs';
-// ★ plan-contract（v5 / P1-1）：执行方案进契约（字段齐 + 非法方案中文拒绝）+ 版本规则（范围/验收/WBS 才 +1）+ canonical `milestones` 入口 + 两份输入冲突时拒绝 —— 10 条用例。
-import './plan-contract.test.mjs';
-// ★ plan-execdoc（v5 / P1-1）：执行文档**由方案自动渲染**（五节逐字齐 + 正文非空 + 面板读盘兼容）+ 老路径一个字都不受影响 —— 7 条用例。
-import './plan-execdoc.test.mjs';
-// ★ plan-approval-gate（v5 / P1-1）：改范围/验收要有**宿主记录**的用户批准（伪造拒绝 + 只改措辞不弹卡 + 老目标保持既有闸）—— 8 条用例。
-import './plan-approval-gate.test.mjs';
-// ★ plan-hint-drift（v5 / P1-2）：方案漂移检测（复用回合末 plan-hint 抽取，零新增模型调用；同会话同 workItem 只提示一次；不阻断、不记欠账、不当验收）—— 10 条用例。
-import './plan-hint-drift.test.mjs';
+
 // ★ injection-zero（v5 / P3-3）：注入清理（每回合固定注入 = 0 + 状态行 + 收尾清单 + 审计 + 按类开关）—— 6 条用例。
 import './injection-zero.test.mjs';
 // ★ log-bounded（v5 / P3-3 / t62）：探针降噪 + 追加型日志封顶轮转（探针不写 stderr + 路径跟 stateDir +
@@ -602,11 +590,39 @@ import './state-payload-limit.test.mjs';
 import './ledger-read-cache.test.mjs';
 import './projection-visible-watermark.test.mjs';
 import './client-fetch-dedupe.test.mjs';
-import './system-prompt-goals-milestones.test.mjs';
+import './system-prompt-section-removed.test.mjs';
 // ★★ 2026-12-15（t10）：空转判定第 1 层「等待态」接上**子代理运行状态**
 //   （子代理还在跑 ⇒ 一直算等待、不判空转）+ 读取层的失败兜底。
 //   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
 import './idle-subagent-waiting.test.mjs';
+
+// ── 2026-12-17 简化目标契约 + 里程碑更新提醒（t2 / t3 / t4）新增用例登记 ─────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · plan-removal.test.mjs：服务端移除执行方案 / 执行文档整套的守卫（impl-A）。
+//   · state-notes-payload.test.mjs：state.notes 全量归约 / 去重 / 截断仍在（impl-A）。
+//   · milestone-contract.test.mjs：迁出的 canonical milestones 与批准闸非方案用例（impl-A）。
+import './plan-removal.test.mjs';
+import './state-notes-payload.test.mjs';
+import './milestone-contract.test.mjs';
+//   · milestone-reminder.test.mjs / milestone-reminder-wiring.test.mjs：里程碑更新提醒纯函数 + 运行层接线（impl-B）。
+//   · temp-artifact-tempdir.test.mjs：系统临时目录 temp-artifact 口径（impl-B）。
+//   · plan-runtime-removal.test.mjs：运行层移除执行方案钩子 / 不清理旧 data 的守卫（impl-B）。
+import './milestone-reminder.test.mjs';
+import './milestone-reminder-wiring.test.mjs';
+import './temp-artifact-tempdir.test.mjs';
+import './plan-runtime-removal.test.mjs';
+//   · client-two-cols-changes.test.mjs：两列面板 / 改动记录浮窗迁移 / 消费 state.notes（impl-C）。
+import './client-two-cols-changes.test.mjs';
+
+// ── 2026-12-17 目标创建提醒 + 去掉系统提示段（t2 / t3 / t4）新增用例登记 ───────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · goal-create-reminder.test.mjs：目标创建提醒纯模块（逐字文案 / turn 键 / due 真值表 / 状态规整 / 通用交付证据）（impl-A）。
+//   · goal-create-reminder-wiring.test.mjs：目标创建提醒运行层接线（首次 / 同 turn / 每新 turn / 已有目标 / root 归属 / 开关审计 / turn 缺失兜底）（impl-A）。
+//   · system-prompt-section-removed.test.mjs：Goals and milestones 系统提示段已移除的防复活守卫（impl-B；旧 system-prompt-goals-milestones.test.mjs 已删）。
+import './goal-create-reminder.test.mjs';
+import './goal-create-reminder-wiring.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

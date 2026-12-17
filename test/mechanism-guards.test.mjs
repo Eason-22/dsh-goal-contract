@@ -59,7 +59,6 @@ const TEST = path.join(ROOT, 'test');
 const ZERO_REFERENCE_WHITELIST = Object.freeze({
     'src/client.js': [
         ['formatGoalCard', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
-        ['DOC_OVERLAY_MAX_HEIGHT', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
         ['onboardingStateOf', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
         ['dismissInterruptId', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
         ['openSessionById', '面板侧旧实现（面板改版单处理；删它要重建 dist/client.js，与并发改动撞车）'],
@@ -103,9 +102,6 @@ const ZERO_REFERENCE_WHITELIST = Object.freeze({
         ['defaultLedgerDir', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
         ['defaultLedgerFile', '账本默认路径（对外 API 的一份；仓内没有调用点）'],
     ],
-    'src/plan.js': [
-        ['missingPlanExecDocSections', '执行文档缺段的判定（v5 方案面刚落地，调用点在后续单）'],
-    ],
     'src/projection.js': [
         ['PENDING_SETTLED_STATUSES', '投影的状态枚举（旧投影实现；清理归「旧死代码」单）'],
     ],
@@ -125,7 +121,6 @@ const ZERO_REFERENCE_WHITELIST = Object.freeze({
     ],
     'src/rules.js': [
         ['COORDINATION_TOOL_SUFFIXES', '规则面留下的常量（清理归「旧死代码」单）'],
-        ['noGoalReminderText', '规则面留下的文案（清理归「旧死代码」单）'],
         ['recordRecallSurfaced', '规则面留下的回调（清理归「旧死代码」单）'],
     ],
     'src/sessionlog.js': [
@@ -162,7 +157,7 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     {
         file: 'src/client.js',
         names: [
-            'EXEC_DOC_MISSING_TITLE', 'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
+            'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
             'resetOnboardingSeenLocally', 'createDebtLockSection', 'resetGoalContractProjectionWarning',
             'shouldRefetchOnRefreshSeq', 'resetPendingBellHintSeen', 'QUEUE_QUOTE_MAX_CHARS',
             'QUEUE_TEXT_MAX_CHARS', 'QUEUE_NEAR_MAX_CHARS', 'truncateQueueField',
@@ -303,11 +298,16 @@ function withSrcCopy(fn) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零引用 ⇒ 白名单外一律红）', () => {
+    // ★ 工作树里「已从磁盘删除、但还没 commit」的 git 跟踪文件（例如按契约整文件删掉的旧测试）：
+    //   `git ls-files` 仍会列出它，扫描器逐个 readFileSync 会 ENOENT。只把**磁盘上确实不存在**的
+    //   跟踪文件从读取清单里排除（不改变 git 调用点宇宙的口径；提交后它们本就不在 ls-files 里）。
+    const trackedNow = listGitTrackedFiles(ROOT, ['.js', '.mjs']);
+    const missingTracked = (trackedNow.files ?? []).filter((one) => !fs.existsSync(one));
     const result = scanZeroReferenceExports({
         srcRoot: SRC,
         repoRoot: ROOT,
         // ★ 这两份文件**登记**了那些名字（白名单 / 扫描器）⇒ 登记不是调用点，排除掉。
-        excludeFiles: [fileURLToPath(import.meta.url), path.join(TEST, '_mechanism-scan.mjs')],
+        excludeFiles: [fileURLToPath(import.meta.url), path.join(TEST, '_mechanism-scan.mjs'), ...missingTracked],
     });
     // ★★★ t207（blocker）：**调用点宇宙必须是 git 跟踪口径**，不许是「本机目录里有什么」。
     //   本机有未跟踪的 `.work/` 历史备份 ⇒ 用目录遍历会把它们当调用点 ⇒

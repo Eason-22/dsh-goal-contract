@@ -696,14 +696,28 @@ test('★★★ 源码守卫：state 路由的**读**请求只允许出现在**�
     assert.ok((source.match(/getGoalState\(/g) ?? []).length >= 6, '★ 取数统一走 getGoalState');
 });
 
-test('★★ 台账那栏接住了裁剪提示 + 「加载全部」入口（源码守卫）', () => {
+test('★★ 改动记录浮窗接住了筛选 + 裁剪提示 + 「加载全部」入口（源码守卫；主视图不再直接渲染）', () => {
     const source = fs.readFileSync(path.join(ROOT, 'src', 'client.js'), 'utf8');
-    assert.match(source, /formatLedgerTruncationNotice\(/, '★ 台账那栏要调裁剪提示那个函数');
-    assert.match(source, /'data-role': 'ledger-truncation'/, '★ 提示要有自己的标记（可取证）');
-    assert.match(source, /'data-role': 'ledger-load-all'/, '★ 「加载全部」入口要有自己的标记');
+    assert.match(source, /formatLedgerTruncationNotice\(/, '★ 浮窗要调裁剪提示那个函数');
+    // ★ 这些块都在 v5ChangesBody（data-role: goal-page-changes）区间里，不在仪表盘主视图里。
+    const modalStart = source.indexOf("'data-role': 'goal-page-changes'");
+    const modalEnd = source.indexOf('const v5RecallBody', modalStart);
+    assert.ok(modalStart > 0 && modalEnd > modalStart, '★ 源码里能找到改动记录浮窗内容区');
+    const modalSource = source.slice(modalStart, modalEnd);
+    assert.match(modalSource, /'data-role': 'ledger-filter-chips'/, '★★ 三档筛选组在改动记录浮窗内');
+    assert.match(modalSource, /'data-role': 'ledger-truncation'/, '★★ 裁剪提示在改动记录浮窗内（自己的标记，可取证）');
+    assert.match(modalSource, /'data-role': 'ledger-load-all'/, '★★ 「加载全部」入口在改动记录浮窗内');
+    assert.match(modalSource, /'data-role': 'panel-changes-body'/, '★ 变更列表在浮窗内');
     assert.match(source, /entryLimit: 0,/, '★ 「加载全部」走的是 `entryLimit: 0`');
     // ★★ 撞硬上限时**不给**「加载全部」（点了也没有更多 —— 那是骗人）。
-    assert.match(source, /ledgerIsAtHardLimit/, '★★ 硬上限要有判据');
+    assert.match(modalSource, /ledgerIsAtHardLimit/, '★★ 硬上限要有判据');
+    // ★ 仪表盘主视图（dashboard 定义里）不再直接挂这三块。
+    const dashStart = source.indexOf('const dashboard = h(');
+    const dashEnd = source.indexOf("'data-role': 'goal-page-main'", dashStart);
+    const dashSource = source.slice(dashStart, dashEnd > dashStart ? dashEnd : dashStart + 20000);
+    assert.equal(dashSource.includes("'data-role': 'ledger-filter-chips'"), false, '★★ 主视图不再渲染筛选组');
+    assert.equal(dashSource.includes("'data-role': 'ledger-truncation'"), false, '★★ 主视图不再渲染裁剪提示');
+    assert.equal(dashSource.includes("'data-role': 'ledger-load-all'"), false, '★★ 主视图不再渲染加载全部');
 });
 
 // ── ⑭ W1/W2：水位读不到 ⇒ turn/end 必须 bump（fail-open，不许静默停刷） ──────

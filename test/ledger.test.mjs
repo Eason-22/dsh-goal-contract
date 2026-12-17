@@ -318,10 +318,10 @@ test('契约工具函数：空契约判定、规整与差异', () => {
 
   const normalized = normalizeContract({ objective: '做目标面板', allow: ['src/'] });
   // ★ v5（0.5.0）：顶层键从 `acceptance` 换成 `milestones`（里程碑为父、验收条目为子）；
-  //   `acceptance` 是**派生**的兼容投影（0.4.0 形状），`plan` 是方案字段（没有就是 null）。
+  //   `acceptance` 是**派生**的兼容投影（0.4.0 形状）；执行方案字段已整套移除。
   assert.deepEqual(
     Object.keys(normalized).sort(),
-    ['acceptance', 'allow', 'deny', 'milestones', 'objective', 'plan'],
+    ['acceptance', 'allow', 'deny', 'milestones', 'objective'],
   );
   assert.deepEqual(normalized.deny, []);
   assert.throws(() => normalizeContract({ allow: 'src/' }), /必须是字符串数组/);

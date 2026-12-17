@@ -31,7 +31,7 @@ import {
 
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
-import { READONLY_TOOL_NAMES, shouldSyncChangelog } from '../src/index.js';
+import { READONLY_TOOL_NAMES } from '../src/index.js';
 import { OWN_TOOL_NAMES } from '../src/rules.js';
 
 const SESSION = 's-gl-1';
@@ -59,19 +59,19 @@ const DECLARE_ARGS = {
     acceptance: ['登录页按钮真的变成深蓝'],
 };
 
-test('goal_lifecycle：工具存在；action 必填且只有三个合法值；严格模式；输出契约必须声明 goalId；v5 的 **milestones** / plan 参数在册', () => {
+test('goal_lifecycle：工具存在；action 必填且只有三个合法值；严格模式；输出契约必须声明 goalId；v5 的 **milestones** 参数在册', () => {
     const { defs } = freshDefs();
     const tool = toolOf(defs, 'goal_lifecycle');
     assert.deepEqual(
         Object.keys(tool.parameters?.properties ?? {}).sort(),
         [
-            'acceptance', 'action', 'allow', 'appendMilestones', 'approvedBy', 'confirmReplace', 'deny', 'execDoc',
+            'acceptance', 'action', 'allow', 'appendMilestones', 'approvedBy', 'confirmReplace', 'deny',
             // ★ v5（0.5.0）/ P2-1：紧急出口 force（只给 complete 这一路用）。
             'force',
-            // ★ v5（0.5.0）/ P1-1：canonical 新形状（顶层 milestones）+ 执行方案（plan）。
-            'milestones', 'objective', 'plainReason', 'plan', 'planPatch', 'reason', 'summary',
+            // ★ canonical 新形状（顶层 milestones）；不再有 plan / planPatch / execDoc。
+            'milestones', 'objective', 'plainReason', 'reason', 'summary',
         ],
-        '参数只有这些（两个老工具的字段并起来 + v5 的 milestones/plan，不许多出 goalId 之类）',
+        '参数只有这些（两个老工具的字段并起来 + milestones，不许多出 goalId / plan / execDoc 之类）',
     );
     assert.deepEqual(tool.parameters?.required ?? [], ['action'], 'action 必填');
     assert.deepEqual(
@@ -173,14 +173,15 @@ test('★ OWN_TOOL_NAMES 与 GOAL_TOOL_NAMES 双向等值（名单漂移当场�
     assert.ok(own.includes('goal_lifecycle'), 'goal_lifecycle 必须在放行名单里');
 });
 
-test('★ 调整记录落盘闸：declare / amend 会落盘，complete **不白落盘**', () => {
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'declare' }), true, 'declare 改契约 → 要落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'complete' }), false, 'complete 只落完成记录 → 不该落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'status' }), false, 'status 只读 → 不该落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', {}), false, '没有 action 就不落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'amend' }), true, 'amend 改契约 → 要落盘');
-    assert.equal(shouldSyncChangelog('goal_milestone', { action: 'add' }), true, 'milestone.add 新增验收承诺 → 要落盘');
-    assert.equal(shouldSyncChangelog('goal_milestone', { action: 'accept' }), false, 'accept 只记判定 → 不该落盘');
-    assert.equal(shouldSyncChangelog('goal_milestone', {}), false, '没有 action 就不落盘');
-    assert.equal(shouldSyncChangelog('goal_accept', {}), false, '名单外的工具不落盘');
+test('★ 执行文档落盘通道已移除：goal_lifecycle 工具定义不再出现任何 plan / execDoc 字段', () => {
+    const { defs } = freshDefs();
+    const tool = toolOf(defs, 'goal_lifecycle');
+    const props = Object.keys(tool.parameters?.properties ?? {});
+    for (const banned of ['plan', 'planPatch', 'execDoc', 'workItemId']) {
+        assert.equal(props.includes(banned), false, `参数不应含 ${banned}`);
+    }
+    const serializedProps = JSON.stringify(tool.parameters ?? {});
+    const serializedOutput = JSON.stringify(tool.output?.schema ?? {});
+    assert.doesNotMatch(serializedProps, /planPatch|execDoc|workItemId|执行方案|执行文档|方案版本/u);
+    assert.doesNotMatch(serializedOutput, /planVersion|hasPlan|planScope|recentChanges|execDocPath|execDoc/u);
 });

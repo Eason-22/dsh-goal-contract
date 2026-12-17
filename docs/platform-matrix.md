@@ -6,6 +6,22 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
+## 0.5.4（2026-12-17）
+
+| 端 | 本轮实测 | 读数（可核） |
+|---|---|---|
+| **Windows 桌面宿主** | ✅ **行为真机读数 + 版本页真机读数**（含一次重启） | ① 目标创建提醒真实触发：本会话在 13:18 写入验收记录后，`injections.jsonl` 新增 1 条 `goal-create-reminder`（`injected:true`、`chars:181`、`turn:60`），下一条模型步收到逐字文案；按提醒创建目标后，再查该类审计仍仅 1 条、状态 `deliverySeen=false`、`evidenceAt=0`，提醒停止。② 真实设置页里「里程碑更新提醒」与「目标创建提醒」两行均在、均默认勾选，提示文案逐字一致（`C:/Users/Administrator/AppData/Local/Temp/ga2-ui-6.png`）。③ 合并 0.5.4 文档/版本后，因 `package.json` 变化走排队重启；重启后用户提供的插件页截图显示「目标契约 v0.5.4 / 当前版本：0.5.4 / 运行中」（存证 `C:/Users/Administrator/ego/goal-contract-054-desktop/plugin-page-v0.5.4.png`）。全量回归 3508 项 / 3508 通过 / 0 失败 / 0 跳过（Windows、TZ=UTC）。★ 「里程碑更新提醒」的注入行为由自动测试与契约验收覆盖，本轮没有单独在桌面真机触发一次里程碑提醒。 |
+| **WSL 托管 `dsh web`**（Ubuntu-22.04 / 端口 5601） | ✅ **设置页真机读数**（0.5.4 主检出；Web 端未触发业务注入） | 重启后实例 pid 144631；打开已有目标契约会话 → 目标契约 → 设置 → 滚动到插话开关（事件类）卡：DOM 实读 `目标创建提醒` 行 `found:true / checked:true / disabled:false / checkboxCount:1`，hint 逐字为「你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。」。快照 `C:/Users/Administrator/ego/goal-contract-054-web-final/web-settings-snapshot.txt`、截图 `C:/Users/Administrator/ego/goal-contract-054-web-final/web-settings-row.png`。**Web 端只验了设置页与文案，未在 Web 端验证触发/节奏/审计。** |
+| Windows 宿主上的 `dsh web` | ❌ 未验 | — |
+| 原生 Linux 上的 `dsh web` | ❌ 未验 | — |
+
+**备注（0.5.4 节）**
+
+- 本版包含两块此前未发版的前置提交：`783043d`「简化目标契约并新增里程碑更新提醒」与 `f78bf23`「新增目标创建提醒并移除 Goals and milestones 系统提示段」；上一版 0.5.3 的内容以 tag `v0.5.3` / 主分支 `77d78e9` 为准，不含这两块。
+- 全量回归 3508 项全部通过（0 失败、0 跳过）；发布前修了 Linux CI 下的测试平台差异（临时目录路径按平台构造；收尾确认跨轮用例在说话前跨过同一毫秒），不改产品逻辑。
+- 桌面真实会话证据：`injections.jsonl` 共 449 条，其中 `goal-create-reminder` 恰 1 条（`at:1797484733312`、`sessionId:session-c180627a-bb08-46bd-8c49-e64b9dd9eb8a`、`turn:60`、`chars:181`、`injected:true`）；注入事件时间为 `13:18:53.448`（中文时区），早于写入后的下一模型步；创建目标后提醒停止。
+- 本地 WSL 完整回归在 worktree 上仅因「Windows gitdir 路径在 Linux 下不可解析」的行尾守卫环境差异红；同一套测试在 Windows 0 失败，Linux CI 为最终平台读数。
+
 ## 0.5.3（2026-12-16）
 
 | 端 | 本轮实测 | 读数（可核） |

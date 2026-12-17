@@ -30,15 +30,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import {
-    GOAL_SYSTEM_PROMPT_SECTION_TEXT,
-    buildGoalToolDefinitions,
-} from '../src/tools.js';
+import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { MILESTONE_PLAN_SYNC_REQUIREMENT } from '../src/rules.js';
 
 // 威胁句式（英文稿的等价物）：只会让模型敷衍地摆个空句应付，而不是照着做。
-// ★ 2026-12-15（t17）：四条主描述与系统提示段换成用户逐字确认的英文稿 ⇒ 「威胁句式」词表也跟着换成
+// ★ 2026-12-15（t17）：四条主描述换成用户逐字确认的英文稿 ⇒ 「威胁句式」词表也跟着换成
 //   英文等价物（旧中文词保留：中文参数说明仍在）。注意英文稿里 "must supply evidence" /
 //   "the user must approve" 是用户确认稿里的正常要求，不列入威胁词；这里专抓「否则就…/会被拒/被拦」那类恐吓句式。
 const THREAT = /否则拒绝|不建就|会被拦|\bor else\b|otherwise[^.]*\b(?:rejected|blocked|refused)\b|will be (?:rejected|blocked|refused)\b/iu;
@@ -56,8 +53,8 @@ const MAX_CODEPOINTS = 1100;
 //   改成「The user relies on your milestone checkmarks to perceive progress」；且全部内容用英文写）。
 //   断言「逐字等于确认稿」—— 改一个字就红。
 const CONFIRMED_DESCRIPTIONS = Object.freeze({
-    goal_lifecycle: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), allow and deny (scope), and plan (the execution plan). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing. Use status to read progress.`,
-    goal_milestone: `Manage milestones and acceptance items: accept judges one acceptance item, add adds a milestone, waive waives one acceptance item, and list reads them. Use accept only when a milestone is truly complete; do not check one you have not finished. Pass milestoneId, plus acceptanceId when the milestone has acceptance items. Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description). Adding a milestone needs only title (workItemId and acceptance are optional), with no user approval. Use waive only when the acceptance criterion itself is wrong: reason is required (at least 8 characters) and the user must approve; ask with goal_ask(action:"ask") first and call again after the answer. Before closing, check every item with list.`,
+    goal_lifecycle: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), and allow and deny (scope). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing. Use status to read progress.`,
+    goal_milestone: `Manage milestones and acceptance items: accept judges one acceptance item, add adds a milestone, waive waives one acceptance item, and list reads them. Use accept only when a milestone is truly complete; do not check one you have not finished. Pass milestoneId, plus acceptanceId when the milestone has acceptance items. Judge by the frozen checks when present; without frozen checks you must supply evidence (how to write it is in the parameter description). Adding a milestone needs only title (acceptance is optional), with no user approval. Use waive only when the acceptance criterion itself is wrong: reason is required (at least 8 characters) and the user must approve; ask with goal_ask(action:"ask") first and call again after the answer. Before closing, check every item with list.`,
     goal_note: `Record items outside this goal that fit no milestone: add records one, list shows them, settle closes one. Use add when the user mentions something unrelated to the goal (a future request, a lead to confirm): text (at most 200 characters) plus at least one cue (milestone, paths, keywords, or at) so it can be recalled later; without a cue it can never be recalled. A note only records; it sends no reminder and is not repeated. New work belonging to the goal uses goal_milestone(action:"add"); changing what counts as done uses goal_lifecycle(action:"amend"); neither is a note. list shows open notes by default (open, done, dropped, or all). settle marks one done or dropped (dropped requires a reason). Open notes must be settled before goal_lifecycle(action:"complete"), or closing is rejected.`,
     goal_ask: `Post a question that needs the user's decision without interrupting this turn; the answer returns to this session when the user replies. Use it instead of asking in the reply text in three cases: choosing among two or more options; doing something irreversible or external (editing existing data, touching production, sending outside); anything that needs the user's consent, such as changing scope or acceptance, or waiving an acceptance item. Adding a milestone needs no approval, so do not ask. A question in the reply text waits for nobody while the user is away; next turn you would ask it again. After posting, keep doing other work; the exception is when the answer must be in hand before you continue. Write the question for a non-technical user: no jargon; state why you ask and what an answer changes; do not rewrite wording that is already written. For an old question the user has already answered in the reply text, void it with action:"void" and voidCallIds, and do not ask it again.`,
 });
@@ -190,17 +187,12 @@ test('goal_ask 的英文 description 写清「挂上之后继续做别的」，�
 
 test('四个 description：无威胁句式、各不超 1100 码点（语言换算后的尺 + t31 余量）、逐字等于确认稿、无中文残留', () => {
     // ★★ t17：四条主描述换成用户逐字确认的英文稿。旧稿末尾的中文段 MILESTONE_PLAN_SYNC_REQUIREMENT
-    //   已从工具描述里删掉 —— 内容并入系统提示段（英文稿，每轮在场）。规则常量本身仍在 rules.js（闸照旧用）。
+    //   已从工具描述里删掉；规则常量本身仍在 rules.js（闸照旧用）。
     const milestoneText = textOf('goal_milestone');
     assert.equal(
         milestoneText.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
         false,
-        '★★ 旧的中文段已从 goal_milestone 描述里删掉（内容并入系统提示段）',
-    );
-    assert.equal(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
-        true,
-        '★ 旧中文段的英文等价内容在系统提示段里（每轮在场）',
+        '★★ 旧的中文段已从 goal_milestone 描述里删掉',
     );
 
     const names = ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask'];
@@ -333,11 +325,6 @@ test('★★★ t5 F2：goal_note 的英文 description 把边界写清，且与
     assert.ok(noteText.includes('changing what counts as done uses goal_lifecycle(action:"amend")'),
         '★ goal_note 正文要点名「改什么算做完走 goal_lifecycle(action:"amend")」');
     assert.ok(noteText.includes('neither is a note'), '★ goal_note 正文要写清「这两条都不是 note」');
-    // 「新增里程碑不用等批准」那句现在写在系统提示段（每轮在场）里。
-    assert.ok(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user\'s consent.'),
-        '★ 「新增里程碑不用等批准、改范围/验收才要用户同意」写在系统提示段',
-    );
     // ④ index.js 的捕获提示里，同一条路由也是 add（两边不许分叉）。
     const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     assert.match(indexSource, /一件新东西\*\* → goal_milestone\(action:"add"\)/u,

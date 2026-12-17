@@ -35,7 +35,7 @@ import {
     AMEND_ALLOWED_KEYS,
 } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
-import { READONLY_TOOL_NAMES, shouldSyncChangelog } from '../src/index.js';
+import { READONLY_TOOL_NAMES } from '../src/index.js';
 import {
     ACK_GATE_PASS_TOOLS,
     OWN_TOOL_NAMES,
@@ -106,9 +106,9 @@ test('goal_contract：工具存在；action 必填且只有五个合法值；严
         Object.keys(tool.parameters?.properties ?? {}).sort(),
         [
             'acceptance', 'action', 'allow', 'appendMilestones',
-            // ★ v5（0.5.0）/ P1-1：canonical 新形状 + 执行方案 + 用户批准标记 + 紧急出口 force。
-            'approvedBy', 'confirmReplace', 'deny', 'execDoc', 'force', 'milestones', 'objective',
-            'plainReason', 'plan', 'planPatch', 'reason', 'summary',
+            // ★ canonical 新形状 + 用户批准标记 + 紧急出口 force；不含 plan / planPatch / execDoc。
+            'approvedBy', 'confirmReplace', 'deny', 'force', 'milestones', 'objective',
+            'plainReason', 'reason', 'summary',
         ],
         '★ 参数 = 4 个新工具那一套（老路由的 appendText/replaceText/reopenText/addText **已下线**）',
     );
@@ -160,11 +160,11 @@ test('goal_contract：每一路认哪些字段 = 老工具各自的白名单（a
         [...AMEND_ALLOWED_KEYS],
         [
             'reason', 'objective', 'allow', 'deny', 'acceptance',
-            // ★ v5（0.5.0）/ P1-1：canonical 新形状 + 执行方案 + 用户批准标记。
-            'milestones', 'plan', 'planPatch', 'approvedBy',
-            'appendMilestones', 'confirmReplace', 'execDoc', 'plainReason',
+            // ★ canonical 新形状 + 用户批准标记；不含 plan / planPatch / execDoc。
+            'milestones', 'approvedBy',
+            'appendMilestones', 'confirmReplace', 'plainReason',
         ],
-        'amend 这一路认 goal_amend 老工具的字段 + v5 的 milestones/plan/planPatch/approvedBy',
+        'amend 这一路认 goal_amend 老工具的字段 + milestones/approvedBy',
     );
     // ★★★ t148：**路由六路（append / queue / skip / replace / reopen / add）的字段表**
     //   随旧 `goal_contract` 工具按 §16 一起删了（连名字一起删）—— 那六条断言测的机制
@@ -247,17 +247,37 @@ test('★ goal：action 缺省 / 空串 → 失败（不抛异常）', async () 
 });
 
 test('★ goal：跨路字段（这一路不认的键）→ 明确失败，且本次没有写入账本', async () => {
-    // ① status 这一路（只读、零字段）混进 amend 专属的 execDoc。
+    // ① status 这一路（只读、零字段）混进已移除的执行方案字段 plan。
     {
         const { ledger, defs } = await declaredDefs();
         const before = await entryCount(ledger);
         const result = await toolOf(defs, 'goal_lifecycle').execute({
             action: 'status',
-            execDoc: '## 背景与目标\nxxx',
+            plan: { id: 'p1' },
         }, EXEC);
         assert.equal(result.ok, false, '跨路字段必须失败');
-        assert.match(result.message, /execDoc/u, '失败文案要点名那个多余的字段');
+        assert.match(result.message, /plan/u, '失败文案要点名那个多余的字段');
         assert.match(result.message, /没有写入账本/u, '失败文案要说清没写账本');
+        assert.equal(await entryCount(ledger), before, '失败不许写账本');
+    }
+    // ①b declare / amend 传 plan / planPatch / execDoc → 一律按未知字段明确失败、账本零写入。
+    for (const [action, extra] of [
+        ['declare', { plan: { id: 'p1' } }],
+        ['declare', { execDoc: '## 背景与目标\nxxx' }],
+        ['amend', { plan: { id: 'p1' } }],
+        ['amend', { planPatch: { id: 'p1' } }],
+        ['amend', { execDoc: '## 背景与目标\nxxx' }],
+    ]) {
+        const { ledger, defs } = await declaredDefs();
+        const before = await entryCount(ledger);
+        const args = action === 'declare'
+            ? { action, objective: '新目标', ...extra }
+            : { action, reason: '用户明确要求换目标', objective: '新目标全文', ...extra };
+        const result = await toolOf(defs, 'goal_lifecycle').execute(args, EXEC);
+        const field = Object.keys(extra)[0];
+        assert.equal(result.ok, false, `${action}+${field} 必须失败`);
+        assert.match(result.message, new RegExp(field, 'u'), `失败文案要点名 ${field}`);
+        assert.match(result.message, /不接受这些字段/u, '按未知字段规则拒');
         assert.equal(await entryCount(ledger), before, '失败不许写账本');
     }
     // ② amend 这一路混进 complete 专属的 force（紧急出口只在 complete 上）。
@@ -377,12 +397,9 @@ test('★ 路由闸：goal_contract 的**六个路由动作是出口**（永不�
     );
 });
 
-test('★ 调整记录落盘口径：五个改契约的动作 true，queue / skip false', () => {
-    // ★ 判错的后果：「跳过一句闲话」也被当成「改契约」（白落一次盘、mtime 乱跳），
-    //   或者「真的改了契约」却没落盘（面板上的调整记录是空的）。
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'amend' }), true, '★ amend 改契约 ⇒ 必须落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'declare' }), true, '★ declare 立契约 ⇒ 必须落盘');
-    assert.equal(shouldSyncChangelog('goal_lifecycle', { action: 'complete' }), false, '★ complete 只落完成记录 ⇒ 不该落盘');
-    assert.equal(shouldSyncChangelog('goal_milestone', { action: 'add' }), true, '★ milestone.add 新增验收承诺 ⇒ 必须落盘');
-    assert.equal(shouldSyncChangelog('goal_note', { action: 'add' }), false, '★ note.add 只是记一条未完结事项，不是契约变更');
+test('★ 调整记录落盘通道已移除：index 不再导出 shouldSyncChangelog / syncChangelogDoc', async () => {
+    const index = await import('../src/index.js');
+    for (const name of ['shouldSyncChangelog', 'syncChangelogDoc', 'runChangelogCleanupOnce']) {
+        assert.equal(Object.prototype.hasOwnProperty.call(index, name), false, `index 不应再导出 ${name}`);
+    }
 });
