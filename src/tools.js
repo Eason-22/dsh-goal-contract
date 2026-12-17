@@ -192,7 +192,7 @@ phaseOfEntries,
     // ★★ t15/t16 → 2026-12-15（t17 英文稿 / t29 收尾）：「正文写了计划就必须同步落里程碑」这条语义的归属：
     //   · 常量 MILESTONE_PLAN_SYNC_REQUIREMENT 仍留在 src/rules.js —— 供 routeGatePrompt（目标路由闸提示词）
     //     的那条「正文写了计划就必须落里程碑」中文提示词使用（rules.js 里两处使用仍是活消费者）；
-    //   · 工具描述里的英文稿（四条主描述）与 DSH 系统提示段「Goals and milestones」各自承担这段语义的英文版本；
+    //   · 工具描述里的英文稿（四条主描述）承担这段语义的英文版本；
     //   · 本文件（tools.js）不再 import / 不再引用这个常量（旧「三处共用：工具描述 + 路由闸提示词 + pre-step 注入」已不成立）。
     // ★★★ t127（静默丢数据）：老键 `acceptance` 的**形状守卫**（写侧）。
     //   老键上放着 0.5.0 的形状（claim / acceptance 子项）时**当场拒**，
@@ -12362,8 +12362,7 @@ downgradeApproved = null,
             //   declare（立契约）/ amend（改契约）/ complete（收尾）/ status（查状态）。
             name: 'goal_lifecycle',
             // ★★★ 2026-12-15（t17）：主描述重写为英文的「正常工具描述」（先说这是什么，再说何时用 / 边界）。
-            //   用户逐字确认的稿子，一个字不许改。旧稿那句「今天先 declare」已并入系统提示段
-            //   （见 registerGoalSystemPromptSection：每轮都在场，不再只藏在工具 description 里）。
+            //   用户逐字确认的稿子，一个字不许改。
             //   ★ 「改现有目标 vs 另起一件事」那条路由判据仍在本描述里（英文等价句，逐字保留）：
             //     To change this goal use amend; for a separate new matter use goal_note(action:"add").
             description: `Manage this session's goal contract: declare creates it, amend changes it, complete requests closure, restart reactivates it without approval and keeps checked milestones, and status reads it. For work that delivers something with clear acceptance criteria, use declare to record objective (what to deliver), milestones (what counts as done), and allow and deny (scope). Use amend to change an existing contract; reason is required (at least 8 characters). Changing scope or acceptance needs user approval: ask with goal_ask(action:"ask"), then retry after the reply; an approvedBy filled in by the model is not approval. Replacing milestones discards checked items; pass confirmReplace. To add one milestone, call goal_milestone(action:"add") directly; no approval needed. To change this goal use amend; for a separate new matter use goal_note(action:"add"). Use complete when done and no note is open (reason required); it closes for real only after the user confirms; unmet conditions are rejected with what is missing. Use status to read progress.`,
@@ -12803,86 +12802,6 @@ export function resolveFrozenJudgmentTarget(contract, zeroIndex, milestone) {
     return { owner, entry, entries: [entry], all: false };
 }
 
-/**
- * 系统提示段「Goals and milestones」——**每轮都在场**的一段（t17，2026-12-15）。
- *
- * ★ 为什么要有这一段（用户逐字确认的英文稿）：
- *   决定「要不要建目标 / 要不要勾里程碑」的判据必须**每回合都在场**
- *   （docs/model-guidance-first.md §3.1：不在场就等于默认「不用」）。
- *   工具 description 只在模型已经想起这个工具时才读得到；系统提示段由宿主在每一步 assemble
- *   时重新求值（text 直接是字符串，宿主每轮原样拼进去），不参与对话压缩。
- * ★ 与旧中文段的关系：旧稿末尾贴了两遍的 MILESTONE_PLAN_SYNC_REQUIREMENT（中文）已从四条工具
- *   主描述里删掉 —— 内容已并入这一段（英文）。规则闸本身（rules.js 里的常量）不动。
- * ★ 用户确认的改稿：原稿「用户看不到你的过程，只能看到你勾出来的进度」→
- *   「The user relies on your milestone checkmarks to perceive progress」。
- */
-export const GOAL_SYSTEM_PROMPT_SECTION_NAME = 'dsh-goal-contract:goals-and-milestones';
-/** 排在规划类段落之后附近（order 117 / 120 那两个规划、时间线段落之后）；sections 按 order 升序拼接。 */
-export const GOAL_SYSTEM_PROMPT_SECTION_ORDER = 121;
-export const GOAL_SYSTEM_PROMPT_SECTION_TEXT = `## Goals and milestones
-
-Once the plan is settled and before you start the work, create the goal and its milestones with the goal plugin's tools (goal_lifecycle with action="declare"). When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time. Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished. The user relies on your milestone checkmarks to perceive progress; without a goal or without updates, the user cannot tell what progress you have actually made. If you truly cannot define any milestone yet, say why in one sentence in your reply.
-
-Use this only for work that delivers something (multi-step, with an output, to be verified). Do not create a goal for plain questions, lookups, a quick glance at a file, or small talk. Adding a milestone needs no approval; changing scope, changing acceptance, or waiving acceptance does need the user's consent.
-
-Closing a goal needs the user's confirmation too: a goal_lifecycle action="complete" call only requests closure. The goal stays in progress, is marked as waiting for your confirmation, and automatic continuation pauses until the user answers. Post the confirmation with goal_ask action="ask", then call complete again once they reply: the goal closes for real when they confirm, and stays in progress when they say it is not done yet. Restarting a goal that was already closed needs no approval: use goal_lifecycle action="restart"; it keeps every milestone already checked.`;
-
-/**
- * 把「Goals and milestones」这一段挂到宿主的 systemPrompt 服务上（t17）。
- *
- * ★ 硬约束（都必须守住）：
- *   1. **fail-safe**：宿主没有 systemPrompt 服务 / 没有 section 方法 / ctx 没有 inject ⇒
- *      只 warn、不抛错，不连累插件加载与工具注册（用后端的可选访问；cordis 没 inject 不能直接 ctx.systemPrompt）。
- *   2. **可清理**：用 sctx.effect 把 section() 返回的 disposer 交还给宿主 fiber ⇒
- *      插件卸载 / 重载时自动移除这一段，不会留第二份。
- *   3. **每轮都在场**：text 是字符串（宿主每步 assemble 都拼进去）；`interpolate:false`
- *      （纯文本，不许宿主当变量模板解析）。
- *
- * @param {any} ctx 插件上下文。
- * @param {{ logger?: any }} [options] 日志器（默认 console）。
- * @returns {boolean} 是否已尝试注入（false = ctx 没有 inject；不代表宿主一定挂上了服务）。
- */
-export function registerGoalSystemPromptSection(ctx, { logger = console } = {}) {
-    try {
-        if (typeof ctx?.inject !== 'function') return false;
-        ctx.inject(['systemPrompt'], (sctx) => {
-            try {
-                // ★ 可选访问：inject 回调里 sctx 一定有 systemPrompt；测试里的假 ctx 可能没有 —— 取不到就只 warn。
-                const systemPrompt = sctx?.systemPrompt
-                    ?? (typeof sctx?.get === 'function' ? sctx.get('systemPrompt') : undefined);
-                if (!systemPrompt || typeof systemPrompt.section !== 'function') {
-                    logger?.warn?.('[dsh-goal-contract] 宿主没有提供 systemPrompt.section，系统提示段「Goals and milestones」未挂载（不影响工具与其余功能）');
-                    return;
-                }
-                /** 挂一段，返回它的 disposer。 */
-                const mount = () => {
-                    const removeSection = systemPrompt.section({
-                        name: GOAL_SYSTEM_PROMPT_SECTION_NAME,
-                        order: GOAL_SYSTEM_PROMPT_SECTION_ORDER,
-                        interpolate: false,
-                        text: GOAL_SYSTEM_PROMPT_SECTION_TEXT,
-                    });
-                    return typeof removeSection === 'function' ? removeSection : () => {};
-                };
-                if (typeof sctx?.effect === 'function') {
-                    // ★ 交给宿主 fiber 的 effect：卸载 / 重载时调用 remover ⇒ 不留第二份。
-                    sctx.effect(mount, 'dsh-goal-contract: goals-and-milestones');
-                } else {
-                    mount();
-                }
-            } catch (error) {
-                // degrade: 系统提示段挂不上不该连累工具与其余功能。
-                logger?.warn?.(`[dsh-goal-contract] 系统提示段注册失败（已忽略，不影响工具）: ${error?.message ?? error}`);
-            }
-        });
-        return true;
-    } catch (error) {
-        // degrade: 宿主没有 systemPrompt 服务 / inject 不可用 ⇒ 只 warn，不抛。
-        logger?.warn?.(`[dsh-goal-contract] 系统提示段注入失败（已忽略，不影响工具）: ${error?.message ?? error}`);
-        return false;
-    }
-}
-
 export function registerGoalTools(ctx, {
     ledger,
     logger = console,
@@ -12947,9 +12866,6 @@ export function registerGoalTools(ctx, {
         // ★★★ 0.5.3：完成确认通道 —— 同样必须转发（否则真机上「完成要用户确认」这条闸不生效）。
         ...(typeof confirmCompletion === 'function' ? { confirmCompletion } : {}),
     });
-    // ★★★ 2026-12-15（t17）：把「什么时候该建目标、完成后及时勾里程碑」那一段挂进 DSH 系统提示
-    //   （每轮都在场；宿主没有 systemPrompt 服务时只 warn，不连累工具注册）。
-    registerGoalSystemPromptSection(ctx, { logger });
     ctx?.inject?.(['tools'], (tctx) => {
         if (typeof tctx?.tools?.register !== 'function') {
             logger?.warn?.('[dsh-goal-contract] 宿主没有提供 ctx.tools.register，目标工具未注册');

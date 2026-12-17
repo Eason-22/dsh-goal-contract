@@ -295,6 +295,7 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 | --- | --- | --- |
 | Session status line | First turn of a session, and only when a contract already exists (≤80 chars: goal ｜ progress ｜ open notes ｜ next step) | **Once** (deduplicated on disk, so a restart does not repeat it) |
 | Milestone update reminder | The goal is still in progress with unchecked milestones / acceptance items; the assistant's final reply to the user contains an explicit completion sentence sharing real content clues with an unchecked item; and both cooldown conditions (24 model steps + 4 turns) are met | Once when the cooldown allows it, naming only the hit item(s) (at most 2) |
+| Goal-creation reminder | The main session or one of its sub-sessions completes its first real delivery action (edits a workspace file, runs a non-read-only command, or changes external state) while the main session still has no goal; independent of AgentTeams or any third-party plugin | Once at the next main-session model step, then once per new turn until a goal is created (no model-step cooldown any more; never repeated within one turn) |
 | Event-type keepers | Idle loop / repeated text / sub-agent interrupted / round control / pending questions — all only when they actually happen | Per event |
 | Hard-signal rejection | The tool receipt carries the reason and the next steps when a call is refused | Per event |
 | Closing list | One after a successful `goal_lifecycle` (`action:"complete"`) (≤300 chars: goal done + debts + open notes in one) | **Once** (cleared after reading) |
@@ -302,7 +303,7 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 
 **Audit log**: every decision about whether to inject appends a line to `<stateDir>/injections.jsonl` (`{at, sessionId, turn, class, chars, reason, injected}`) — classes switched off also log a line with `injected: false`, so "why did it stay silent this turn" is always answerable.
 
-**Per-class switches** live in `<stateDir>/injection-toggles.json`; the "Settings" page reads the same file (single source of truth) and a change takes effect on the next turn.
+**Per-class switches** cover 14 classes in total and live in `<stateDir>/injection-toggles.json`; the "Settings" page reads the same file (single source of truth) and a change takes effect on the next turn.
 
 ### Milestone update reminder (`milestone-reminder`, on by default, can be turned off in Settings)
 
@@ -313,6 +314,22 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 - **Dual cooldown (per session, cumulative across turns, persisted)**: since the last **actual injection** at least **24 model steps** AND at least **4 turns** must have passed (for example, if the last injection was on turn t, then t+1 / t+2 / t+3 do not inject, and the earliest is t+4 with a step gap of at least 24). Nothing is cooled down when no injection has ever happened. The model-step counter is cumulative per session (persisted across restarts), not the per-turn step reset.
 - **No replay after cooldown**: old completion evidence blocked by the cooldown is discarded immediately — never queued or delivered later; a candidate from a turned-off switch or an invalid text is not injected either but still writes an audit line (`injected:false, chars:0`). Only a successful injection updates the cooldown time; a switch being off does not count as the last reminder.
 - **Independent switch and audit**: the Settings page's "Interjection switches (event classes)" card has a separate row "里程碑更新提醒" (Milestone update reminder), ticked by default. Turning it off only stops the reminder — it does not affect the goal state, verdicts, or auto-ticking; when off, a match still goes through the single injection exit and writes `injections.jsonl` (`class:"milestone-reminder"`, `injected:false`). No audit line of this class is written when blocked by cooldown, when nothing matches, or when the goal is not eligible. State lives in `<stateDir>/milestone-reminder.json`.
+
+### Goal-creation reminder (`goal-create-reminder`, on by default, can be turned off in Settings)
+
+- **When it reminds**: when the main session (root) itself or one of its sub-sessions completes a **successful real delivery action** and the main session still has no goal, it reminds once at the next main-session model step. Delivery is a generic verdict: editing a workspace file (`write` / `edit` / patch-style tools), running a non-read-only command (writing files, installing packages, git writes, running a repo script, etc.), or changing external state (such as `plugin_manager` / memory writes / schedules / vault / terminal); it **does not depend on AgentTeams or any third-party plugin** — a plain successful `write` is enough. This plugin's own goal tools, and coordination / dispatch / question tools, do not count as delivery.
+- **What does not count (conservative boundary)**: pure read-only research (`read` / `glob` / `grep` / `web_search` / `web_fetch`, etc.), read-only commands, the whole `run_code` family (including `cua_run_code`), the desktop-control family (`cua_*` / `computer_*`, etc.), temporary scripts and temporary writes inside the system temp directory (`os.tmpdir()`), pure network non-mutating tools, unrecognised tools, and failed or refused calls. Better to miss than to misfire.
+- **Cadence (no step cooldown)**: after the first reminder, as long as no goal has been created, it reminds **once per new turn** (never repeated across steps within one turn, and no fresh evidence is required); there is **no 24-step threshold, no turn cooldown, and no queue during a cooldown**. A new turn is keyed by the host-provided `turn`; when `turn` is missing, only a stable id of a real user message is accepted (many steps within one user message remind only once); when neither exists (for example an automatic continuation with no user message), nothing is injected — it never degrades to reminding on every step.
+- **No reminder once a goal exists**: before injecting, it reads the main session's ledger; if a goal already exists it stops reminding and clears the pending-reminder state — no injection and no audit line of this class. Delivery from sub-sessions is attributed to the main session (root) ledger and only the main session is reminded; sub-sessions themselves are never injected.
+- **Reminder text (verbatim, fixed Chinese, 181 code points)**:
+
+```
+【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。
+```
+
+- **Reminds only — never acts or blocks**: it never creates a goal automatically, never auto-declares / records a note / files a debt, and never blocks a tool call or a turn; the text points to the next step `goal_lifecycle({ action:"declare", … })`, which the model decides itself.
+- **Independent switch and audit**: the Settings page's "Interjection switches (event classes)" card (插话开关（事件类）) has a separate row "目标创建提醒" (Goal-creation reminder), ticked by default; turning it off POSTs only that class (`{"toggles":{"goal-create-reminder":false}}`). The row's hint reads verbatim: "你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。". Turning it off only stops the reminder and does not change evidence collection or state; when off and due, it still goes through the single injection exit and writes `injections.jsonl` (`class:"goal-create-reminder"`, `injected:false`, `chars:0`, at most one line per turn, without updating the actual-injection state); after turning it back on, the next new turn resumes the reminder. An actual injection writes `injected:true`, `chars:181`. No audit line of this class is written when there is no evidence, the same turn was already evaluated, a goal already exists, or the ledger read fails. State lives in `<stateDir>/goal-create-reminder.json` (per main session, persisted across restarts).
+- **The old static system-prompt section is removed**: the plugin no longer registers the "Goals and milestones" static section on the host's systemPrompt service (its constants / register function / call are deleted); goal guidance is now carried by this runtime reminder, so it is not duplicated in two places. The four tool descriptions are unchanged.
 
 ## Off by default / empty by default
 
@@ -325,6 +342,7 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 | Detector | **the new verdicts** (the only ones) | The legacy verdicts were retired in 0.5.3 — there is no second tier to pick |
 | Per-class injection switches | Per the v5 disposition table | Kept classes default to `true`; removed classes are not in the table at all |
 | Milestone update reminder (`milestone-reminder`) | **On** | Can be turned off independently in the event-class switches on the Settings page; when off it is still audited but not injected |
+| Goal-creation reminder (`goal-create-reminder`) | **On** | Can be turned off independently in the event-class switches on the Settings page; when off it is still audited (`injected:false`, `chars:0`) but not injected; it never creates a goal automatically and never blocks tools |
 
 ## What you see when a check can't be ticked
 

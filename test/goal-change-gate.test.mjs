@@ -1089,7 +1089,7 @@ import { tmpdir } from 'node:os';
 import { apply, USER_SPOKE_AT, decideGoalChange } from '../src/index.js';
 // ★★ 首句引导（没有契约 → 第一句话就说清「建目标对你有好处」）。
 import { firstGoalGuideText } from '../src/index.js';
-import { GOAL_SYSTEM_PROMPT_SECTION_TEXT, GOAL_TOOL_NAMES, buildGoalToolDefinitions } from '../src/tools.js';
+import { GOAL_TOOL_NAMES, buildGoalToolDefinitions } from '../src/tools.js';
 import { LEDGER_ALL_KINDS, LEDGER_KINDS } from '../src/ledger.js';
 import {
   // ★★★ t154：`ROUTE_ACTIONS` 已随死常量一起删（它只剩测试引用），不再从这里导入。
@@ -1163,8 +1163,10 @@ async function route2Boot({
     const dir = fs.mkdtempSync(join(tmpdir(), 'dsh-goal-route2-'));
     const handlers = new Map();
     const registered = [];
-    // ★ t17：假的 systemPrompt 服务（只收 section 注册，用来钉「每轮都在场的系统提示段」）。
+    // ★ 防复活（2026-12-17）：假的 systemPrompt 服务**只用来抓任何注册企图**——
+    //   插件已按拍板移除「Goals and milestones」系统提示段：真实 apply 路径必须 0 次 section、不依赖 systemPrompt。
     const sections = [];
+    const systemPromptDeps = [];
     const fakeSystemPrompt = {
         section(spec) {
             sections.push(spec);
@@ -1183,6 +1185,7 @@ async function route2Boot({
         inject: (deps, cb) => {
             const slots = Array.isArray(deps) ? deps : [deps];
             if (slots.includes('systemPrompt')) {
+                systemPromptDeps.push(slots);
                 cb({
                     systemPrompt: fakeSystemPrompt,
                     get: (name) => (name === 'systemPrompt' ? fakeSystemPrompt : undefined),
@@ -1238,8 +1241,9 @@ async function route2Boot({
         routeTool: goalTool,
         // ★ t17：注册给模型的**工具表**（模型每一轮都看得见的那一份）。
         registered,
-        // ★ t17：注册进宿主 systemPrompt 的段（每轮 assemble 都在场的那一份）。
+        // ★ 防复活（2026-12-17）：假 systemPrompt 服务抓到的注册记录（正常路径必须 0 段）与依赖请求。
         sections,
+        systemPromptDeps,
         exec: { agent: { session: { id: SESSION_R2 } } },
         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
     };
@@ -2539,10 +2543,10 @@ test('★★ 回合结束不再抽取「计划 / 进度」：不调 LLM、不写
     }
 });
 
-test('★★ t15/t16 → t17：这条硬要求现在逐字在系统提示段（英文稿，每轮在场）；goal_milestone 的中文描述已换英文稿', () => {
+test('★★ t15/t16 → t17：goal_milestone 主描述已换英文确认稿，旧中文段不再挂在描述里', () => {
     // ★★ 2026-12-15（t17）：四条工具主描述换成用户逐字确认的英文稿，旧中文段
-    //   MILESTONE_PLAN_SYNC_REQUIREMENT 已从 goal_milestone 描述里删掉 —— 内容并入 DSH 系统提示段
-    //   GOAL_SYSTEM_PROMPT_SECTION_TEXT（每轮 assemble 都在场，不再只在工具表里）。
+    //   MILESTONE_PLAN_SYNC_REQUIREMENT 已从 goal_milestone 描述里删掉。
+    //   （2026-12-17 拍板：系统提示段整段移除，这条硬要求只在规则闸 rules.js 里生效。）
     const defs = buildGoalToolDefinitions({
         ledger: {
             read: async () => null,
@@ -2560,33 +2564,18 @@ test('★★ t15/t16 → t17：这条硬要求现在逐字在系统提示段（�
     assert.equal(
         desc.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
         false,
-        '★ 旧中文段已从 goal_milestone 描述里删掉（内容并入系统提示段）',
+        '★ 旧中文段已从 goal_milestone 描述里删掉',
     );
     assert.ok(
         desc.startsWith('Manage milestones and acceptance items:'),
         '★ goal_milestone 主描述已是英文确认稿',
     );
-    // ★ 关键句逐字出现（英文等价句，改一个字就红）—— 写在系统提示段文本里：
-    //   ① 正文写了计划 / 开工顺序 / 下一步清单 ⇒ 同时定义对应的里程碑
-    assert.ok(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
-        '★ 关键句必须逐字出现（英文等价句）：正文写了计划就同时定义对应里程碑',
-    );
-    //   ② 完成一条里程碑 ⇒ 立刻用 goal_milestone action="accept" 标；没做完不许勾
-    assert.ok(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished.'),
-        '★ 关键句必须逐字出现（英文等价句）：完成即勾、没做完别勾',
-    );
-    //   ③ 真的一条都落不了 ⇒ 在回复里一句话说清为什么不落
-    assert.ok(
-        GOAL_SYSTEM_PROMPT_SECTION_TEXT.includes('If you truly cannot define any milestone yet, say why in one sentence in your reply.'),
-        '★ 「落不了」的出路也必须逐字出现（英文等价句）',
-    );
 });
 
-test('★★ t17 → 2026-12-15（t17 英文稿）：普通回合模型可见面 —— 系统提示段里逐字有这条硬要求（每轮 assemble），工具表是英文确认稿', async () => {
-    // ★★ 2026-12-15（t17 英文重写）：「什么时候该建目标 / 完成即勾里程碑」从那时的工具描述
-    //   搬进了 **DSH 系统提示段**（每轮都在场，不参与对话压缩）。下面是真实注册路径的读数。
+test('★★ t17 → 2026-12-17：普通回合模型可见面 —— 工具表是英文确认稿，「Goals and milestones」系统提示段不再注册', async () => {
+    // ★★ 2026-12-15（t17 英文重写）：四条工具主描述换成用户逐字确认的英文稿。
+    // ★★ 2026-12-17 拍板：「Goals and milestones」系统提示段整段移除（不再挂宿主 systemPrompt）；
+    //   下面是真实 apply 注册路径的读数。
     const ctx = await route2Boot();
     try {
         // ① 模拟一个**普通回合**：没有欠账 / 卡住 / 承诺 / pending route。
@@ -2617,25 +2606,10 @@ test('★★ t17 → 2026-12-15（t17 英文稿）：普通回合模型可见面
             visible.includes('do not check one you have not finished'),
             '★ 英文稿里仍有「没做完别勾」的反例',
         );
-        // ④ 那条「正文写了计划就必须同步落里程碑」的硬要求现在是**系统提示段**（英文稿，每轮在场）——
-        //    真实注册路径里必须收到这一段：name / order / interpolate:false / 文本逐字。
-        const section = ctx.sections.find((one) => one.name === 'dsh-goal-contract:goals-and-milestones');
-        assert.ok(section, '★ apply 时必须把「Goals and milestones」段注册进宿主 systemPrompt');
-        assert.equal(section.order, 121, '★ 段序 121（规划类段落附近）');
-        assert.equal(section.interpolate, false, '★ interpolate:false（纯文本）');
-        assert.equal(section.text, GOAL_SYSTEM_PROMPT_SECTION_TEXT, '★ 段文本必须是同一个常量（逐字）');
-        assert.ok(
-            section.text.includes('When your reply lays out a plan, an order of work, or a next-steps list, define the matching milestones at the same time.'),
-            '★ 普通回合模型可见文本（系统提示段）必须逐字含这条要求（改一个字就红）',
-        );
-        assert.ok(
-            section.text.includes('Whenever a milestone is complete, mark it with goal_milestone action="accept" right away; do not check one you have not finished.'),
-            '★ 括号那半句的英文等价物必须逐字钉住',
-        );
-        assert.ok(
-            section.text.includes('If you truly cannot define any milestone yet, say why in one sentence in your reply.'),
-            '★ 「落不了」的出路也要逐字钉住',
-        );
+        // ④ 「Goals and milestones」系统提示段已按拍板整段移除：真实 apply 路径不许再向宿主 systemPrompt
+        //    注册任何段，也不许再依赖 systemPrompt 服务（防复活）。
+        assert.equal(ctx.sections.length, 0, '★ 真实注册路径不得注册任何系统提示段（含已移除的 Goals and milestones 段）');
+        assert.equal(ctx.systemPromptDeps.length, 0, '★ 真实注册路径不得 inject(["systemPrompt"])');
         assert.equal(
             visible.includes(MILESTONE_PLAN_SYNC_REQUIREMENT),
             false,

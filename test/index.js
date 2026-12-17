@@ -590,7 +590,7 @@ import './state-payload-limit.test.mjs';
 import './ledger-read-cache.test.mjs';
 import './projection-visible-watermark.test.mjs';
 import './client-fetch-dedupe.test.mjs';
-import './system-prompt-goals-milestones.test.mjs';
+import './system-prompt-section-removed.test.mjs';
 // ★★ 2026-12-15（t10）：空转判定第 1 层「等待态」接上**子代理运行状态**
 //   （子代理还在跑 ⇒ 一直算等待、不判空转）+ 读取层的失败兜底。
 //   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
@@ -614,6 +614,15 @@ import './temp-artifact-tempdir.test.mjs';
 import './plan-runtime-removal.test.mjs';
 //   · client-two-cols-changes.test.mjs：两列面板 / 改动记录浮窗迁移 / 消费 state.notes（impl-C）。
 import './client-two-cols-changes.test.mjs';
+
+// ── 2026-12-17 目标创建提醒 + 去掉系统提示段（t2 / t3 / t4）新增用例登记 ───────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · goal-create-reminder.test.mjs：目标创建提醒纯模块（逐字文案 / turn 键 / due 真值表 / 状态规整 / 通用交付证据）（impl-A）。
+//   · goal-create-reminder-wiring.test.mjs：目标创建提醒运行层接线（首次 / 同 turn / 每新 turn / 已有目标 / root 归属 / 开关审计 / turn 缺失兜底）（impl-A）。
+//   · system-prompt-section-removed.test.mjs：Goals and milestones 系统提示段已移除的防复活守卫（impl-B；旧 system-prompt-goals-milestones.test.mjs 已删）。
+import './goal-create-reminder.test.mjs';
+import './goal-create-reminder-wiring.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
