@@ -41,7 +41,7 @@
 
 ### 验证与说明
 
-- 中英文 README、设置页说明、测试与证据脚本同步；全量回归 **3508** 项（**3507** 通过、**0** 失败、1 项既有可选跳过）。
+- 中英文 README、设置页说明、测试与证据脚本同步；全量回归 **3508** 项全部通过（**0** 失败、**0** 跳过）。
 - 真实桌面会话实际收到一次目标创建提醒并留下审计（`injected:true`、`chars:181`）；桌面设置页真实看到「目标创建提醒」与「里程碑更新提醒」两个开关默认勾选。
 
 ## 0.5.4 — Leaner goal contract and two new reminders (English)
@@ -81,7 +81,7 @@ This release brings three user-visible changes: a **leaner goal contract** (the 
 
 ### Verification and docs
 
-- Chinese and English READMEs, settings copy, tests and the evidence script are in sync; full regression: **3508** tests (**3507** passed, **0** failed, 1 pre-existing optional skip).
+- Chinese and English READMEs, settings copy, tests and the evidence script are in sync; full regression: **3508** tests, all passed (**0** failed, **0** skipped).
 - A real desktop session received one goal-creation reminder and recorded it in the audit (`injected:true`, `chars:181`); the real desktop Settings page showed both the "目标创建提醒" and "里程碑更新提醒" switches ticked by default.
 
 ## 0.5.3 — 2026-12-16
