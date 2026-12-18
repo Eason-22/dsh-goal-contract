@@ -11,10 +11,16 @@
  *   任何一条不满足 ⇒ 该行 `✘` 且整个进程非零退出。
  *   它同时是**交付物的复核入口**：别人 clone 下来 `node scripts/evidence-0.5.0.mjs` 就知道过没过。
  * ★ 本轮口径迁移：已删除的执行方案 / 执行文档旧断言不再要求；[2.1] 改验「执行方案整套移除」，
- *   [2.3] 改验「里程碑更新提醒（完成句+实词线索 + 24 步/4 turn 双冷却）」，
- *   [2.4] 增验「目标创建提醒 rev2（逐字新文案 210 码点 / 无目标 + 正偶数轮（第 2、4、6…轮）才注入 / 同 turn 不重复 / 已有目标不注入 / turn 缺失不猜奇偶 / 开关）
+ *   [2.3] 改验「里程碑更新提醒（完成句+实词线索 + 24 步/4 turn 双冷却 + amend/declare 后旧的完成申请作废、不再挡住提醒资格）」，
+ *   [2.4] 增验「目标创建提醒 rev2（逐字新文案 210 码点 / 没有正在推进的目标 + 正偶数轮（第 2、4、6…轮）才注入 / 同 turn 不重复 / 有正在推进的目标（advancingGoalExists=true）不注入 / turn 缺失不猜奇偶 / 开关）
  *   + Goals and milestones 系统提示段不再注册（源码零残留、四条工具描述保留）」，
  *   [3.2] 增验「state.notes 归约（31 surfaced→1 条、固定 8 键、超 200 条裁剪仍保留）」。
+ * ★ 2026-12-18 死锁修复口径同步：[1.2] 增验 judge 三档使用建议（三处 schema 同一说明）+ human 判定被 accept 挡回时
+ *   回执要求模型立刻用 goal_ask(action:"ask") 挂确认卡（选项「确认通过」/「还没通过」，用户确认后走 byUser:true）
+ *   + 回执模板（10 分钟有效期 / 自动恢复 / human「还没通过」出路 / amend 改 judge）+ 仍 waiting 的 paused restart 被拒
+ *   + byUser 确认通过自动追加 restart 回 active（t16–t22 口径）；
+ *   [2.3] 增验 amend/declare 后旧的 pending 完成申请作废（status=superseded）⇒ 里程碑提醒资格恢复，修订后的新申请仍挡住；
+ *   [2.4] 把「无目标 / 已有目标」的旧读数口径改为「没有正在推进的目标 / 有正在推进的目标」（纯函数只认调用方传入的 advancingGoalExists 标志）。
  *
  * ★ 干净检出可跑（验收硬要求）：
  *   只用 `src/` + `test/` + `package.json`，**不碰 .git / .work / 任何缓存**；
@@ -30,8 +36,9 @@ import { fileURLToPath } from 'node:url';
 
 import { buildGoalToolDefinitions, evidenceFingerprint, pathWithinScope } from '../src/tools.js';
 import { buildStatePayload, PANEL_ENTRY_LIMIT } from '../src/state-route.js';
-import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { completionRequestOf, createLedger, memoryLedgerPort } from '../src/ledger.js';
 import {
+    isMilestoneReminderEligible,
     matchPendingMilestones,
     milestoneReminderCoolingDown,
     milestoneReminderText,
@@ -229,10 +236,68 @@ async function checkMachineJudge() {
     //   第 3 次照旧不放行（不会因为「又试了一次」就自动通过）。
     const escalationOk = escalatedAt === 2 && rounds.every((one) => one.ok === false) && pauses === 1;
 
+    // ⑥ ★★ 死锁修复③ + judge 三档说明：
+    //    · 三处 schema 的 judge 说明共用同一句（三档使用建议：能用命令/文件验证的优先 machine；model 按冻结 rubric；human 只留确实要本人拍板）；
+    //    · judge=human 的验收被 accept 挡回时，回执要求模型**立刻**用 goal_ask(action:"ask") 挂确认卡
+    //      （选项「确认通过」/「还没通过」），用户确认后走 goal_milestone(action:"accept", …, byUser:true, evidence)；
+    //    · 账本行为不变：只写一条 pause（state=paused），不自动勾选（无 accept）、不写 reject（不占补证次数）。
+    const humanEnv = makeEnv();
+    const judgeAdviceHits = count(JSON.stringify(humanEnv.defs), '一用 accept 就会让整个目标暂停等你拍板');
+    await call(humanEnv.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把证据清单做出来',
+        milestones: [{
+            id: 'm1', title: '里程碑一',
+            acceptance: [{ id: 'a1', claim: '第一条验收条目', judge: 'human' }],
+        }],
+    }, 'ev-human');
+    const humanBounce = await call(humanEnv.defsByName, 'goal_milestone', {
+        action: 'accept', index: 1, milestone: 'a1',
+    }, 'ev-human');
+    const humanMessage = String(humanBounce?.message ?? '');
+    const humanHistory = await humanEnv.ledger.history('ev-human');
+    const humanPauses = humanHistory.filter((one) => one.kind === 'pause');
+    const humanAccepts = humanHistory.filter((one) => one.kind === 'accept').length;
+    const humanRejects = humanHistory.filter((one) => one.kind === 'reject').length;
+    // ★★ t16–t22 新口径：
+    //    · 仍停在「等你拍板」的 paused ⇒ restart 仍拒绝；
+    //    · 照回执用 byUser:true 确认通过 ⇒ 自动追加 restart 回 active，回执写明自动恢复（不用手动 restart）；
+    //    · 同一公共模板含 10 分钟有效期、自动恢复、human 档「还没通过」的真实出路（重新挂卡 / amend 改 judge）。
+    const restartWhileWaiting = await call(humanEnv.defsByName, 'goal_lifecycle', {
+        action: 'restart', reason: '试着不等用户直接恢复',
+    }, 'ev-human');
+    const humanConfirmed = await call(humanEnv.defsByName, 'goal_milestone', {
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, 'ev-human');
+    const humanAfterConfirm = await humanEnv.ledger.history('ev-human');
+    const humanRestarts = humanAfterConfirm.filter((one) => one.kind === 'restart').length;
+    const humanAcceptAt = humanAfterConfirm.findIndex((one) => one.kind === 'accept');
+    const humanRestartAt = humanAfterConfirm.findIndex((one) => one.kind === 'restart');
+    const humanStateAfter = String((await humanEnv.ledger.state('ev-human'))?.state ?? '');
+    const humanTemplateOk = humanMessage.includes('10 分钟之内有效')
+        && humanMessage.includes('自动恢复为「进行中」')
+        && humanMessage.includes('也不算一次补证失败')
+        && humanMessage.includes('再交证据也不会自动通过')
+        && humanMessage.includes('goal_lifecycle(action:"amend")');
+    const humanResumeOk = restartWhileWaiting?.ok === false
+        && humanConfirmed?.ok === true
+        && String(humanConfirmed?.message ?? '').includes('目标已恢复为「进行中」')
+        && humanRestarts === 1 && humanAcceptAt >= 0 && humanRestartAt > humanAcceptAt && humanStateAfter === 'active';
+    const humanOk = judgeAdviceHits === 3
+        && humanBounce?.ok === false && humanBounce?.waitingHuman === true && humanBounce?.needsHuman === true
+        && humanMessage.includes('goal_ask(action:"ask")')
+        && humanMessage.includes('goal_milestone(action:"accept"')
+        && humanMessage.includes('byUser:true')
+        && humanMessage.includes('确认通过') && humanMessage.includes('还没通过')
+        && humanMessage.includes('第一条验收条目')
+        && humanMessage.includes('用户没回答时传 byUser:true 会被拒')
+        && humanPauses.length === 1 && humanPauses[0]?.state === 'paused'
+        && humanAccepts === 0 && humanRejects === 0
+        && humanTemplateOk && humanResumeOk;
+
     const ok = passed?.ok === true && passed?.unreviewed === true
         && String(failed?.failedCheckId ?? '') === 'c1'
         && unreviewed?.ok === true && unreviewed?.unreviewed === true
-        && frozen && escalationOk;
+        && frozen && escalationOk && humanOk;
     return {
         ok,
         reading: `checks 全过 ⇒ 免证据 ok=${String(passed?.ok)}（未评审 ${String(passed?.unreviewed)}）`
@@ -242,7 +307,16 @@ async function checkMachineJudge() {
             + `（${frozen ? '改它无效' : '被改动了'}）`
             + `｜连续失败：3 次 ok=${JSON.stringify(rounds.map((one) => one.ok))}，`
             + `第 ${escalatedAt} 次转人工（escalated=${JSON.stringify(rounds.map((one) => one.escalated))}），`
-            + `账面 reject×${rejects} / pause×${pauses}`,
+            + `账面 reject×${rejects} / pause×${pauses}`
+            + `｜judge 三档说明命中 ${judgeAdviceHits}/3 处`
+            + `｜human 被 accept 挡回：ok=${String(humanBounce?.ok)}、waitingHuman=${String(humanBounce?.waitingHuman)}、`
+            + `回执要求立刻 goal_ask 挂确认卡=${String(humanMessage.includes('goal_ask(action:"ask")'))}、`
+            + `选项「确认通过」/「还没通过」=${String(humanMessage.includes('确认通过') && humanMessage.includes('还没通过'))}、`
+            + `byUser:true 指引=${String(humanMessage.includes('byUser:true'))}、`
+            + `账面 accept×${humanAccepts} / reject×${humanRejects} / pause×${humanPauses.length}（state=${String(humanPauses[0]?.state)}）`
+            + `｜回执模板（10 分钟有效期 / 自动恢复 / human「还没通过」出路 / amend 改 judge）=${String(humanTemplateOk)}`
+            + `｜仍 waiting 的 paused restart 被拒=${String(restartWhileWaiting?.ok === false)}`
+            + `｜byUser 确认通过自动恢复 active=${String(humanResumeOk)}（restart×${humanRestarts}，state=${humanStateAfter}）`,
     };
 }
 
@@ -365,7 +439,7 @@ async function checkScopeNeedsApproval() {
     };
 }
 
-/** 2.3 里程碑更新提醒：完成句 + 未勾项实词线索匹配 + 24 步/4 turn 双冷却 + 短文案。 */
+/** 2.3 里程碑更新提醒：完成句 + 未勾项实词线索匹配 + 24 步/4 turn 双冷却 + 短文案 + amend/declare 作废旧完成申请。 */
 async function checkMilestoneReminder() {
     const pending = [{
         key: 'm1:a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '面板收成两列',
@@ -397,21 +471,69 @@ async function checkMilestoneReminder() {
         && first.title === '面板收成两列'
         && generic.length === 0 && noClue.length === 0 && question.length === 0 && negative.length === 0;
     const cooldownOk = cooling23 === true && ready24 === false && coolingTurn === true && readyTurn === false;
-    const ok = matchOk && cooldownOk && textOk;
+
+    // ★★ 死锁修复②：amend / declare 之后旧的「等你确认完成」作废 —— 不再挡住里程碑更新提醒资格。
+    //   修订前旧的 pending 申请挡住提醒；amend / declare 之后 completionRequestOf 记 superseded（不 pending）⇒ 恢复可评估；
+    //   修订之后新产生的 pending 申请仍应挡住提醒（闸不是整个删掉）。
+    const reminderContract = {
+        objective: '面板收成两列',
+        allow: [],
+        deny: [],
+        milestones: [{
+            id: 'm1', title: '面板收成两列',
+            acceptance: [{ id: 'a1', claim: '面板收成两列', judge: 'model', rubric: [], waived: false }],
+        }],
+    };
+    const reminderDeclare = {
+        kind: 'declare', revision: 1, at: 1000, from: null, to: reminderContract, reason: '首次声明', by: 'model',
+    };
+    const reminderPending = {
+        kind: 'complete-requested', revision: 1, at: 2000, by: 'model', reason: '申请完成',
+        request: { status: 'pending', reason: '申请完成', summary: '旧目标做完了' },
+    };
+    const reminderAmend = {
+        kind: 'amend', revision: 2, at: 3000, from: reminderContract, to: reminderContract, reason: '修订目标：换新目标', by: 'user',
+    };
+    const reminderRedeclare = { ...reminderDeclare, at: 3000, revision: 2, reason: '重新声明目标' };
+    const entriesBefore = [reminderDeclare, reminderPending];
+    const entriesAfterAmend = [...entriesBefore, reminderAmend];
+    const entriesAfterDeclare = [...entriesBefore, reminderRedeclare];
+    const requestBefore = completionRequestOf(entriesBefore);
+    const requestAfterAmend = completionRequestOf(entriesAfterAmend);
+    const requestAfterDeclare = completionRequestOf(entriesAfterDeclare);
+    const eligibleBefore = isMilestoneReminderEligible(reminderContract, entriesBefore);
+    const eligibleAfterAmend = isMilestoneReminderEligible(reminderContract, entriesAfterAmend);
+    const eligibleAfterDeclare = isMilestoneReminderEligible(reminderContract, entriesAfterDeclare);
+    const newPendingBlocks = isMilestoneReminderEligible(reminderContract, [
+        ...entriesAfterAmend,
+        { ...reminderPending, at: 4000, request: { status: 'pending', reason: '新目标申请完成' } },
+    ]) === false;
+    const amendOk = requestBefore.pending === true && eligibleBefore === false
+        && requestAfterAmend.pending === false && requestAfterAmend.status === 'superseded' && eligibleAfterAmend === true
+        && requestAfterDeclare.pending === false && requestAfterDeclare.status === 'superseded' && eligibleAfterDeclare === true
+        && newPendingBlocks;
+    const ok = matchOk && cooldownOk && textOk && amendOk;
     return {
         ok,
         reading: `正例命中 ${positive.length} 条（「${String(first.title ?? '')}」shared 线索 ${shared.length} 个：${shared.slice(0, 4).join('、')}）`
             + `｜反例（泛词/无线索/问句/否定）命中 ${[generic, noClue, question, negative].map((one) => one.length).join('/')}`
             + `｜双冷却：23 步冷却=${String(cooling23)}、24 步冷却=${String(ready24)}；`
             + `3 turn 冷却=${String(coolingTurn)}、4 turn 冷却=${String(readyTurn)}`
-            + `｜文案含 headline=${String(text.includes('【里程碑更新提醒】'))}、accept 指引=${String(text.includes('goal_milestone(action:"accept")'))}`,
+            + `｜文案含 headline=${String(text.includes('【里程碑更新提醒】'))}、accept 指引=${String(text.includes('goal_milestone(action:"accept")'))}`
+            + `｜amend/declare 作废旧完成申请：修订前旧 pending 挡住提醒=${String(requestBefore.pending === true && eligibleBefore === false)}；`
+            + `amend 后 pending=${String(requestAfterAmend.pending)}/status=${requestAfterAmend.status}/恢复可评估=${String(eligibleAfterAmend)}；`
+            + `declare 后 pending=${String(requestAfterDeclare.pending)}/status=${requestAfterDeclare.status}/恢复可评估=${String(eligibleAfterDeclare)}；`
+            + `修订后的新 pending 仍挡住=${String(newPendingBlocks)}`,
     };
 }
 
 /**
  * 2.4 目标创建提醒 + 去掉 Goals and milestones 系统提示段：
  *   · 文案逐字（独立字面量比对，210 码点；条件式：已确认实施方案才建目标，讨论/查资料/简单改文档不用建）；
- *   · 不再看交付证据：无目标 + 正偶数 turn + 该 turn 未处理即到期；奇数轮 / 无目标未知 / 空 turn / 非正偶数 turn 均 false；没有新增注入通道；
+ *   · 到期判断（纯函数 goalCreateReminderDue）：调用方传入 advancingGoalExists=false（= 没有正在推进的目标）+ 正偶数 turn + 该 turn 未处理即到期；
+ *     advancingGoalExists=true（= 有正在推进的目标）/ 奇数轮 / 空 turn / 非正偶数 turn 均 false；没有新增注入通道；
+ *     ★ 2026-12-18 口径：主会话「有没有正在推进的目标」由 index.js 读账本判定（只有建过目标 + active + 不在等你拍板 + 无待确认完成申请
+ *       才算「正在推进」；账本为空 / paused / complete / 等你确认完成 / 等你拍板都照常提醒）；纯函数只认调用方传入的 advancingGoalExists 标志。
  *   · turn 键只认宿主正整数 turn（数字或数字串）→ turn:<n>；缺失 / 小数 / 0 / 负数 / 非数字串 → ''（不用真人消息标识兜底）；
  *   · 状态规整为 3 键（lastInjectedTurnKey / lastInjectedAt / lastSuppressedTurnKey），旧 deliverySeen / evidenceAt 丢弃、开关末尾追加且默认开；
  *   · 系统提示段不再注册：src 零残留 + tools 不再导出旧段 + 四条工具描述仍保留。
@@ -433,31 +555,32 @@ async function checkGoalCreateReminder() {
     const turnOk = turnPresent && turnMissing;
 
     const firstDue = goalCreateReminderDue({
-        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const oddTurn = goalCreateReminderDue({
-        goalExists: false, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const sameTurn = goalCreateReminderDue({
-        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
     });
     const nextEven = goalCreateReminderDue({
-        goalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
     });
-    const goalExists = goalCreateReminderDue({
-        goalExists: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    // 纯函数只认调用方传入的 advancingGoalExists 标志：true 表示「有正在推进的目标」⇒ 不到期（不算「已有目标」的旧口径）。
+    const advancingGoal = goalCreateReminderDue({
+        advancingGoalExists: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const emptyTurn = goalCreateReminderDue({
-        goalExists: false, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const suppressedTurn = goalCreateReminderDue({
-        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
     });
     const noEvidenceNeeded = goalCreateReminderDue({
-        goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', deliverySeen: false,
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', deliverySeen: false,
     });
     const dueOk = firstDue === true && oddTurn === false && sameTurn === false && nextEven === true
-        && goalExists === false && emptyTurn === false && suppressedTurn === false && noEvidenceNeeded === true;
+        && advancingGoal === false && emptyTurn === false && suppressedTurn === false && noEvidenceNeeded === true;
 
     const emptyState = normalizeGoalCreateReminderState(null);
     const legacyState = normalizeGoalCreateReminderState({
@@ -498,7 +621,7 @@ async function checkGoalCreateReminder() {
         ok,
         reading: `逐字新文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点，条件式+小活例外）`
             + `｜turn 键只认正整数字 turn=${String(turnOk)}（有 turn / 缺 turn / 非整数/0/空 → 空串）`
-            + `｜到期=无目标+正偶数轮+本 turn 未处理：首次(2)=${String(firstDue)}、奇数(1)=${String(oddTurn)}、同 turn=${String(sameTurn)}、下个偶数(4)=${String(nextEven)}、已有目标=${String(goalExists)}、空 turn=${String(emptyTurn)}、已抑制=${String(suppressedTurn)}、无需交付证据=${String(noEvidenceNeeded)}`
+            + `｜到期（advancingGoalExists=false=没有正在推进的目标）+正偶数轮+本 turn 未处理：首次(2)=${String(firstDue)}、奇数(1)=${String(oddTurn)}、同 turn=${String(sameTurn)}、下个偶数(4)=${String(nextEven)}、有正在推进的目标（advancingGoalExists=true）→ 不注入=${String(!advancingGoal)}、空 turn=${String(emptyTurn)}、已抑制=${String(suppressedTurn)}、无需交付证据=${String(noEvidenceNeeded)}`
             + `｜状态 3 键（丢弃旧 deliverySeen/evidenceAt）=${String(stateOk)}｜开关 goal-create-reminder 默认开=${String(toggleOk)}`
             + `｜旧交付证据代码零残留=${String(legacyCodeGone)}`
             + `｜系统提示段残留 ${systemPromptResidual} 处（扫 ${SNAPSHOT.length} 个 src 文件；旧导出已删=${String(sectionExportsGone)}）`
@@ -687,12 +810,12 @@ async function checkGuards() {
  */
 const CHECKS = [
     { id: '1.1', title: '验收结构：里程碑为父、验收条目为子（逐条 diff 为空）', run: checkParentChild },
-    { id: '1.2', title: '机器判据优先 + rubric 冻结 + 连续失败升级', run: checkMachineJudge },
+    { id: '1.2', title: '机器判据优先 + rubric 冻结 + 连续失败升级 + judge 三档说明 + human 被挡回要求挂确认卡', run: checkMachineJudge },
     { id: '1.3', title: '命令重跑（文件变了才允许）+ 目录 allow 覆盖子文件', run: checkRerunAndDirScope },
     { id: '2.1', title: '执行方案整套移除（写侧拒旧字段 + 运行时契约无方案键 + 源码零残留）', run: checkPlanRemoved },
     { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
-    { id: '2.3', title: '里程碑更新提醒（完成句+未勾项线索匹配 + 24 步/4 turn 双冷却）', run: checkMilestoneReminder },
-    { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 无目标的正偶数轮才注入 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除', run: checkGoalCreateReminder },
+    { id: '2.3', title: '里程碑更新提醒（完成句+未勾项线索匹配 + 24 步/4 turn 双冷却 + amend/declare 作废旧完成申请）', run: checkMilestoneReminder },
+    { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 没有正在推进的目标的正偶数轮才注入 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除', run: checkGoalCreateReminder },
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
     { id: '3.2', title: '未完结事项可召回 + state.notes 全量归约', run: checkNoteRecall },
     { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },

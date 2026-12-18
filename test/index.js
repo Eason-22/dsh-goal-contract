@@ -43,6 +43,9 @@ import './ledger.test.mjs';
 import './ledger-shard.test.mjs';
 // ★★ 2026-12-03：账本「等你拍板」标记的读侧（waitingHumanOf / WAITING_HUMAN_MARK）。
 import './ledger-waiting-human.test.mjs';
+// ★★ 2026-12-18 修复②：完成申请读侧 completionRequestOf（amend / declare 后旧 pending 作废）。
+//   ★ 为什么必须登记：t1 新增后漏登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './ledger-completion-request.test.mjs';
 // 账本一次性迁移（domainLedgerPort 路径 C）：整本 ledger.json → 分片目录；幂等 + 失败回退。
 import './ledger-migrate.test.mjs';
 import './tools.test.mjs';

@@ -3,10 +3,12 @@
  *
  * 修订后的口径：
  *   · 规则层：新类唯一、默认开、末尾紧跟 milestone-reminder；旧 noGoal 残留清零；
- *   · 只在主会话（root）、本会话仍无目标、且宿主 turn 为正偶数（第 2、4、6…轮）时注入一次；
+ *   · 只在主会话（root）、本会话没有「正在推进的目标」、且宿主 turn 为正偶数（第 2、4、6…轮）时注入一次；
  *     同一回合多步绝不重复；奇数轮永不注入；
  *   · 不再看是否动过手 / 交付证据 / 工具调用 / 步数：一次工具调用都没有的 turn 2 也照常提醒；
- *   · 已有目标不注入、不写该类审计；先提醒后 declare 也停止；
+ *   · 「正在推进」= 建过目标 + active + 不在等你拍板 + 无待确认完成申请；只有它压住提醒、不写该类审计；
+ *     已暂停 / 已完成 / 等你确认完成 / 等你拍板的旧目标仍照常提醒；amend 回 active 且无待确认申请后重新压住提醒；
+ *   · 先提醒后 declare 也停止；
  *   · 只提醒主会话：子会话 / 嵌套子会话的 pre-step 不注入、不留状态；root 未知保守不注入；
  *   · turn 缺失 / 非整数 / 非正数 → 不注入（不猜奇偶，不再用真人消息标识兜底）；
  *   · 状态落盘 / 重启续算 / 损坏与旧字段降级；独立开关关掉仍写 injected:false, chars:0 且不推进实际注入态；
@@ -32,7 +34,7 @@ const quiet = { info() {}, warn() {}, debug() {}, error() {} };
 const ROOT = 'session-gc-root';
 const MEMBER = 'session-gc-member';
 const NESTED = 'session-gc-nested';
-const REMINDER_REASON = '双数轮且本会话仍无目标（同回合至多提醒一次，直到创建目标）';
+const REMINDER_REASON = '双数轮且本会话没有正在推进的目标（同回合至多提醒一次，直到创建目标）';
 const CLOSED_REASON = `${REMINDER_REASON}；该类注入被设置页开关关掉`;
 const TEXT_CHARS = 210;
 
@@ -110,6 +112,7 @@ function makeContext({ agents = true, table, agentsThrows = null } = {}) {
 
 function makeApi(dir, handlers, service, table) {
     const statePath = () => path.join(dir, GOAL_CREATE_REMINDER_STATE_FILE);
+    const append = async (entry, sid = ROOT) => service.ledger.append({ goalId: sid, at: 2000, by: 'model', ...entry });
     const api = {
         dir,
         handlers,
@@ -166,6 +169,15 @@ function makeApi(dir, handlers, service, table) {
             });
         },
         history: async (sid = ROOT) => service.ledger.history(sid),
+        append,
+        amend: async (sid = ROOT, revision = 2) => append({
+            revision,
+            at: 2000 + revision,
+            kind: 'amend',
+            from: CONTRACT,
+            to: { ...CONTRACT, objective: `完成目标创建提醒接线（修订 ${revision}）` },
+            reason: '恢复旧目标并调整验收口径',
+        }, sid),
         audit: async (cls = GOAL_CREATE_REMINDER_CLASS) => {
             await flushBoundedAppends();
             const file = path.join(dir, 'injections.jsonl');
@@ -342,7 +354,7 @@ test('T-GC4 奇数轮永不注入；双数轮（2、4、6…）每轮各一次�
 
 // ── 已有目标 ─────────────────────────────────────────────────────────────────
 
-test('T-GC5 已有目标不注入、不写该类审计、不建状态；先提醒后 declare 也立即停止', async () => {
+test('T-GC5 已有 active 目标不注入、不写该类审计、不建状态；先提醒后 declare 也立即停止', async () => {
     const pre = boot();
     try {
         await pre.declare();
@@ -364,6 +376,108 @@ test('T-GC5 已有目标不注入、不写该类审计、不建状态；先提�
         assert.equal(later.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:2', '状态保持上一次实际注入的 turn');
     } finally {
         later.cleanup();
+    }
+});
+
+// ── 旧目标已停下（非「正在推进」）仍照常提醒 ─────────────────────────────────
+
+test('T-GC13 旧目标 paused / complete / complete-requested pending / 等你拍板 → turn 2、4 仍各提醒一次；奇数轮与同 turn 第二步不提醒', async () => {
+    const inactive = [
+        ['paused', { kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' }],
+        ['complete', { kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' }],
+        ['complete-requested pending', {
+            kind: 'complete-requested',
+            at: 2000,
+            reason: '申请完成',
+            request: { status: 'pending', reason: '申请完成', summary: '收尾', at: 2000, by: 'model' },
+        }],
+        ['waiting-human', { kind: 'pause', at: 2000, state: 'paused', reason: '等你拍板：界面只能人来定' }],
+    ];
+    for (const [label, entry] of inactive) {
+        const api = boot();
+        try {
+            await api.declare();
+            await api.append(entry);
+            // 前置确认：账本非空，旧契约仍在（不是「账本为空」那条路径）。
+            const historyBefore = await api.history();
+            assert.ok(historyBefore.length >= 2, `${label}：账本应有 declare + 状态条目`);
+            assert.equal(typeof (await api.service.ledger.read(ROOT))?.objective, 'string', `${label}：账本里仍有旧契约`);
+            const kindsBefore = contractKindsOf(await api.history());
+
+            // 奇数轮仍不提醒、不写审计、不建状态（已有旧目标也一样）。
+            for (const odd of [1, 3]) {
+                const oddStep = await api.step(odd);
+                assert.equal(oddStep.reminders.length, 0, `${label}：turn ${odd} 是奇数轮，不得提醒目标创建提醒`);
+                assert.equal(oddStep.systemTexts.includes(GOAL_CREATE_REMINDER_TEXT), false, `${label}：奇数轮不出现目标创建提醒文案`);
+            }
+            assert.equal(api.stateRaw(), null, `${label}：奇数轮不建状态文件`);
+            assert.equal((await api.audit()).length, 0, `${label}：奇数轮不写审计`);
+
+            // turn 2 仍提醒一次；同 turn 第二步不重复。
+            const first = await api.step(2);
+            assert.equal(first.reminders.length, 1, `${label}：旧目标不推进时 turn 2 应照常提醒一次`);
+            assert.equal(first.reminders[0], GOAL_CREATE_REMINDER_TEXT, `${label}：文案逐字一致`);
+            assert.equal(first.decision.messages.length, 2, `${label}：原有消息仍在 + 一条注入`);
+            assert.equal((await api.step(2)).reminders.length, 0, `${label}：同一 turn 第二步不重复提醒`);
+
+            // turn 4 再提醒一次。
+            const next = await api.step(4);
+            assert.equal(next.reminders.length, 1, `${label}：turn 4 应再提醒一次`);
+            assert.equal(next.reminders[0], GOAL_CREATE_REMINDER_TEXT);
+            assert.equal((await api.audit()).length, 2, `${label}：两次实际注入各一行审计`);
+            assert.equal(api.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:4');
+            assert.deepEqual(contractKindsOf(await api.history()), kindsBefore, `${label}：不自动改契约账本`);
+        } finally {
+            api.cleanup();
+        }
+    }
+});
+
+test('T-GC14 amend 回 active 且无待确认完成申请 → 不提醒、不写审计、状态不推进（paused / complete / complete-requested pending 三条路径 + 首个双数轮）', async () => {
+    const paths = [
+        ['paused → amend', { kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' }],
+        ['complete → amend', { kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' }],
+        ['complete-requested pending → amend', {
+            kind: 'complete-requested',
+            at: 2000,
+            reason: '申请完成',
+            request: { status: 'pending', reason: '申请完成', summary: '收尾', at: 2000, by: 'model' },
+        }],
+    ];
+    for (const [label, before] of paths) {
+        // ① 先垫一次提醒：旧目标停下 → turn 2 提醒；amend 回 active 后 turn 4/6 不再提醒。
+        const api = boot();
+        try {
+            await api.declare();
+            await api.append(before);
+            assert.equal((await api.step(2)).reminders.length, 1, `${label}：amend 前旧目标不推进，turn 2 照常提醒`);
+            await api.amend();
+            const after = await api.step(4);
+            assert.equal(after.reminders.length, 0, `${label}：amend 回 active 且无 pending → turn 4 不提醒`);
+            assert.equal(after.systemTexts.includes(GOAL_CREATE_REMINDER_TEXT), false, `${label}：不出现目标创建提醒文案`);
+            assert.equal((await api.step(6)).reminders.length, 0, `${label}：后续 turn 6 仍不提醒`);
+            assert.equal((await api.audit()).length, 1, `${label}：amend 后不再写该类审计`);
+            assert.equal(api.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:2', `${label}：状态保持上一次实际注入的 turn`);
+        } finally {
+            api.cleanup();
+        }
+
+        // ② 开局就是「旧目标停下 → amend 回 active」：从没提醒过的会话，首个双数轮也不提醒、不写审计、不建状态。
+        const fresh = boot();
+        try {
+            await fresh.declare();
+            await fresh.append(before);
+            await fresh.amend();
+            for (const even of [2, 4]) {
+                const step = await fresh.step(even);
+                assert.equal(step.reminders.length, 0, `${label}：amend 后已有 active 目标，turn ${even} 不得提醒`);
+                assert.equal(step.systemTexts.includes(GOAL_CREATE_REMINDER_TEXT), false);
+            }
+            assert.equal((await fresh.audit()).length, 0, `${label}：不写该类审计`);
+            assert.equal(fresh.stateRaw(), null, `${label}：不建状态文件`);
+        } finally {
+            fresh.cleanup();
+        }
     }
 });
 
@@ -612,6 +726,93 @@ test('T-GC11 错误路径 fail-open：agents 抛错 / ledger.read 抛错 / 状�
     }
 });
 
+// ── 旧目标存在时读 / 算失败：保守不提醒，恢复后同一 turn 照常 ─────────────────
+
+test('T-GC15 旧目标存在时 ledger.read / ledger.history 抛错或状态计算抛错 → 保守不提醒（不写审计 / 不建状态 / 不阻断本轮）；恢复后同一双数轮正常提醒', async () => {
+    // (a) ledger.read 抛错（契约非空、旧目标已暂停：正常情况下会提醒）。
+    const readDown = boot();
+    try {
+        await readDown.declare();
+        await readDown.append({ kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' });
+        const ledger = readDown.service.ledger;
+        const originalRead = ledger.read;
+        ledger.read = async () => { throw new Error('ledger read boom'); };
+        try {
+            const failed = await readDown.step(2);
+            assert.equal(failed.reminders.length, 0, '读契约失败保守不提醒');
+            assert.ok(failed.decision.messages.length >= 1, '不阻断本轮，decision 正常返回');
+            assert.equal((await readDown.audit()).length, 0, '读契约失败不写该类审计');
+            assert.equal(readDown.stateRaw(), null, '读契约失败不建状态');
+        } finally {
+            ledger.read = originalRead;
+        }
+        const recovered = await readDown.step(2);
+        assert.equal(recovered.reminders.length, 1, '恢复读契约后同一 turn 2 正常提醒');
+        assert.equal(recovered.reminders[0], GOAL_CREATE_REMINDER_TEXT);
+        assert.equal(readDown.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:2');
+    } finally {
+        readDown.cleanup();
+    }
+
+    // (b) ledger.history 抛错（账本非空才会读它）。
+    const historyDown = boot();
+    try {
+        await historyDown.declare();
+        await historyDown.append({ kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' });
+        const ledger = historyDown.service.ledger;
+        const originalHistory = ledger.history;
+        ledger.history = async () => { throw new Error('ledger history boom'); };
+        try {
+            const failed = await historyDown.step(2);
+            assert.equal(failed.reminders.length, 0, '读历史失败保守不提醒');
+            assert.ok(failed.decision.messages.length >= 1, '不阻断本轮，decision 正常返回');
+            assert.equal((await historyDown.audit()).length, 0, '读历史失败不写该类审计');
+            assert.equal(historyDown.stateRaw(), null, '读历史失败不建状态');
+        } finally {
+            ledger.history = originalHistory;
+        }
+        const recovered = await historyDown.step(2);
+        assert.equal(recovered.reminders.length, 1, '恢复读历史后同一 turn 2 正常提醒（上次未写状态）');
+        assert.equal(recovered.reminders[0], GOAL_CREATE_REMINDER_TEXT);
+        const rows = await historyDown.audit();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].injected, true);
+        assert.equal(rows[0].turn, 2);
+        assert.equal(historyDown.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:2');
+    } finally {
+        historyDown.cleanup();
+    }
+
+    // (c) 目标状态计算抛错（历史条目访问 kind 抛错）→ 保守不提醒；恢复后同一 turn 照常。
+    const computeDown = boot();
+    try {
+        await computeDown.declare();
+        await computeDown.append({ kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' });
+        const ledger = computeDown.service.ledger;
+        const originalHistory = ledger.history;
+        ledger.history = async () => [Object.defineProperty({}, 'kind', {
+            enumerable: true,
+            get() { throw new Error('history entry boom'); },
+        })];
+        try {
+            const failed = await computeDown.step(2);
+            assert.equal(failed.reminders.length, 0, '状态计算抛错保守不提醒');
+            assert.ok(failed.decision.messages.length >= 1, '不阻断本轮，decision 正常返回');
+            assert.equal((await computeDown.audit()).length, 0, '状态计算抛错不写该类审计');
+            assert.equal(computeDown.stateRaw(), null, '状态计算抛错不建状态');
+        } finally {
+            ledger.history = originalHistory;
+        }
+        const recovered = await computeDown.step(2);
+        assert.equal(recovered.reminders.length, 1, '恢复计算后同一 turn 2 正常提醒');
+        assert.equal(recovered.reminders[0], GOAL_CREATE_REMINDER_TEXT);
+        assert.equal((await computeDown.audit()).length, 1);
+        assert.equal(computeDown.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:2');
+    } finally {
+        computeDown.cleanup();
+    }
+});
+
 // ── 不自动建目标 / 源码旧机制清除 ────────────────────────────────────────────
 
 test('T-GC12 注入只提醒不代做；旧 deliveries 证据接线已删；不依赖 AgentTeams / 第三方事件', async () => {
@@ -640,7 +841,7 @@ test('T-GC12 注入只提醒不代做；旧 deliveries 证据接线已删；不�
     const preCode = preBlock.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, '');
     assert.equal(/deliverySeen|evidenceAt|交付证据|动过手|isGoalCreateDeliveryEvidence/u.test(preCode), false, 'pre-step 接线代码不引用交付证据（注释里的口径说明除外）');
     assert.ok(preCode.includes('goalCreateReminderTurnKey({ turn: payload?.turn })'), 'turn 键来自宿主 payload.turn');
-    assert.ok(preCode.includes('goalExists: false'), '到期判定显式声明无目标');
+    assert.ok(preCode.includes('advancingGoalExists: false'), '到期判定显式声明没有正在推进的目标');
     assert.equal(/agent_teams|AgentTeams|agent-teams/u.test(preCode), false, '接线块不得按 AgentTeams / 插件名硬编码');
     assert.equal(/tools\/result/u.test(preCode), false);
 });

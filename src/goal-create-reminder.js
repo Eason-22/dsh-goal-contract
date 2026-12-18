@@ -1,10 +1,12 @@
 /**
  * 目标创建提醒（`goal-create-reminder`）—— **纯函数模块**（零文件 IO、确定性、坏输入不抛错）。
  *
- * ★ 口径（2026-12-17 用户修订版）：
- *   · 只在主会话（root）、**本会话仍无目标**、且**宿主回合号是正偶数**（第 2、4、6…轮）时
+ * ★ 口径（2026-12-17 用户修订版；2026-12-18 口径同步）：
+ *   · 只在主会话（root）、且**宿主回合号是正偶数**（第 2、4、6…轮）时
  *     注入一次；同一回合绝不重复；奇数轮不注入；
- *   · 是否到期只看：无目标（调用方已读账本确认）+ 合法偶数 turn + 该 turn 尚未实际注入/抑制；
+ *   · 是否到期只看：正偶数 turn + 该 turn 尚未实际注入/抑制；
+ *     有没有「正在推进的目标」由调用方（src/index.js）读账本判定后通过参数
+ *     `advancingGoalExists` 传入（false = 没有正在推进的目标 ⇒ 可到期；其它值 ⇒ 不到期）；
  *     不再看是否动过手 / 是否出现交付证据 / 工具调用次数 / 模型步数；
  *   · turn 键只认宿主的正整数 turn；缺失 / 非整数 / 非正数 → 空串 → 不注入
  *     （猜不出奇偶就保守不提醒；不再用真人消息标识兜底）；
@@ -58,21 +60,22 @@ export function goalCreateReminderTurnKey(input = {}) {
 }
 
 /**
- * 是否到期：goalExists === false AND turn 是正偶数 AND 该 turn 未实际注入 / 未因开关关闭被评估过。
+ * 是否到期：advancingGoalExists === false AND turn 是正偶数 AND 该 turn 未实际注入 / 未因开关关闭被评估过。
+ * `advancingGoalExists` 由调用方（src/index.js）读账本判定后传入：false = 没有正在推进的目标；其它值 = 不到期。
  * 不接收也不看任何步数 / 冷却 / 交付证据参数。
  *
- * @param {{goalExists?: any, turnKey?: any, lastInjectedTurnKey?: any, lastSuppressedTurnKey?: any}} [input]
+ * @param {{advancingGoalExists?: any, turnKey?: any, lastInjectedTurnKey?: any, lastSuppressedTurnKey?: any}} [input]
  * @returns {boolean}
  */
 export function goalCreateReminderDue(input = {}) {
     try {
         const {
-            goalExists,
+            advancingGoalExists,
             turnKey,
             lastInjectedTurnKey,
             lastSuppressedTurnKey,
         } = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-        if (goalExists !== false) return false;
+        if (advancingGoalExists !== false) return false;
         const key = turnKeyStringOf(turnKey);
         const match = /^turn:(\d+)$/u.exec(key);
         if (!match) return false;

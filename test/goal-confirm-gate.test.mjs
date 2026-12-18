@@ -488,6 +488,46 @@ test('★ 0.5.3 第二轮 ④：面板上那句「等你确认完成」—— pe
     assert.match(COMPLETION_PENDING_HINT, /等你/u, '★ 提示语要是中文人话');
 });
 
+test('★★ 修复②（续）：面板「等你确认完成」遇 amend / declare 立刻不显示（与 ledger.completionRequestOf 对齐）', () => {
+    const pending = { kind: 'complete-requested', request: { status: 'pending' }, at: 10 };
+    const laterPending = { kind: 'complete-requested', request: { status: 'pending' }, at: 30 };
+    const amend = { kind: 'amend', at: 20, reason: '修订目标：换新目标' };
+    const declare = { kind: 'declare', at: 20, reason: '重新声明目标' };
+    // 无 amend / declare：pending 仍显示。
+    assert.equal(completionPendingHintOf([pending]), COMPLETION_PENDING_HINT, '★ 无修订仍显示');
+    assert.equal(completionPendingHintOf([pending, { kind: 'ack', at: 15 }]), COMPLETION_PENDING_HINT, '★ 无关条目不影响');
+    // amend / declare 之后旧 pending 作废。
+    assert.equal(completionPendingHintOf([pending, amend]), '', '★★ amend 后旧 pending 作废 ⇒ 不显示');
+    assert.equal(completionPendingHintOf([pending, declare]), '', '★★ declare 后旧 pending 作废 ⇒ 不显示');
+    assert.equal(completionPendingHintOf([pending, amend, { kind: 'ack', at: 25 }]), '', '★ amend 后夹着无关条目仍不显示');
+    // amend 之后又出现新的 pending ⇒ 以最新那条为准，仍显示。
+    assert.equal(
+        completionPendingHintOf([pending, amend, laterPending]),
+        COMPLETION_PENDING_HINT,
+        '★ amend 之后新的 pending 仍显示',
+    );
+    // complete / restart 旧行为不变。
+    assert.equal(completionPendingHintOf([pending, { kind: 'complete', at: 20 }]), '', '★ complete 旧行为不变');
+    assert.equal(completionPendingHintOf([pending, { kind: 'restart', at: 20 }]), '', '★ restart 旧行为不变');
+    assert.equal(completionPendingHintOf([pending, amend, { kind: 'restart', at: 25 }]), '', '★ restart 之后仍不显示');
+    // 与权威读侧同一口径：面板显示提示 ⇔ completionRequestOf 判 pending。
+    const sequences = [
+        [pending],
+        [pending, amend],
+        [pending, declare],
+        [pending, amend, laterPending],
+        [pending, { kind: 'complete', at: 20 }],
+        [pending, { kind: 'restart', at: 20 }],
+    ];
+    for (const seq of sequences) {
+        assert.equal(
+            completionPendingHintOf(seq) === COMPLETION_PENDING_HINT,
+            completionRequestOf(seq).pending === true,
+            `★ 面板与 completionRequestOf 必须同口径：${seq.map((one) => one.kind).join(' → ')}`,
+        );
+    }
+});
+
 test('★ 0.5.3 ①：恢复**只**针对已结案的目标（「等你拍板」的暂停不许被顺手清掉）', async () => {
     const env = makeEnv();
     const sessionId = 's-restart-paused';

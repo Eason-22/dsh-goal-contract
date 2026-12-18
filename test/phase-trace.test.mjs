@@ -91,6 +91,38 @@ test('★ 归约与 ledger.reduceGoalState 口径一致（两处算法不许漂�
   assert.equal(phaseOfEntries(entries), 'active');
 });
 
+test('★★ t17 restart：declare→complete→restart、declare→pause→restart 均回 active（无 state 字段也成立），与 reduceGoalState 同口径', () => {
+  const completeThenRestart = [
+    { kind: 'declare', state: 'active' },
+    { kind: 'complete', state: 'complete' },
+    { kind: 'restart', state: 'active' },
+  ];
+  assert.equal(phaseOfEntries(completeThenRestart), 'active', '★ complete 之后 restart → active');
+  assert.equal(phaseOfEntries(completeThenRestart), reduceGoalState(completeThenRestart).state);
+
+  const pausedThenRestart = [
+    { kind: 'declare', state: 'active' },
+    { kind: 'pause', state: 'paused' },
+    { kind: 'restart' },
+  ];
+  assert.equal(phaseOfEntries(pausedThenRestart), 'active', '★ paused 之后重启 → active（restart 条目没有 state 字段仍成立）');
+  assert.equal(phaseOfEntries(pausedThenRestart), reduceGoalState(pausedThenRestart).state);
+
+  // 更早的条目不限：缺省 declare / 单独 restart / restart 之前的任意 paused/complete 都被 restart 覆盖成 active。
+  const cases = [
+    ['只有 restart（无 state）', [{ kind: 'restart' }], 'active'],
+    ['缺省 declare → complete → restart', [{ kind: 'declare' }, { kind: 'complete', state: 'complete' }, { kind: 'restart' }], 'active'],
+    ['pause → restart → phase 旁注', [{ kind: 'pause', state: 'paused' }, { kind: 'restart' }, { kind: 'phase', from: 'active', to: 'complete' }], 'active'],
+    ['restart 之后再有 complete', [{ kind: 'declare' }, { kind: 'complete', state: 'complete' }, { kind: 'restart' }, { kind: 'complete', state: 'complete' }], 'complete'],
+    ['restart 显式白名单 state 仍按现有逻辑取它', [{ kind: 'complete', state: 'complete' }, { kind: 'restart', state: 'paused' }], 'paused'],
+    ['restart 的白名单外 state → 该条整条丢弃、沿用前值（与 reduceGoalState 同）', [{ kind: 'pause', state: 'paused' }, { kind: 'restart', state: '瞎写的状态' }], 'paused'],
+  ];
+  for (const [label, entries, expected] of cases) {
+    assert.equal(phaseOfEntries(entries), expected, label);
+    assert.equal(phaseOfEntries(entries), reduceGoalState(entries).state, `${label}：与 reduceGoalState 一致`);
+  }
+});
+
 // ── ② 端到端：完成 → 留一条带原因的 phase 账 ──────────────────────────────
 test('★★ goal_complete：phase 从 active 变 complete → 账本留一条带原因的 phase 记录', async () => {
   const ledger = createLedger(memoryLedgerPort());

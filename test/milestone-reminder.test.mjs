@@ -376,6 +376,46 @@ test('isMilestoneReminderEligible：仅 active + started + 有待提醒项 + 非
     assert.equal(isMilestoneReminderEligible(CANONICAL, all), false, '★ 无 pending 不评估');
 });
 
+test('isMilestoneReminderEligible：complete-requested(pending) 之后 amend / declare ⇒ 旧申请作废，恢复可评估', () => {
+    // ★ 2026-12-18 修复②：amend 换新目标后，旧目标上的 pending 完成申请不再挡住里程碑提醒。
+    const pendingCompletion = {
+        kind: 'complete-requested',
+        revision: 1,
+        at: 2500,
+        by: 'model',
+        reason: '申请完成',
+        request: { status: 'pending', reason: '申请完成', summary: '旧目标做完了' },
+    };
+    const amend = {
+        kind: 'amend',
+        revision: 2,
+        at: 3000,
+        from: CANONICAL,
+        to: CANONICAL,
+        reason: '修订目标：换新目标',
+        by: 'user',
+    };
+    const declareAgain = { ...DECLARE, at: 3000, revision: 2, reason: '重新声明目标' };
+    assert.equal(isMilestoneReminderEligible(CANONICAL, [DECLARE, pendingCompletion]), false, '★ 修订前旧申请 pending ⇒ 不评估');
+    assert.equal(
+        isMilestoneReminderEligible(CANONICAL, [DECLARE, pendingCompletion, amend]),
+        true,
+        '★★ amend 后旧申请作废 ⇒ 含未勾验收的 active 目标恢复可评估',
+    );
+    assert.equal(
+        isMilestoneReminderEligible(CANONICAL, [DECLARE, pendingCompletion, declareAgain]),
+        true,
+        '★ declare 后旧申请同样作废',
+    );
+    // 修订后如果又有一条新的 pending 申请，仍应挡住提醒（不是把判断整个删掉）。
+    const newPending = { ...pendingCompletion, at: 4000, request: { status: 'pending', reason: '新目标申请完成' } };
+    assert.equal(
+        isMilestoneReminderEligible(CANONICAL, [DECLARE, pendingCompletion, amend, newPending]),
+        false,
+        '★ 修订后的新 pending 申请仍挡住里程碑提醒',
+    );
+});
+
 // ── 双冷却真值表 ─────────────────────────────────────────────────────────────
 
 test('milestoneReminderCoolingDown：步 23 挡 / 24 放行；turn 3 挡 / 4 放行；两条件 AND', () => {

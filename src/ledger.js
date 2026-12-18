@@ -1307,6 +1307,8 @@ export function waitingHumanOf(entries) {
  * ★ 口径（**从后往前扫，先遇到谁算谁** —— 与 {@link waitingHumanOf} 同一把尺）：
  *   - 先遇到 `complete` ⇒ 已经真的完成了 ⇒ 没有待确认的申请；
  *   - 先遇到 `restart` ⇒ 目标被恢复了 ⇒ 之前的申请作废；
+ *   - 先遇到 `amend` / `declare` ⇒ 契约已修订 / 新目标已写入账本，旧目标上的申请作废
+ *     （`status: 'superseded'`，不 pending —— 与 {@link waitingHumanOf} 在 amend/declare 判 waiting:false 对齐）；
  *   - 先遇到 `complete-requested` ⇒ 看它的 `request.status`：
  *     `pending` ⇒ **还在等**（自动续跑暂停中）；`declined` ⇒ 用户说还没完 ⇒ 不等了。
  *   - 一条都没有 ⇒ 从来没申请过完成。
@@ -1334,6 +1336,12 @@ export function completionRequestOf(entries) {
             const kind = String(entry.kind ?? '');
             if (kind === 'complete') return { ...empty, status: 'confirmed' };
             if (kind === 'restart') return { ...empty, status: 'restarted' };
+            // ★★ 2026-12-18 修复②：遇到 amend / declare（新目标或修订已写入账本）⇒
+            //   旧目标上的完成申请作废（status='superseded'，pending=false）。
+            //   与 waitingHumanOf 在 amend/declare 判 waiting:false 同一口径；
+            //   否则会翻到更早那条 pending，导致 amend 换新目标后
+            //   isMilestoneReminderEligible 永远 false（里程碑提醒被旧申请永久锁死）。
+            if (kind === 'amend' || kind === 'declare') return { ...empty, status: 'superseded' };
             if (kind !== 'complete-requested') continue;
             const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
                 ? entry.request

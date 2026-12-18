@@ -86,6 +86,10 @@ import {
     // ★★ 2026-12-03：二审判出「要人来定」时，写进 pause.reason 的固定标记
     //   （读侧 waitingHumanOf 靠它把「等你拍板」从普通暂停里认出来）。
     WAITING_HUMAN_MARK,
+    // ★★ t16：byUser 确认收口 / restart 许可判断都要读「当前状态 + 是否还在等你拍板」。
+    //   口径只认 ledger.js（reduceGoalState / waitingHumanOf），工具层不另写一套。
+    reduceGoalState,
+    waitingHumanOf,
     // ★★★ 0.5.3（第二块）：**完成申请**的读侧（这个目标现在还在等用户确认完成吗）。
     //   completionRequestOf —— 从账本事件流归约出「待确认的完成申请」；
     //   COMPLETION_REQUEST_STATUSES —— 申请状态白名单（pending / declined）。
@@ -533,6 +537,108 @@ const CHECK_SCHEMA = {
 };
 
 /**
+ * ★ 判据类型（judge）的**唯一说明**：三处 schema（老 acceptance / ACCEPTANCE_ENTRY_SCHEMA /
+ *   goal_lifecycle 的 milestones[].acceptance[]）共用这一句 —— 一处口径只有一种说法。
+ *   human 档一被 accept 就会让整个目标暂停等用户，必须把代价写清，别让模型把普通验收都写成 human。
+ */
+const JUDGE_DESCRIPTION = '谁来判：machine（只跑 checks，全过即完成，不调模型；'
+    + '能用命令/文件验证的优先用它，并给出 checks）/ '
+    + 'model（先跑 checks，任何一条不过就直接判不通过、不调评审；全过再按冻结的 rubric 判，'
+    + '需要看证据或做质量判断的用它）/ '
+    + 'human（只有确实必须由用户本人拍板才用；一用 accept 就会让整个目标暂停等你拍板，不要把普通验收都写成 human）。';
+
+/**
+ * ★★ t16（t14 审查 / captain 追加）：**「要用户拍板」回执的唯一生成器**。
+ *
+ *   judge=human 的 needs-human 分支与 waitForHuman（模型复核弃权交人，单证据 / 多证据两处调用）
+ *   原来各手写一份几乎相同的指引，已经漂移（acceptanceId 是否无条件给、cardId 是否消毒、
+ *   「还没通过」措辞不同）⇒ 统一从这里生成。
+ *
+ * ★ 只生成给模型看的回执文案（纯函数，不读写账本、不改任何判定）：
+ *   - 立刻 goal_ask(action:"ask") 挂确认卡：问题带里程碑标题 + 验收原文 + 理由；
+ *   - 两选项「确认通过」/「还没通过」；
+ *   - 确认通过 ⇒ goal_milestone(action:"accept", milestoneId[, acceptanceId], byUser:true, evidence)
+ *     —— 定位参数里空值一律省略（不给 `acceptanceId:""` 这种死定位）；记完成后目标自动恢复「进行中」；
+ *   - byUser 有效期（10 分钟）与超时重挂卡；用户没回答时不许替用户勾；
+ *   - 还没通过 ⇒ 别再调 accept，按用户说的继续修 / 换新证据后再提交。
+ *
+ * ★ 两边差异全部走参数：itemLabel（验收/里程碑）、judgeIsHuman（judge=human 的条目机器永不代判，
+ *   「还没通过」后必须给真实出路：重新挂卡再请用户拍板，或走 amend 改成 machine/model 并让用户批准；
+ *   不能像二审弃权路径那样说「换一条新证据再提交」—— 那只会再 pause、再挂一张卡，进入死循环）、
+ *   escalated（judge=human 同一 check 连续失败 2 次时已写 reject，文案必须说「记成一次补证失败」
+ *   而不是「不算」）、suffix（二审已弃权交人的 nextStep 提示）。
+ *
+ * @param {{itemLabel?: string, reason?: string, ownerTitle?: string, targetText?: string,
+ *          ownerId?: string, acceptanceId?: string, cardSeed?: string, escalated?: boolean,
+ *          judgeIsHuman?: boolean, suffix?: string}} input
+ * @returns {string}
+ */
+function buildHumanConfirmCardGuide({
+    itemLabel = '验收',
+    reason = '',
+    ownerTitle = '',
+    targetText = '',
+    ownerId = '',
+    acceptanceId = '',
+    cardSeed = '',
+    escalated = false,
+    judgeIsHuman = false,
+    suffix = '',
+} = {}) {
+    const reasonRaw = String(reason ?? '').trim() === '' ? '这一条需要用户本人拍板' : String(reason ?? '').trim();
+    const title = String(ownerTitle ?? '').trim().replace(/\s+/gu, ' ');
+    const target = String(targetText ?? '').trim().replace(/\s+/gu, ' ');
+    const subject = title !== '' && target !== '' && title !== target
+        ? `里程碑「${title}」的验收「${target}」`
+        : `里程碑「${title || target || '这一条'}」`;
+    const reasonChars = Array.from(reasonRaw.replace(/\s+/gu, ' ').trim());
+    const reasonExcerpt = reasonChars.length > 120
+        ? `${reasonChars.slice(0, 120).join('')}…`
+        : reasonChars.join('');
+    const seedRaw = String(cardSeed || acceptanceId || ownerId || 'human');
+    const cardId = `confirm-${seedRaw}`.replace(/[^A-Za-z0-9._-]/gu, '-');
+    const owner = String(ownerId ?? '').trim();
+    const childId = String(acceptanceId ?? '').trim();
+    const acceptLocator = `milestoneId:"${owner}"`
+        + (childId === '' ? '' : `, acceptanceId:"${childId}"`);
+    return `这条${itemLabel}**需要用户本人拍板**，插件不会自己往下判：${reasonRaw}`
+        + `｜已经把它记成「${WAITING_HUMAN_MARK}」，目标停在这里不再空跑（不烧 token）；`
+        + (escalated
+            ? '还没有勾选完成；这次失败已经记成一次补证失败（同一 check 连续失败 2 次）。'
+            : '还没有勾选完成，也不算一次补证失败。')
+        + '｜★ 下一步（现在就做，别等用户先发话，也别只在正文里问一句就结束回合——'
+        + '那样用户看不到要拍板的提示，目标会一直停着）：'
+        + '立刻调用 goal_ask(action:"ask") 给用户挂一张确认卡，问题里带上里程碑标题、验收原文与二审理由，'
+        + '两个选项用「确认通过」/「还没通过」：'
+        + `\n  questions:[{ id:"${cardId}", header:"这条验收算通过了吗？", `
+        + `question:"${subject}——需要你来拍板：${reasonExcerpt}。现在能确认通过了吗？", `
+        + 'options:[{ label:"确认通过" },{ label:"还没通过" }] }]'
+        + '\n· 用户选「确认通过」⇒ 用 goal_milestone(action:"accept", '
+        + `${acceptLocator}, byUser:true, `
+        + 'evidence:"用户回答确认卡：确认通过") 记完成'
+        + '（byUser 只在用户刚发话后的 10 分钟之内有效——用户点确认卡算一次发话；'
+        + '超时被拒就重新 goal_ask 确认一次；用户没回答时传 byUser:true 会被拒，不要替用户勾）。'
+        + '记完成后目标会自动恢复为「进行中」，继续推进（不用再手动 restart）。'
+        + (judgeIsHuman
+            // ★★ t19（t7 第 2 轮必改 A）：judge=human 的条目机器永不代判（critic.js 里 checks 跑完
+            //   无条件 outcome='needs-human'）⇒ 换什么新证据再提交都只会再 pause、再挂一张卡，
+            //   目标永远停在 paused、waiting 仍 true。必须如实给出两条真实出路。
+            ? '\n· 用户选「还没通过」⇒ 这条声明为 human 判定 ⇒ 机器不代判，再交证据也不会自动通过（只会再 pause、再挂一张卡）。真实出路只有两条：'
+                + '\n  ① 按用户说的继续修；改完活后重新调用 goal_ask(action:"ask") 挂卡请用户再拍一次——用户点「确认通过」后才用上面的 goal_milestone(action:"accept", ... byUser:true) 收口并自动恢复「进行中」；'
+                + '\n  ② 如果这条其实可以用机器/模型判，走 goal_lifecycle(action:"amend") 把 judge 改成 machine（配 checks）或 model（配 rubric）——改验收要按现有流程让用户批准：先 goal_ask(action:"ask") 把「这次要改什么、为什么改」写进问题里挂卡，拿到用户本人的回答（或他在对话里点名这次要改什么）后，直接重试 amend；不要自己填 approvedBy 冒充批准（你填的不算）。'
+                + `\n  现在目标仍停在「${WAITING_HUMAN_MARK}」：用户确认通过并用 byUser:true 收口后，目标会自动恢复为「进行中」。`
+            : (escalated
+                // ★★ t20（t7 终审必改）：escalated 不只发生在 judge=human —— judge=model/machine
+                //   的同一 check 连续失败 2 次也会升级到这条 needs-human 分支。对它们来说
+                //   「修好失败的 check 再重交（checks 全过即通过）」是真实可走的路，必须写出来；
+                //   绝不能套用上面 human 专属的「机器不代判 / 再交证据也不会自动通过」。
+                ? '\n· 用户选「还没通过」⇒ 不要再调 accept，按用户说的继续修；修好失败的 check 后再重新提交验收（checks 全过即通过），或换一条新证据再提交。'
+                : '\n· 用户选「还没通过」⇒ 不要再调 accept，按用户说的继续修，或换一条新证据后再提交验收。'))
+        + (escalated ? '\n这条 check 已经连续失败 2 次 ⇒ 按规矩自动升级给你（模型不再自己一遍遍试）。' : '')
+        + (suffix === '' ? '' : `\n${suffix}`);
+}
+
+/**
  * 验收条件（`acceptance`）的**输入契约**：两种形状都收。
  *
  * ★ 为什么是 `oneOf`：契约的验收从「字符串数组」升级成「验收条目 + 其下里程碑」两层，
@@ -581,9 +687,7 @@ const ACCEPTANCE_SCHEMA = {
                                 judge: {
                                     type: 'string',
                                     enum: ['machine', 'model', 'human'],
-                                    description: '谁来判：machine（只跑 checks，全过即完成，不调模型）/ '
-                                        + 'model（先跑 checks，再让评审只判冻结的 rubric）/ '
-                                        + 'human（跑完 checks 直接挂起等用户拍板，不消耗补证次数）。',
+                                    description: JUDGE_DESCRIPTION,
                                 },
                                 rubric: {
                                     type: 'array',
@@ -653,7 +757,7 @@ const ACCEPTANCE_ENTRY_SCHEMA = {
         judge: {
             type: 'string',
             enum: ['machine', 'model', 'human'],
-            description: '谁来判：machine（checks 全过即完成）/ model（只判冻结的 rubric）/ human（挂起等用户）。',
+            description: JUDGE_DESCRIPTION,
         },
         rubric: { type: 'array', items: { type: 'string' }, description: RUBRIC_DESCRIPTION_HEAD + '缺省 = [claim]）。' },
     },
@@ -722,7 +826,7 @@ const MILESTONES_SCHEMA = {
                         judge: {
                             type: 'string',
                             enum: ['machine', 'model', 'human'],
-                            description: '谁来判：机器（checks 全过即完成）/ 模型（只判冻结的 rubric）/ 人（挂起等你拍板）。',
+                            description: JUDGE_DESCRIPTION,
                         },
                         rubric: {
                             type: 'array',
@@ -8206,6 +8310,104 @@ downgradeApproved = null,
         };
     };
 
+    /**
+     * ★★ t16（t7 审查必改 1a）/ t19（t7 第 2 轮必改 B）：任何成功 accept **之前**，
+     *   目标是不是处于「等你拍板」暂停（paused 且 waitingHumanOf.waiting === true）？
+     *   必须在 handler 外读（accept 本身会把 waitingHumanOf 清成 false；也避免在 handleAccept 里
+     *   新增裸 `await ledger.*` 打乱 t222 的存量序数基线）。
+     */
+    const wasWaitingHumanPausedAt = async (goalId) => {
+        try {
+            const history = await ledger.history(goalId);
+            return String(reduceGoalState(history)?.state ?? '') === 'paused'
+                && waitingHumanOf(history).waiting === true;
+        } catch (error) {
+            // degrade: 读不到历史 ⇒ 按「不是等待拍板暂停」处理（不自动 restart，accept 照旧）
+            logger?.warn?.(`[dsh-goal-contract] byUser accept 前读状态失败（按非等待拍板处理）: ${error?.message ?? error}`);
+            return false;
+        }
+    };
+
+    /**
+     * ★★ t16（t7 审查必改 1a）/ t19（t7 第 2 轮必改 B）：**任何**成功 accept 在解除「等你拍板」暂停后，
+     *   把目标自动恢复为「进行中」—— byUser 收口、v5 冻结判据通过、legacy 单/多证据通过共用这一支。
+     *   与 handleRestart 同一套口径：restart 不占修订号、不改契约/勾选；随后写 phase 留痕、
+     *   通知状态快照、重同步原生目标（若真同步了再留一条 native-resync）。
+     *   ★ restart 写不进账本时**不抛**：accept 仍算成功，返回的说明如实写「没恢复 + 可手动 restart」。
+     *
+     * @param {{goalId: string, current: any, execCtx: any}} input
+     * @returns {Promise<string>} 追加到 accept 回执 message 的说明。
+     */
+    const restoreAfterAcceptResolvesWait = async ({ goalId, current, execCtx }) => {
+        const source = typeof nativeSync?.describeSource === 'function'
+            ? String(nativeSync.describeSource(execCtx))
+            : 'unknown';
+        const restartBy = source === 'root' || source === 'member' ? source : 'unknown';
+        let restartEntry = null;
+        try {
+            restartEntry = await ledger.append({
+                goalId,
+                revision: await revisionOrZero(goalId),
+                at: now(),
+                kind: 'restart',
+                state: 'active',
+                from: current,
+                to: current,
+                reason: '用户当面确认通过后目标恢复为「进行中」（原为等你拍板暂停）',
+                by: restartBy,
+            });
+        } catch (error) {
+            // degrade: 自动恢复写不进账本 ⇒ accept 仍成功，message 如实说明可手动 restart
+            logger?.warn?.(`[dsh-goal-contract] 确认通过后自动恢复写不进账本（accept 仍有效）: ${error?.message ?? error}`);
+            return `｜⚠ 目标状态没能自动恢复为「进行中」（restart 写入失败：${String(error?.message ?? error)}）——`
+                + '这次确认仍然有效，下一步可调 goal_lifecycle(action:"restart") 再恢复。';
+        }
+        await recordPhaseChange({
+            goalId,
+            before: 'paused',
+            after: 'active',
+            trigger: 'goal_milestone',
+        });
+        notifyStatusChanged(goalId, {
+            state: 'active',
+            at: restartEntry.at,
+            reason: restartEntry.reason,
+            by: restartBy,
+        });
+        let nativeResync = null;
+        try {
+            nativeResync = await resyncNativeGoal({
+                action: 'goal_milestone',
+                objective: String(current?.objective ?? ''),
+                exec: execCtx,
+                fallbackPhase: 'paused',
+            });
+        } catch (error) {
+            // degrade: 原生目标重同步异常 ⇒ 不影响看板已写好的恢复
+            logger?.warn?.(`[dsh-goal-contract] 确认通过后原生目标重同步异常（不影响这次恢复）: ${error?.message ?? error}`);
+            nativeResync = null;
+        }
+        if (nativeResync && nativeResync.record) {
+            try {
+                await ledger.append({
+                    goalId,
+                    revision: await revisionOrZero(goalId),
+                    at: restartEntry.at,
+                    kind: 'native-resync',
+                    from: nativeResync.from,
+                    to: nativeResync.to,
+                    reason: nativeResync.reason,
+                    by: restartBy,
+                });
+            } catch (error) {
+                // degrade: native-resync 留痕失败 ⇒ 不影响这次恢复
+                logger?.warn?.(`[dsh-goal-contract] 确认通过后 native-resync 留痕失败（不影响这次恢复）: ${error?.message ?? error}`);
+            }
+        }
+        return '｜目标已恢复为「进行中」，继续推进（不用再手动 restart）'
+            + (nativeResync && nativeResync.note ? `：${nativeResync.note}` : '') + '。';
+    };
+
     // ── goal_accept（带证据的里程碑完成）──────────────────────────────────
     /**
      * 标记**某一条验收条件**完成 —— 必须带一条宿主亲自跑过、退出码为 0 的证据。
@@ -8527,6 +8729,10 @@ downgradeApproved = null,
                     + '不是模型能代劳的。要么等用户说一句，要么走带证据的那条路。',
                 );
             }
+            // ★★ t16（t7 审查必改 1a）：先看 accept **之前**是不是「等你拍板」暂停 —— accept 会把
+            //   waitingHumanOf 清成 false，所以必须在写 accept 之前读；只有「paused 且 waiting」
+            //   才需要在勾选后自动补一条 restart（active 上 byUser 收口行为与旧版完全一致）。
+            const wasWaitingHumanPaused = await wasWaitingHumanPausedAt(goalId);
             const revision = await ledger.currentRevision(goalId);
             const entry = await ledger.append({
                 goalId,
@@ -8541,6 +8747,13 @@ downgradeApproved = null,
             });
             // ★★★ t70（F2）：用户当面确认这条就算过了 ⇒ 同样把对应的 **open 偏差单结案**（closed）。
             await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone, how: '用户当面确认' });
+            // ★★ t16（t7 审查必改 1a）：accept 不改目标状态（reduceGoalState 只认 declare/amend/complete/pause/restart）
+            //   ⇒ 若不补一条 restart，用户点确认卡后目标仍停在 paused：回合收尾会再次 disarm 原生目标、
+            //   restart 又拒绝 paused ⇒ 多里程碑目标第二次卡死。现在若原来是「等你拍板」暂停，
+            //   就在 accept 成功后自动补一条 restart（不占修订号、不改契约/勾选），副作用与 handleRestart 同款。
+            const restartNote = wasWaitingHumanPaused
+                ? await restoreAfterAcceptResolvesWait({ goalId, current, execCtx })
+                : '';
             return {
                 ok: true,
                 status: 'ok',
@@ -8550,7 +8763,8 @@ downgradeApproved = null,
                 milestone: Math.floor(humanIndex),
                 milestoneText: text,
                 message: `里程碑 ${humanIndex}${milestoneLabel} 已按**用户当面确认**记为完成`
-                    + `（修订号不变，仍是 ${entry.revision}）：${text}`,
+                    + `（修订号不变，仍是 ${entry.revision}）：${text}`
+                    + restartNote,
             };
         }
         /**
@@ -8578,6 +8792,11 @@ downgradeApproved = null,
                 : (Array.isArray(target.entries) ? target.entries : []);
             const workspaceRoot = resolveEvidenceCwd(execCtx, process.cwd(), sessionWorkspace);
             const history = await ledger.history(goalId);
+            // ★★ t19（t7 第 2 轮必改 B）：这次 accept 之前目标是不是「等你拍板」暂停？
+            //   若是，下面冻结判据（judge=model/machine）通过并写入 accept 后要自动恢复进行中；
+            //   必须在写入 accept 之前算（accept 会把 waitingHumanOf 清成 false）。
+            const wasWaitingBeforeAccept = String(reduceGoalState(history)?.state ?? '') === 'paused'
+                && waitingHumanOf(history).waiting === true;
             const runCommand = typeof runEvidence === 'function'
                 ? (command, cwd) => runEvidence(command, cwd)
                 : (command, cwd) => runEvidenceCommand(command, cwd);
@@ -8674,6 +8893,11 @@ downgradeApproved = null,
                     },
                 });
                 await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
+                // ★★ t19（t7 第 2 轮必改 B）：冻结判据普通 accept 通过也可能正在解除「等你拍板」暂停
+                //   （如 judge=model/machine 的条目在暂停期间提交证据通过）⇒ 同样自动恢复进行中。
+                const frozenRestartNote = wasWaitingBeforeAccept
+                    ? await restoreAfterAcceptResolvesWait({ goalId, current, execCtx })
+                    : '';
                 return {
                     ok: true,
                     status: 'ok',
@@ -8700,7 +8924,8 @@ downgradeApproved = null,
                             ? `｜★ 未评审：${Array.isArray(judgement.checkResults) && judgement.checkResults.length > 0
                                 ? '机器判据全过'
                                 : '判据已过（未跑验收员）'}，按「机器判据优先」记完成（不阻塞、不记欠账）`
-                            : ''),
+                            : '')
+                        + frozenRestartNote,
                 };
             }
 
@@ -8772,12 +8997,36 @@ downgradeApproved = null,
      // degrade: 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）。
                     // 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）。
                 }
+                // ★★ 死锁修复③：以前这里只说「目标停在这里…你处理完再发一句话让模型继续就行」——
+                //   模型读成「等用户先开口」就结束回合，而用户根本还没看到要拍板的提示，
+                //   两边互相等 ⇒ 永久停住。现在回执**直接要求模型立刻挂确认卡**（goal_ask），
+                //   并写清用户两种回答之后各走哪条合法路（byUser:true 只认用户本人刚发过话）。
+                //   ★ 账本行为：非升级只写 pause（不写 reject，不占补证次数）；
+                //     升级（escalated）上面已经写了一条 reject 记这次失败，再写 pause ——
+                //     文案必须如实区分这两档（由 buildHumanConfirmCardGuide 的 escalated 参数处理）。
+                const ownerId = String(target?.owner?.id ?? '').trim() || milestoneIdArg;
+                const ownerTitle = String(target?.owner?.title ?? '').trim() || String(text ?? '').trim();
+                const cardClaim = claim;
+                // ★ 定位用 canonical 的验收条目 id（entry.id）；老账本里 idOf 可能取 legacyId，
+                //   两者 locator 都认，但回执里给 entry.id 最不易与 milestoneId 混淆。
+                //   ★ 空值省略 acceptanceId（与 waitForHuman 同一生成器，避免 `acceptanceId:""` 死定位）。
+                const lookupAcceptanceId = String(entry?.id ?? '').trim() || acceptanceId;
                 return failure(
                     goalId,
-                    `这条验收**需要你来拍板**，插件不会自己往下判：${judgement.reason}`
-                    + `｜已经把它记成「${WAITING_HUMAN_MARK}」，目标停在这里不再空跑（不烧 token）。`
-                    + '｜你处理完再发一句话让模型继续就行；'
-                    + (escalated ? '这条 check 已经连续失败 2 次 ⇒ 按规矩自动升级给你（模型不再自己一遍遍试）。' : ''),
+                    buildHumanConfirmCardGuide({
+                        itemLabel: '验收',
+                        reason: judgement.reason,
+                        ownerTitle,
+                        targetText: cardClaim,
+                        ownerId,
+                        acceptanceId: lookupAcceptanceId,
+                        cardSeed: lookupAcceptanceId || ownerId,
+                        escalated,
+                        // ★★ t20（t7 终审必改）：这条 needs-human 分支同时承接 judge=human 与
+                        //   judge=model/machine 的 check 连续失败 2 次自动升级（escalated）。
+                        //   必须按这条验收**真实 judge** 决定是否走 human 专属告诫（critic.js base 已带 judge）。
+                        judgeIsHuman: String(judgement.judge ?? '') === 'human',
+                    }),
                     {
                         waitingHuman: true,
                         needsHuman: true,
@@ -9151,12 +9400,42 @@ downgradeApproved = null,
      // degrade: 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）
                 // 记账失败也得把话带给模型（少一条 pause 总比吞掉结论好）
             }
+            // ★★ 死锁修复③（续）：以前这里只说「你处理完再发一句话让模型继续就行」——
+            //   模型读成「等用户先开口」就结束回合，用户根本没看到要拍板的提示 ⇒ 两边互相等。
+            //   现在和 judge=human 那条 needs-human 分支**共用 buildHumanConfirmCardGuide**：
+            //   立刻挂 goal_ask 确认卡，并写清用户两种回答之后各走哪条合法路。
+            //   ★ 定位参数从当前契约里取**真实 id**（不能硬套 needs-human 的 id 模板）：
+            //     老字符串验收是「零验收里程碑」⇒ 契约里没有验收条目 id，只能给 milestoneId；
+            //     带验收条目的老形状 ⇒ milestoneId + 该条目的 canonical id（空值一律省略）。
+            //   账本行为一个字不改：仍只写 pause、仍 paused、不勾选、不写 reject（不占补证次数）。
+            const owner = (contractMilestones(current) || [])[Number(zeroIndex)] ?? null;
+            const ownerId = String(owner?.id ?? '').trim() || milestoneIdArg;
+            const ownerTitle = String(owner?.title ?? '').trim() || String(text ?? '').trim();
+            const ownerEntries = Array.isArray(owner?.acceptance) ? owner.acceptance : [];
+            let hitAcceptanceId = '';
+            if (canonicalChild !== null) {
+                hitAcceptanceId = String(ownerEntries[canonicalChild.entryIndex]?.id ?? '').trim();
+            } else if (milestone !== null) {
+                const hitId = String(milestone?.id ?? '');
+                const hit = ownerEntries.find((one) => String(one?.id ?? '') === hitId
+                    || String(one?.legacyId ?? '') === hitId);
+                hitAcceptanceId = String(hit?.id ?? '').trim() || hitId;
+            }
+            const targetText = String(milestoneTitle ?? '').trim()
+                || String(milestone?.title ?? '').trim() || String(text ?? '').trim();
             return failure(
                 goalId,
-                `这条里程碑**需要你来拍板**，插件不会自己往下判：${humanReason}`
-                + `｜已经把它记成「${WAITING_HUMAN_MARK}」，目标停在这里不再空跑（不烧 token）。`
-                + `｜你处理完再发一句话让模型继续就行；想换一条证据继续试也可以。`
-                + (abstention.nextStep === '' ? '' : `\n【二审已弃权交人】${abstention.nextStep}`),
+                buildHumanConfirmCardGuide({
+                    itemLabel: '里程碑',
+                    reason: humanReason,
+                    ownerTitle,
+                    targetText,
+                    ownerId,
+                    acceptanceId: hitAcceptanceId,
+                    cardSeed: hitAcceptanceId || ownerId || String(humanIndex || 1),
+                    escalated: false,
+                    suffix: abstention.nextStep === '' ? '' : `【二审已弃权交人】${abstention.nextStep}`,
+                }),
                 {
                     waitingHuman: true,
                     waitingHumanReason: humanReason,
@@ -9500,6 +9779,9 @@ downgradeApproved = null,
                 multiReviewNote = '未配置验收员（只校验了每条证据自身）';
             }
             // ★ 全部通过 → 记完成（修订号不变）。
+            // ★★ t19（t7 第 2 轮必改 B）：写入 accept 之前先看是否处于「等你拍板」暂停
+            //   （多证据通过也一样可能解除了当天的暂停）—— accept 会把 waiting 清成 false。
+            const multiWasWaitingBeforeAccept = await wasWaitingHumanPausedAt(goalId);
             const multiRevision = await ledger.currentRevision(goalId);
             const multiEntry = await ledger.append({
                 goalId,
@@ -9522,6 +9804,10 @@ downgradeApproved = null,
             // ★★★ t70（F2）：这条真的补证通过了 ⇒ 把之前登记的 **open 偏差单结案**（closed）。
             //   （否则账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
             await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
+            // ★★ t19（t7 第 2 轮必改 B）：多证据 legacy 通过也共用同一恢复序列。
+            const multiRestartNote = multiWasWaitingBeforeAccept
+                ? await restoreAfterAcceptResolvesWait({ goalId, current, execCtx })
+                : '';
             return {
                 ok: true,
                 status: 'ok',
@@ -9537,7 +9823,8 @@ downgradeApproved = null,
                 evidenceResults: verified.results,
                 ...escalationFields,
                 message: `里程碑 ${humanIndex}${milestoneLabel} 已完成（修订号不变，仍是 ${multiEntry.revision}）：${text}`
-                    + `｜${verified.results.length} 条证据全过（执行目录 ${multiCwd}）｜${multiReviewNote}`,
+                    + `｜${verified.results.length} 条证据全过（执行目录 ${multiCwd}）｜${multiReviewNote}`
+                    + multiRestartNote,
             };
         }
         const evidenceCwd = resolveEvidenceCwd(execCtx, process.cwd(), sessionWorkspace);
@@ -9777,6 +10064,8 @@ downgradeApproved = null,
             reviewNote = '未配置验收员（只校验了退出码）';
         }
         // ★ 里程碑不改契约、不占修订号：修订号沿用当前的。
+        // ★★ t19（t7 第 2 轮必改 B）：写入 accept 之前先看是否处于「等你拍板」暂停。
+        const singleWasWaitingBeforeAccept = await wasWaitingHumanPausedAt(goalId);
         const revision = await ledger.currentRevision(goalId);
         const entry = await ledger.append({
             goalId,
@@ -9799,6 +10088,10 @@ downgradeApproved = null,
         // ★★★ t70（F2）：这条真的补证通过了 ⇒ 把之前登记的 **open 偏差单结案**（closed）。
         //   （否则账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
         await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
+        // ★★ t19（t7 第 2 轮必改 B）：单条 legacy 证据通过也共用同一恢复序列。
+        const singleRestartNote = singleWasWaitingBeforeAccept
+            ? await restoreAfterAcceptResolvesWait({ goalId, current, execCtx })
+            : '';
         return {
             ok: true,
             status: 'ok',
@@ -9813,7 +10106,8 @@ downgradeApproved = null,
             reviewNote,
             ...escalationFields,
             message: `里程碑 ${humanIndex}${milestoneLabel} 已完成（修订号不变，仍是 ${entry.revision}）：${text}`
-                + `｜证据已由宿主执行，退出码 0（执行目录 ${evidenceCwd}）｜${reviewNote}`,
+                + `｜证据已由宿主执行，退出码 0（执行目录 ${evidenceCwd}）｜${reviewNote}`
+                + singleRestartNote,
         };
     };
 
@@ -10572,9 +10866,31 @@ downgradeApproved = null,
                 message: '这个目标已经是「进行中」，不用恢复（本次没有写入账本）。',
             };
         }
-        if (before.state !== 'complete') {
-            // ★ 「等你拍板」的暂停**不许**被一次恢复顺手清掉 ——
-            //   那是「二审说这条得你来定」，得**人**拍板，不是模型能恢复回来的。
+        // ★★ t16（t7 审查必改 1b）：paused 不再一律拒绝 —— 「等你拍板」**已经解除**的 paused
+        //   （waitingHumanOf !== true，例如 byUser accept 收口后自动 restart 没写成功、或普通暂停）
+        //   可以恢复为「进行中」；仍在等你拍板的 paused 照旧拒绝（那是「二审说这条得你来定」，
+        //   得**人**先拍板，不是模型能顺手清掉的）。
+        let pausedStillWaitingHuman = false;
+        if (before.state === 'paused') {
+            try {
+                pausedStillWaitingHuman = waitingHumanOf(await ledger.history(goalId)).waiting === true;
+            } catch (error) {
+                return {
+                    ok: false,
+                    status: 'error',
+                    goalId,
+                    kind: 'restart',
+                    revision: 0,
+                    ledgerHealth: 'unreadable',
+                    readDegraded: true,
+                    message: `账本读不出来（${String(error?.message ?? error)}）—— 这次**没有恢复**。`
+                        + '本次没有写入账本。',
+                    nextStep: '下一步：账本读不出来，先修账本再重试 restart',
+                };
+            }
+        }
+        const canRestorePaused = before.state === 'paused' && pausedStillWaitingHuman !== true;
+        if (before.state !== 'complete' && !canRestorePaused) {
             return {
                 ok: false,
                 status: 'error',
@@ -10583,7 +10899,7 @@ downgradeApproved = null,
                 revision: await revisionOrZero(goalId),
                 state: String(before.state ?? ''),
                 message: `这个目标现在是「${String(before.state ?? '')}」（不是「已完成」）⇒ 恢复不适用。`
-                    + '恢复只针对**已经结案**的目标（把它重新激活为「进行中」）；'
+                    + '恢复只针对**已经结案**的目标，或「等你拍板」已解除的 paused（把它重新激活为「进行中」）；'
                     + '「等你拍板」的暂停得先把那件事定了 —— 继续做该做的事就行。'
                     + '本次没有写入账本。',
             };

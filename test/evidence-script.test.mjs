@@ -176,14 +176,14 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         assert.notEqual(promptRun.code, 0, '★★ [2.4] 系统提示段回流时退出码必须非零');
         fs.writeFileSync(toolsPath, toolsOrig, 'utf8');
 
-        // ② 已有目标仍提醒（goalCreateReminderDue 的 goalExists 闸被改坏）⇒ [2.4] 必须红。
+        // ② 已有目标仍提醒（goalCreateReminderDue 的 advancingGoalExists 闸被改坏）⇒ [2.4] 必须红。
         const gcrPath = path.join(dir, 'src', 'goal-create-reminder.js');
         const gcrOrig = fs.readFileSync(gcrPath, 'utf8');
         const dueMutated = gcrOrig.replace(
-            'if (goalExists !== false) return false;',
-            'if (false && goalExists !== false) return false;',
+            'if (advancingGoalExists !== false) return false;',
+            'if (false && advancingGoalExists !== false) return false;',
         );
-        assert.notEqual(dueMutated, gcrOrig, '★ 变异必须真的改到源码（goalExists 闸锚点没变说明反证失效）');
+        assert.notEqual(dueMutated, gcrOrig, '★ 变异必须真的改到源码（advancingGoalExists 闸锚点没变说明反证失效）');
         fs.writeFileSync(gcrPath, dueMutated, 'utf8');
         const dueRun = runEvidence(dir, script);
         const dueFailed = readingLines(dueRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));

@@ -38,6 +38,8 @@ reducePhaseTrail,
     reduceGoalCard,
     // ★★ 2026-12-03：读侧认「等你拍板」标记（二审判出 needs-human 时写进 pause.reason）。
     waitingHumanOf,
+    // ★★ 2026-12-18：读侧认「等你确认完成」的待确认申请（目标创建提醒据此判是否仍在推进）。
+    completionRequestOf,
     // ★★ t99：账本分片**保留策略**（只保留最近 30 天）—— 启动时清一次。
     pruneLedgerShards,
 } from './ledger.js';
@@ -6764,7 +6766,30 @@ function writeMilestoneReminderState(stateDir, state, { logger = console } = {})
 }
 
 /** 目标创建提醒的固定审计原因。 */
-const GOAL_CREATE_REMINDER_REASON = '双数轮且本会话仍无目标（同回合至多提醒一次，直到创建目标）';
+const GOAL_CREATE_REMINDER_REASON = '双数轮且本会话没有正在推进的目标（同回合至多提醒一次，直到创建目标）';
+
+/**
+ * 账本里是否还有「正在推进的目标」—— 目标创建提醒据此决定是否不再提醒。
+ *
+ * ★ 只有同时满足下面四条才算「正在推进」：
+ *   · 建过目标（reduceGoalState.started === true）；
+ *   · 当前状态是 active；
+ *   · 不在等你拍板（waitingHumanOf.waiting === false）；
+ *   · 没有待用户确认的完成申请（completionRequestOf.pending === false）。
+ *   已暂停 / 已完成 / 等你确认完成 / 等你拍板都算「没有在推进」，提醒照常注入。
+ *
+ * ★ 纯读、不改入参；这里不吞异常 —— 读取或计算抛错由调用方按「读账本失败」保守不提醒。
+ *
+ * @param {any[]} entries 账本条目（正序）。
+ * @returns {boolean}
+ */
+function goalReminderAdvancingOf(entries) {
+    const goalState = reduceGoalState(entries);
+    if (goalState?.started !== true || goalState?.state !== 'active') return false;
+    if (waitingHumanOf(entries)?.waiting === true) return false;
+    if (completionRequestOf(entries)?.pending === true) return false;
+    return true;
+}
 
 /**
  * 目标创建提醒状态文件的完整路径（`<stateDir>/goal-create-reminder.json`）。
@@ -12405,11 +12430,12 @@ const rememberAction = (sessionId, execution) => {
                         // degrade: 提醒处理失败只记调试日志，不阻断本轮
                         logger.debug?.(`[${name}] 里程碑更新提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
-                    // ── ★★ 2026-12-17（rev2）：目标创建提醒（只在主会话、无目标、正偶数轮（第 2、4、6…轮）时）
+                    // ── ★★ 2026-12-17（rev2）：目标创建提醒（只在主会话、没有正在推进的目标、正偶数轮（第 2、4、6…轮）时）
                     //   ★ 只提醒主会话（root）；子会话 pre-step 整段跳过。
                     //   ★ turn 只认宿主 payload.turn 的正整数；缺失 / 非整数 / 非正数 → 不注入（不猜奇偶）。
-                    //   ★ 到期只看「无目标 + 正偶数 turn + 该 turn 尚未处理」：不看是否动过手 / 交付证据 / 步数。
-                    //   ★ 注入前查 root 目标账本：已有目标 → 不注入、不写该类审计、不写状态。
+                    //   ★ 到期只看「正偶数 turn + 该 turn 尚未处理」：有没有「正在推进的目标」由本处读账本判定后通过参数传入。
+                    //   ★ 注入前查 root 目标账本：只有「正在推进的目标」（建过目标 + active + 不在等你拍板 + 无待确认完成申请）
+                    //     → 不注入、不写该类审计、不写状态；账本为空或旧目标已暂停 / 已完成 / 等你确认 / 等你拍板 → 照常提醒。
                     //   ★ 开关 / 审计只走统一出口 injectWithAudit；开关关 → injected:false, chars:0 且不更新实际注入态。
                     try {
                         const selfLineage = describeSession(sessionId);
@@ -12418,23 +12444,27 @@ const rememberAction = (sessionId, execution) => {
                             if (goalReminderTurnKey !== '') {
                                 const goalReminderEntry = goalCreateReminderSessionStateOf(sessionId);
                                 const goalReminderWindow = goalCreateReminderDue({
-                                    goalExists: false,
+                                    advancingGoalExists: false,
                                     turnKey: goalReminderTurnKey,
                                     lastInjectedTurnKey: goalReminderEntry.lastInjectedTurnKey,
                                     lastSuppressedTurnKey: goalReminderEntry.lastSuppressedTurnKey,
                                 });
                                 if (goalReminderWindow) {
-                                    let goalExistsForReminder = false;
+                                    // ★ 只有「正在推进的目标」才压住提醒；账本为空或旧目标已停下（暂停 / 完成 / 等确认 / 等拍板）都照常提醒。
+                                    let goalAdvancingForReminder = false;
                                     let goalLedgerReadable = true;
                                     try {
                                         const goalReminderContract = await ledger.read(sessionId);
-                                        goalExistsForReminder = !contractIsEmpty(goalReminderContract);
+                                        if (!contractIsEmpty(goalReminderContract)) {
+                                            const goalReminderHistory = await ledger.history(sessionId);
+                                            goalAdvancingForReminder = goalReminderAdvancingOf(goalReminderHistory);
+                                        }
                                     } catch (error) {
-                                        // degrade: 读 root 目标账本失败时本步保守不提醒，下一步/下一回合重试
+                                        // degrade: 读 root 目标账本或判定目标状态失败时本步保守不提醒，下一步/下一回合重试
                                         goalLedgerReadable = false;
                                         logger.debug?.(`[${name}] 目标创建提醒读目标账本失败（本步不提醒）: ${error?.message ?? error}`);
                                     }
-                                    if (goalLedgerReadable && !goalExistsForReminder) {
+                                    if (goalLedgerReadable && !goalAdvancingForReminder) {
                                         const goalReminderOut = injectWithAudit(decision, {
                                             stateDir: diagnosticDir,
                                             sessionId,

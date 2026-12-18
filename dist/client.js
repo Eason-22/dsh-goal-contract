@@ -1,4 +1,4 @@
-/* source-sha256: 00622a443f0d347c */
+/* source-sha256: c1cd797c16d7bc1c */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -4871,8 +4871,9 @@ window.__ModuleLoader__.load({
      *   但它在**等你点头**（自动续跑已经暂停了）。面板只显示「进行中」的话，
      *   用户看到的与实际发生的**对不上**（看着还在跑，其实停着等他）⇒ 要有一句人话。
      *
-     * ★ 判据（**读账本里那一条**，不另算一套）：最新一条 `complete-requested`
-     *   的 `request.status === 'pending'` ⇒ 还在等（返回提示语）；
+     * ★ 判据（**读账本里那一条**，不另算一套）：从后往前扫，先遇到谁算谁 ——
+     *   `complete` / `restart` / `amend` / `declare` ⇒ 空串（旧申请作废）；
+     *   `complete-requested` 的 `request.status === 'pending'` ⇒ 还在等（返回提示语）；
      *   否则（declined / 没有申请）⇒ 空串（不显示）。
      *   ★ 权威是**账本条目本身**（面板只是读者）—— 与 ledger.js 的 completionRequestOf 同一把尺。
      */
@@ -4893,7 +4894,10 @@ window.__ModuleLoader__.load({
             // ★★★ 0.5.3 第三轮（· F-B）：**与权威读侧 ledger.js 的 completionRequestOf 同一把尺** ——
             //   遇到 `complete`（已确认完成）或 `restart`（已恢复）⇒ **立刻不显示**
             //   （再往前翻到更早那条 pending 就会在「已完成 / 已恢复」的目标上挂着「等你确认完成」）。
-            if (kind === 'complete' || kind === 'restart') return '';
+            // ★★ 2026-12-18 修复②（续）：遇到 `amend` / `declare`（契约已修订 / 新目标已写入账本）⇒
+            //   旧目标上的 pending 申请作废，**立刻不显示**（与 ledger.completionRequestOf 的
+            //   status='superseded' 对齐；否则 amend 换新目标后面板仍挂着「等你确认完成」）。
+            if (kind === 'complete' || kind === 'restart' || kind === 'amend' || kind === 'declare') return '';
             if (kind !== 'complete-requested') continue;
             const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
                 ? entry.request
@@ -5250,7 +5254,8 @@ window.__ModuleLoader__.load({
      *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）；
      *   `entries` = 账本条目（状态载荷里的 `entries`）—— 用来认「申请完成、等你确认」
      *   （pending 的完成申请；读法与面板那句「等你确认完成」同一把尺 completionPendingHintOf，
-     *   与 ledger.completionRequestOf 同口径：遇 complete / restart 立刻不算 pending）。
+     *   与 ledger.completionRequestOf 同口径：遇 amend / declare（确认新目标/修订，旧完成申请作废）
+     *   或 complete / restart 立刻不算 pending）。
      *   `contractCompleted` = **契约侧的验收是不是全勾完了**（{@link formatContractCompletion}）。
      *   ★★★ 0.5.3 真机修复（t24）：**它不再单独算「已完成」** —— 0.5.3 起完成要用户确认：
      *   验收全勾完只是「活干完了」，还要模型申请完成、你点确认（账本写 complete）。
@@ -5361,7 +5366,8 @@ window.__ModuleLoader__.load({
         //   这时目标是「进行中」+ 自动续跑暂停（账本 waitingHumanOf.waiting=true）：
         //   既不是已完成（还没点确认），也不是推进中（停着等你）⇒ 单独一态「等你确认完成」。
         //   ★ 读法与面板那句「等你确认完成」**同一份**：completionPendingHintOf(entries)
-        //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 complete / restart 立刻不算 pending）。
+        //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 amend / declare（确认新目标/修订，
+        //       旧完成申请作废）或 complete / restart 立刻不算 pending）。
         //   ★ entries 由调用方从状态载荷带进来（`state.entries` / 横幅取数那份）——
         //     页面刷新后照样从账本重放，不依赖任何内存态。
         // ★★★ t32 中-4：**服务端全量权威标志优先** —— `completionPending` 由服务端按**全量账本**算好下发
@@ -5416,7 +5422,7 @@ window.__ModuleLoader__.load({
         //   已完成（账本说 complete）→ 等你确认完成（有 pending 的完成申请 / 账本挂起等你）→
         //   已暂停（等你拍板 / 原生暂停）→ 同步丢了（原生不在了 / 原生完成但账本说还在跑）→ 已同步。
         //   · 「等你确认完成」必须排在「已完成」之前不可能同时成立（finished 要求账本 complete，
-        //     awaitingConfirmation 要求 completionPendingHintOf 非空 —— 后者见 complete/restart 立刻为空）；
+        //     awaitingConfirmation 要求 completionPendingHintOf 非空 —— 后者见 amend/declare（旧完成申请作废）或 complete/restart 立刻为空）；
         //   · 已暂停：账本 paused（等你拍板那条 pause）或原生 paused/blocked。
         const state = (!sourceReady && !broken)
             ? 'loading'
@@ -15975,7 +15981,7 @@ window.__ModuleLoader__.load({
                 Object.freeze({
                     key: 'goal-create-reminder',
                     label: '目标创建提醒',
-                    hint: '这个会话还没有目标时，每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
+                    hint: '这个会话没有正在推进的目标时（目标已暂停 / 已完成 / 等你确认 / 等你拍板也算），每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
                 }),
             ]),
         }),

@@ -4,7 +4,7 @@
  * 钉住用户修订后的口径：
  *   · 文案逐码点等于用户定稿（210 码点）：条件式（已确认实施方案才建目标；讨论/查资料/小活不建）；
  *   · turn 键只认宿主给出的正整数字 turn；缺失 / 非整数 / 非正数 → ''（不猜奇偶 → 不注入）；
- *   · 到期只看：无目标（显式 false）+ turn 为正偶数 + 该 turn 未处理（不注入 / 不抑制）；
+ *   · 到期只看：没有正在推进的目标（advancingGoalExists 显式 false）+ turn 为正偶数 + 该 turn 未处理（不注入 / 不抑制）；
  *     不看有没有动过手 / 交付证据 / 步数 / 冷却；
  *   · 状态白名单 3 键（旧版 deliverySeen / evidenceAt 一律丢弃）、坏形状与原型键降级；
  *   · 模块零本地依赖、不再导出交付证据判定。
@@ -61,37 +61,37 @@ test('U2 goalCreateReminderTurnKey：只认正整数字 turn；其余一律空�
 
 // ── U3 到期真值表 ───────────────────────────────────────────────────────────
 
-test('U3 goalCreateReminderDue：无目标 + 正偶数 turn + 该 turn 未处理；奇数 / 无目标未知 / 无证据字段影响', () => {
+test('U3 goalCreateReminderDue：没有正在推进的目标（advancingGoalExists=false）+ 正偶数 turn + 该 turn 未处理；奇数 / 标志未知 / 无证据字段影响', () => {
     const due = (input) => mod.goalCreateReminderDue(input);
-    // 双数轮且无目标、该 turn 未处理 → true（无需任何交付证据）。
-    assert.equal(due({ goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), true);
-    assert.equal(due({ goalExists: false, turnKey: 'turn:2' }), true);
+    // 双数轮且没有正在推进的目标（advancingGoalExists=false）、该 turn 未处理 → true（无需任何交付证据）。
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), true);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:2' }), true);
     // 已注入 / 已抑制同一个 turn → false。
-    assert.equal(due({ goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '' }), false);
-    assert.equal(due({ goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: 'turn:2' }), false);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '' }), false);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: 'turn:2' }), false);
     // 新的偶数 turn：即使上次是注入 / 抑制 / 旧 turn，也到期。
-    assert.equal(due({ goalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '' }), true);
-    assert.equal(due({ goalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: '', lastSuppressedTurnKey: 'turn:2' }), true);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '' }), true);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: '', lastSuppressedTurnKey: 'turn:2' }), true);
     // 奇数轮永不注入（1、3、5、99）。
     for (const odd of ['turn:1', 'turn:3', 'turn:5', 'turn:99']) {
-        assert.equal(due({ goalExists: false, turnKey: odd, lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false, odd);
-        assert.equal(due({ goalExists: false, turnKey: odd, lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '' }), false, odd);
+        assert.equal(due({ advancingGoalExists: false, turnKey: odd, lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false, odd);
+        assert.equal(due({ advancingGoalExists: false, turnKey: odd, lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '' }), false, odd);
     }
-    // 已有目标 / 无目标状态未知（undefined、非 false）→ 永不注入。
-    assert.equal(due({ goalExists: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
-    assert.equal(due({ goalExists: undefined, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
-    assert.equal(due({ goalExists: null, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
-    assert.equal(due({ goalExists: 0, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
+    // 有正在推进的目标 / 标志未知（undefined、非 false）→ 永不注入。
+    assert.equal(due({ advancingGoalExists: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
+    assert.equal(due({ advancingGoalExists: undefined, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
+    assert.equal(due({ advancingGoalExists: null, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
+    assert.equal(due({ advancingGoalExists: 0, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false);
     // 非正偶数 turn 键 → false。
     for (const badKey of ['', '   ', null, undefined, 'turn:0', 'turn:-2', 'turn:2.5', 'turn:abc', 'human:id:u-2']) {
-        assert.equal(due({ goalExists: false, turnKey: badKey, lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false, String(badKey));
+        assert.equal(due({ advancingGoalExists: false, turnKey: badKey, lastInjectedTurnKey: '', lastSuppressedTurnKey: '' }), false, String(badKey));
     }
     // 步数 / 冷却 / 证据类额外字段一律不影响结果。
     const noise = { step: 1, currentStep: 1, lastInjectedStep: 999, stepSeq: 1, currentTurn: 1, lastInjectedTurn: 999, deliverySeen: false, evidenceAt: 0 };
-    assert.equal(due({ goalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', ...noise }), true);
-    assert.equal(due({ goalExists: false, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', ...noise }), false);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', ...noise }), true);
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', ...noise }), false);
     // 反证：坏实现若按旧逻辑要 deliverySeen=true 才放行 → 上面第一条就红了。
-    assert.equal(due({ goalExists: false, turnKey: 'turn:2', deliverySeen: false }), true, '不再要求交付证据');
+    assert.equal(due({ advancingGoalExists: false, turnKey: 'turn:2', deliverySeen: false }), true, '不再要求交付证据');
     // 坏输入不抛。
     assert.equal(due(), false);
     assert.equal(due(null), false);

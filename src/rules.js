@@ -3004,7 +3004,8 @@ export const PHASE_VALUES = Object.freeze(['active', 'complete', 'paused']);
  *
  * ★ 为什么要这份独立的归约：rules.js 不能反向 import ledger（会成环），
  *   而「phase 到底变没变」的判断必须在**记录写入之前**算出来 —— 否则只能事后猜。
- *   两处口径必须一致：只认 declare / amend / complete / pause 四种条目，
+ *   两处口径必须一致：与 reduceGoalState 同 —— declare / amend / restart 视为 active，
+ *   complete → complete，pause → paused；
  *   并且条目上的 `state` 只有在白名单里才作数（白名单外的值一律丢弃）。
  *
  * @param {any[]} entries 账本条目（时间正序）。
@@ -3026,6 +3027,7 @@ export function phaseOfEntries(entries) {
         if (kind === 'declare' || kind === 'amend') next = 'active';
         else if (kind === 'complete') next = 'complete';
         else if (kind === 'pause') next = 'paused';
+        else if (kind === 'restart') next = 'active';
         if (next === null) continue;
         const declared = entry.state;
         if (declared !== undefined && declared !== null && !PHASE_VALUES.includes(String(declared))) continue;
