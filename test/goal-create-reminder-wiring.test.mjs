@@ -277,19 +277,21 @@ const contractKindsOf = (entries) => entries.map((entry) => entry.kind).filter((
 
 // ── 规则层 ───────────────────────────────────────────────────────────────────
 
-test('T-GC1 规则层：goal-create-reminder 唯一、默认开、紧跟 milestone-reminder（其后是 goal-ask-followup）；旧 noGoal 残留清零', () => {
+test('T-GC1 规则层（v4 六类）：goal-create-reminder 唯一、默认开、紧跟 milestone-reminder（其后是 goal-ask-followup）；旧 noGoal 残留清零', () => {
     const classes = rules.INJECTION_TOGGLE_CLASSES;
+    assert.deepEqual([...classes], [
+        'subagent-interrupt', 'recall', 'closing-list',
+        'milestone-reminder', 'goal-create-reminder', 'goal-ask-followup',
+    ], 'v4 只保留六个事件类，goal-create-reminder 紧跟 milestone-reminder、其后是 goal-ask-followup');
     assert.equal(classes.filter((one) => one === 'goal-create-reminder').length, 1, '类名唯一');
-    assert.equal(classes[classes.length - 1], 'goal-ask-followup', '末尾追加的是待用户决定提醒（2026-12-19 模块4）');
-    assert.equal(classes[classes.length - 2], 'goal-create-reminder', 'goal-create-reminder 仍在 goal-ask-followup 之前');
     assert.equal(classes.indexOf('goal-create-reminder'), classes.indexOf('milestone-reminder') + 1, '紧跟 milestone-reminder');
-    assert.equal(classes.indexOf('milestone-reminder'), classes.indexOf('pending-question') + 1, 'milestone-reminder 仍紧跟 pending-question');
-    assert.equal(rules.INJECTION_TOGGLE_DEFAULTS['goal-create-reminder'], true, '默认开启');
-    assert.equal(rules.INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'], true, '新类默认开启');
+    assert.equal(classes.indexOf('goal-ask-followup'), classes.indexOf('goal-create-reminder') + 1, 'goal-ask-followup 紧随其后');
+    for (const one of classes) {
+        assert.equal(rules.INJECTION_TOGGLE_DEFAULTS[one], true, '既有事件类 ' + one + ' 默认值仍为 true');
+    }
     assert.deepEqual(Object.keys(rules.INJECTION_TOGGLE_DEFAULTS).sort(), [...classes].sort());
-    for (const one of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'subagent-interrupt', 'session-status-line', 'recall', 'closing-list', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question', 'milestone-reminder']) {
-        assert.ok(classes.includes(one), `既有类 ${one} 仍在`);
-        assert.equal(rules.INJECTION_TOGGLE_DEFAULTS[one], true, `既有类 ${one} 默认值仍为 true`);
+    for (const gone of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'session-status-line', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question']) {
+        assert.equal(classes.includes(gone), false, 'v4 已删旧类/内部类不得复活：' + gone);
     }
     assert.equal(Object.hasOwn(rules, 'noGoalReminderText'), false, 'rules.js 不再导出旧死函数');
     const rulesSource = fs.readFileSync(new URL('../src/rules.js', import.meta.url), 'utf8');

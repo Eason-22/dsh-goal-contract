@@ -630,7 +630,7 @@ test('归档硬拦：这个会话没有欠账 → 返回下游的结果（不添
   }
 });
 
-test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下文（同一会话只注入一次）', async () => {
+test('开工前注入（v4）：会话第一轮 pre-step 不再注入欠账/会话开始状态行（旧通道已全部退场）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-brief-'));
   try {
     const handlers = new Map();
@@ -663,19 +663,18 @@ test('开工前注入：会话第一轮 pre-step → 未清欠账被贴进上下
       { agent: { session: { id: 's1' } } },
       async () => decision,
     );
-    // ★★ v5（P3-3）：欠账汇总**不再每轮注入**（§5.1 #15 ⇒ 并入收尾清单，一次）。
-    //   第一轮只有**会话开始状态行**（≤80 字）—— 欠账一个字都不许出现在上下文里。
-    assert.equal(first.messages.length, 2, '第一轮只有会话开始状态行一条');
-    assert.match(first.messages[1].content[0].text, /目标：/, '★ 那一条是状态行');
-    assert.ok(!/补 README/.test(first.messages[1].content[0].text), '★★ 欠账不许再每轮贴进上下文');
-    //   （欠账原文与路径都不许出现在这一轮 —— 它们在**收尾清单**里给一次。）
+    // ★★ v4：欠账汇总不再每轮注入；旧「会话开始状态行」通道也已删除 ⇒ 第一轮一条注入都没有。
+    assert.equal(first.messages.length, 1, '第一轮只有原始用户消息，不再有状态行/欠账简报');
+    const firstJson = JSON.stringify(first.messages);
+    assert.ok(!/补 README/.test(firstJson), '★★ 欠账不许贴进上下文（并入收尾清单）');
+    assert.ok(!/目标：/.test(firstJson), '★★ 旧会话开始状态行注入已退场');
 
-    // 同一会话第二次开工 → 不再重复注入。
+    // 同一会话第二次开工 → 同样无注入。
     const second = await handlers.get('agent/pre-step')(
       { agent: { session: { id: 's1' } } },
       async () => decision,
     );
-    assert.equal(second.messages.length, 1, '同一会话只注入一次（状态行也只一次）');
+    assert.equal(second.messages.length, 1, '第二轮也无状态行/简报注入');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -742,7 +741,7 @@ test('turn 结束（只记不拦）：本会话写过的临时文件还在 → �
 
 // ── 9. 第二轮修复（F-A ~ F-F） ────────────────────────────────────────────
 
-test('F-A 开工前注入：先无债跑一次 pre-step（不消耗额度）→ 记一条欠账 → 再跑 pre-step 必须注入（账本里有一条 brief）', async () => {
+test('F-A 开工前注入（v4）：无债/记欠账后再跑 pre-step 都不注入欠账或状态行，账本不写 brief', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-faa-'));
   try {
     const handlers = new Map();
@@ -780,10 +779,9 @@ test('F-A 开工前注入：先无债跑一次 pre-step（不消耗额度）→ 
       { agent: { session: { id: 's1' } } },
       async () => idleDecision,
     );
-    // ★★ v5（P3-3）：第一轮**有契约** ⇒ 会有**会话开始状态行**（≤80 字，一次）；
-    //   欠账/简报一律不注入（并入收尾清单）。
-    assert.equal(first.messages.length, 2, '★ 只有会话开始状态行一条（欠账不注入）');
-    assert.match(first.messages[1].content[0].text, /目标：/, '★ 那一条是状态行');
+    // ★★ v4：旧会话开始状态行注入也已删除；第一轮不注入任何内容。
+    assert.equal(first.messages.length, 1, '★ 第一轮无状态行、无欠账简报');
+    assert.ok(!/目标：/.test(JSON.stringify(first.messages)), '★ 旧会话开始状态行不再出现');
 
     // ② 中途**真实 add** 记一条欠账（走 createDebtService.add → 账本）。
     await service.debts.add({

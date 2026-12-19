@@ -18,12 +18,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    buildToolFailInterruptRecord,
     interruptResultErrorText,
     interruptResultIsError,
     interruptResultIsRejection,
 } from '../src/index.js';
 import { createInterruptTracker } from '../src/interrupt.js';
+import { toolFailSoftText } from '../src/round-control-soft.js';
 import { applyToolResult, createTurnActivity, isErrorResult } from '../src/activity.js';
 
 /**
@@ -213,78 +213,69 @@ test('★★ 畸形输入一律安全返回 false（null / undefined / 字符串
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
- * ③ tracker：退出码非 0 的正常命令 6 次不触发 toolFail；真正宿主失败仍触发
+ * ③ tracker（2026-12-19 v4：record 返回一次事件，不再有 judge / deny）
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★★★ 反证（新口径）：退出码 1 且有正常输出的命令连着 6 次 ⇒ 第 7 次也不被 toolFail 拦', () => {
+test('★★★ 反证（新口径）：退出码 1 且有正常输出的命令连着 6 次 ⇒ 一次 toolFail 事件都不产生', () => {
     const tracker = createInterruptTracker({});
     for (let i = 1; i <= 6; i += 1) {
         const result = hostCommandResult(1);
-        tracker.record({
+        const event = tracker.record({
             toolName: 'pwsh',
             args: { command: `Write-Output "attempt ${i}"` }, // 参数每次不同 ⇒ 隔离循环检测
             isError: interruptResultIsError(result),
             errorText: interruptResultErrorText(result),
             resultText: `boom-${i}`,
         });
-        assert.equal(
-            tracker.judge({ toolName: 'pwsh', args: { command: `next ${i}` } }),
-            null,
-            `第 ${i} 次退出码 1 的正常命令不该累计失败计数`,
-        );
+        assert.equal(event, null, `第 ${i} 次退出码 1 的正常命令不该累计失败计数`);
     }
     assert.equal(
-        tracker.judge({ toolName: 'pwsh', args: { command: 'Write-Output "after six"' } }),
+        tracker.record({ toolName: 'pwsh', args: { command: 'Write-Output "after six"' }, isError: false, errorText: '', resultText: 'ok-7' }),
         null,
-        '★ 6 次退出码 1 的正常命令之后第 7 次不被 toolFail 拦',
+        '★ 6 次退出码 1 的正常命令之后第 7 次也不会触发 toolFail',
     );
 });
 
-test('★★ 对照：isError===true 的真正宿主失败（同一个错连续 6 次）⇒ 第 7 次仍被 toolFail 拦，文案为新口径', () => {
+test('★★ 对照：isError===true 的真正宿主失败（同一个错连续 6 次）⇒ 第 6 次返回 toolFail 事件（软提醒素材），不再有 deny 文案', () => {
     const tracker = createInterruptTracker({});
     const errorText = 'EACCES: permission denied, open "C:/data/out.txt"';
     const failure = hostFailure(errorText);
     assert.equal(interruptResultIsError(failure), true, '前提：这是宿主明确报告的失败');
     assert.equal(interruptResultIsRejection(failure), false, '前提：这是真失败，不是拒绝回执');
     for (let i = 1; i <= 5; i += 1) {
-        tracker.record({
+        const event = tracker.record({
             toolName: 'write',
             args: { file_path: `C:/data/out-${i}.txt` }, // 参数每次不同 ⇒ 隔离循环检测
             isError: interruptResultIsError(failure),
             errorText: interruptResultErrorText(failure),
             resultText: `失败 #${i}`,
         });
-        assert.equal(tracker.judge({ toolName: 'write', args: { file_path: 'next.txt' } }), null, `第 ${i} 次失败还没到阈值 6，不该拦`);
+        assert.equal(event, null, `第 ${i} 次失败还没到阈值 6，不产生事件`);
     }
-    tracker.record({
+    const event = tracker.record({
         toolName: 'write',
         args: { file_path: 'C:/data/out-6.txt' },
         isError: true,
         errorText: interruptResultErrorText(failure),
         resultText: '失败 #6',
     });
-    const blocked = tracker.judge({ toolName: 'write', args: { file_path: 'next.txt' } });
-    assert.equal(blocked?.kind, 'toolFail', '真正宿主失败同一个错连续 6 次 ⇒ 第 7 次必须被拦');
-    assert.equal(blocked?.count, 6, '理由里的次数要是真实的 6');
-    assert.ok(String(blocked?.reason ?? '').includes('已连续 6 次报同一个错'), '新文案说明「同一个错连续出现 N 次」：' + blocked?.reason);
-    assert.ok(!String(blocked?.reason ?? '').includes('连续失败 6 次'), '不再用旧「连续失败」措辞');
+    assert.deepEqual(event, { kind: 'toolFail', count: 6, threshold: 6, toolName: 'write' }, '同一工具同一个错第 6 次 ⇒ 只返回一次 toolFail 事件');
+    assert.equal('deny' in event || 'reason' in event || 'cancel' in event, false, '事件里没有 deny/cancel/拒绝文案');
+    // 下一轮给模型的是 v4 软提示原文（只提醒，不说已拦截）
+    assert.equal(
+        toolFailSoftText({ toolName: event.toolName, count: event.count }),
+        '【轮次控制 · 软提示】工具「write」已连续 6 次报同一个错。请自行判断是否异常；若确实有问题，建议转换思路，不要原样反复尝试。',
+    );
+    assert.equal(/已拦截|强制打断/.test(toolFailSoftText({ toolName: event.toolName, count: event.count })), false);
 });
 
-test('★ 文案（真实计数）：异常提醒内容 / 证据说明「同一个错连续 N 次」，不再是任意失败累计', () => {
-    const record = buildToolFailInterruptRecord({ toolName: 'write', count: 6 });
+test('★ 文案（真实计数）：toolFail 软提醒用真实计数；旧 buildToolFailInterruptRecord 导出不再存在', async () => {
     assert.equal(
-        record.content,
-        '同一个工具连续报同一个错被拦截：连续 6 次（工具「write」）。'
-        + '可能是参数传错了，也可能是环境没准备好——先别急着让它重试。'
-        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。',
+        toolFailSoftText({ toolName: 'write', count: 6 }),
+        '【轮次控制 · 软提示】工具「write」已连续 6 次报同一个错。请自行判断是否异常；若确实有问题，建议转换思路，不要原样反复尝试。',
     );
-    assert.equal(
-        record.evidence,
-        'tools/pre-execute（工具连续失败检测）：同一个工具连续 6 次报同一个错（配置阈值），工具「write」',
-    );
-    // 真实计数来自判定结果：不是写死的 6。
-    const three = buildToolFailInterruptRecord({ toolName: 'pwsh', count: 3 });
-    assert.ok(three.content.includes('同一个工具连续报同一个错被拦截：连续 3 次（工具「pwsh」）'), '次数跟真实判定一致（最终文案：连续 N 次）：' + three.content);
-    assert.ok(three.content.startsWith('同一个工具连续报同一个错被拦截：连续 3 次'), '标题与真实次数同口径：' + three.content);
-    assert.ok(!JSON.stringify(record).includes('【连续失败拦截】'), '不再产出旧计数器文案');
+    assert.ok(toolFailSoftText({ toolName: 'pwsh', count: 3 }).includes('工具「pwsh」已连续 3 次报同一个错'), '次数/工具名来自判定结果，不是写死的 6');
+    const idx = await import('../src/index.js');
+    assert.equal('buildToolFailInterruptRecord' in idx, false, '旧「异常提醒/拦截记录」构造器已退场');
+    assert.ok(!JSON.stringify(idx.toolFailSoftText?.({ toolName: 'pwsh', count: 3 }) ?? toolFailSoftText({ toolName: 'pwsh', count: 3 })).includes('【连续失败拦截】'));
 });

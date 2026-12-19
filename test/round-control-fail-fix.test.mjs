@@ -28,16 +28,14 @@ import {
     idleV2ErrorSignature,
     idleV2WriteLanded,
 } from '../src/idle-v2.js';
+import * as client from '../src/client.js';
 import {
-    buildToolFailInterruptRecord,
-    interruptDenyText,
     interruptResultErrorText,
     interruptResultIsError,
     interruptResultIsRejection,
 } from '../src/index.js';
 import {
     INTERRUPT_TITLES,
-    STUCK_INTERRUPT_KINDS,
 } from '../src/client.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -285,8 +283,8 @@ test('④ interruptResultIsRejection：宿主结构化身份（ApprovalError / A
     }
 
     const textReceipts = [
-        interruptDenyText({ kind: 'toolFail', count: 6 }),
-        `Error: ${interruptDenyText({ kind: 'loop', count: 3 })}`,
+        '【连续失败拦截】write 已连续失败 6 次',
+        'Error: 【连续失败拦截】write 已连续失败 6 次',
         '【连续失败拦截】write 已连续失败 6 次（旧计数器回执，仍按拒绝识别）',
         '【目标契约守卫】这次操作被拦下：这个会话还没有目标契约。',
         'Error: the user rejected tool call write',
@@ -311,7 +309,7 @@ test('④ 反证：普通真实失败不被误判为拒绝回执；isError:false
     }
 
     for (const result of [
-        { isError: false, content: [{ type: 'text', text: interruptDenyText({ kind: 'toolFail', count: 6 }) }] },
+        { isError: false, content: [{ type: 'text', text: '【连续失败拦截】write 已连续失败 6 次' }] },
         { isError: false, error: { message: 'the user rejected tool call write', info: { name: 'ApprovalError', code: 'APPROVAL_REJECTED' } } },
         { content: [{ type: 'text', text: '【目标契约守卫】被拦下' }] },
     ]) {
@@ -335,46 +333,42 @@ test('⑤ idleV2WriteLanded：只认 isError===true；退出码 / 拒绝字样 /
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
- * ⑥ 用户可见文案 / 设置行 / 横幅 / dist 产物
+ * ⑥ 用户可见文案 / 设置行 / 横幅 / dist 产物（2026-12-19 v4 重写）
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('⑥ 设置行 / 拦截横幅：同一个错的语义、真实计数、阈值范围与键名不变；旧标题清零', () => {
-    const toolFail = STUCK_INTERRUPT_KINDS.find((one) => one.kind === 'toolFail');
-    assert.ok(toolFail, 'STUCK_INTERRUPT_KINDS 里必须有 toolFail');
-    assert.equal(toolFail.label, '工具连续报同一个错', '设置项标题与最终行为同口径');
-    assert.equal(toolFail.desc, '同一个工具连续报同一个错，出现这么多次', '设置项说明说明是同一个错');
-    assert.equal(toolFail.kind, 'toolFail', '键名不变');
-    assert.deepEqual([toolFail.min, toolFail.limit, toolFail.max], [3, 10, 6], '可选范围与默认值不变（最小 3 / 最大 10 / 默认 6）');
-    assert.equal(toolFail.options, undefined, 'toolFail 仍走连续区间，不改成离散档位');
+test('⑥ v4 设置行 / 强制打断横幅：soft 四行文案与阈值范围在；硬横幅只剩文本重复', () => {
+    const { ROUND_CONTROL_SOFT_KINDS, HARD_INTERRUPT_KINDS, INTERRUPT_TITLES, INTERRUPT_CHECK_IDS } = client;
+    assert.deepEqual(ROUND_CONTROL_SOFT_KINDS.map((one) => one.kind), ['toolFail', 'loop', 'textRepeat', 'idle']);
+    const toolFail = ROUND_CONTROL_SOFT_KINDS.find((one) => one.kind === 'toolFail');
+    assert.equal(toolFail.label, '工具连续报同一个错');
+    assert.equal(toolFail.desc, '同一个工具连续报同一个错到这个次数：只提醒，不拒绝调用、不停轮');
+    assert.deepEqual([toolFail.min, toolFail.limit, toolFail.max], [3, 10, 6]);
+    const loop = ROUND_CONTROL_SOFT_KINDS.find((one) => one.kind === 'loop');
+    assert.deepEqual([loop.min, loop.limit, loop.max], [1, 6, 3]);
+    for (const one of ROUND_CONTROL_SOFT_KINDS) assert.match(one.desc, /只提醒/);
+    assert.equal('shortfall' in Object.fromEntries(ROUND_CONTROL_SOFT_KINDS.map((one) => [one.kind, one])), false, '旧 shortfall 行不得复活');
 
-    assert.equal(INTERRUPT_TITLES['tool-fail-interrupted'], '⚠️ 已强制打断：同一个工具连续报同一个错');
-    assert.equal(INTERRUPT_TITLES['loop-interrupted'], '⚠️ 已强制打断：原地打转');
+    assert.deepEqual(HARD_INTERRUPT_KINDS.map((one) => one.kind), ['textRepeat']);
+    assert.deepEqual(HARD_INTERRUPT_KINDS[0].options, [15, 30, 50, 75, 100]);
+    assert.match(HARD_INTERRUPT_KINDS[0].desc, /截断.*停|停.*截断/);
+
+    assert.deepEqual([...INTERRUPT_CHECK_IDS], ['text-repeat-interrupted']);
+    assert.deepEqual(Object.keys(INTERRUPT_TITLES), ['text-repeat-interrupted']);
     assert.equal(INTERRUPT_TITLES['text-repeat-interrupted'], '⚠️ 已强制打断：输出连续重复');
-
-    // 轮次控制拒绝文案：真实计数 + 同一个错语义；loop 行未改。
-    const deny6 = interruptDenyText({ kind: 'toolFail', count: 6 });
-    assert.ok(deny6.startsWith('【轮次控制 · 已拦截这一步】\n原因：同一工具连续 6 次报同一个错\n'), 'toolFail 原因行用真实计数 6：' + deny6.slice(0, 80));
-    const deny3 = interruptDenyText({ kind: 'toolFail', count: 3 });
-    assert.ok(deny3.includes('原因：同一工具连续 3 次报同一个错'), '次数来自判定结果而非写死 6');
-    assert.ok(!deny6.includes('同一工具连续失败'), '不再用容易误导为任意失败累计的旧措辞');
-    const loop3 = interruptDenyText({ kind: 'loop', count: 3 });
-    assert.ok(loop3.includes('原因：同一动作连续 3 次没有新输出'), 'loop 文案逐字未改');
-
-    const record = buildToolFailInterruptRecord({ toolName: 'write', count: 6 });
-    assert.ok(record.content.startsWith('同一个工具连续报同一个错被拦截：连续 6 次（工具「write」）。'), '异常提醒写真实次数与工具名：' + record.content);
-    assert.ok(record.evidence.includes('同一个工具连续 6 次报同一个错（配置阈值），工具「write」'), '证据说明写同一个错与阈值');
-    assert.ok(!JSON.stringify(record).includes('【连续失败拦截】'), '不再产出旧计数器文案');
+    for (const gone of ['tool-fail-interrupted', 'loop-interrupted', 'idle-interrupted']) {
+        assert.equal(gone in INTERRUPT_TITLES, false, gone + ' 不再宣传为已强制打断');
+    }
 });
 
-test('⑥ client 源码与 dist 产物同步：新标题 / 新说明都在，旧「工具连续失败」「原地报错」清零', () => {
+test('⑥ client 源码与 dist 产物同步：v4 两区在、旧强制打断文案清零', () => {
     const clientSrc = readRepo('src', 'client.js');
     const distSrc = readRepo('dist', 'client.js');
     for (const [label, text] of [['src/client.js', clientSrc], ['dist/client.js', distSrc]]) {
-        assert.ok(text.includes("label: '工具连续报同一个错'"), `${label} 的设置行标题是新口径`);
-        assert.ok(text.includes('同一个工具连续报同一个错，出现这么多次'), `${label} 的设置行说明是新口径`);
-        assert.ok(text.includes('⚠️ 已强制打断：同一个工具连续报同一个错'), `${label} 的拦截横幅是新口径`);
-        assert.equal(text.includes('工具连续失败'), false, `${label} 里不许再有旧设置行 / 旧横幅措辞「工具连续失败」`);
-        assert.equal(text.includes('同一个工具原地报错'), false, `${label} 里不许再有旧说明「同一个工具原地报错」`);
-        assert.equal(text.includes('同一个工具连续失败'), false, `${label} 里不许再有旧横幅「同一个工具连续失败」`);
+        assert.ok(text.includes("label: '工具连续报同一个错'"), label + ' 的只提醒行标题是新口径');
+        assert.ok(text.includes('只提醒，不拒绝调用、不停轮'), label + ' 的说明要说清只提醒');
+        assert.ok(text.includes('⚠️ 已强制打断：输出连续重复'), label + ' 的硬横幅只留文本重复');
+        for (const gone of ['工具连续失败', '同一个工具原地报错', '同一个工具连续失败', '已强制打断：同一个工具连续报同一个错', '已强制打断：原地打转', '交付没达到预期提醒', 'soft-shortfall']) {
+            assert.equal(text.includes(gone), false, label + ' 里不许再有旧文案：' + gone);
+        }
     }
 });

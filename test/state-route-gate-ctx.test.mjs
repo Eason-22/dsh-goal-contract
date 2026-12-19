@@ -22,7 +22,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    LOCKS_ROUTE_PATH,
+    STUCK_CONFIG_ROUTE_PATH,
     registerStateRoute,
     setStateRouteRequestGate,
 } from '../src/state-route.js';
@@ -60,7 +60,7 @@ test('★ ctx.get 抛错：请求不许挂掉（拿不到闸就放行），路�
         try {
             await routes[0].handler({
                 method: 'GET',
-                url: LOCKS_ROUTE_PATH,
+                url: STUCK_CONFIG_ROUTE_PATH,
                 // 跨源头是故意的：闸放行后由同源校验自己拒（403 cross-origin），
                 // 于是「闸没拦（not-admitted）」与「业务层拒（cross-origin）」能分开看。
                 headers: { host: 'localhost', origin: 'http://evil.example' },
@@ -124,7 +124,7 @@ test('★ tctx.connection 是抛错 getter：闸源体根本不许去碰它', as
         try {
             await routes[0].handler({
                 method: 'GET',
-                url: LOCKS_ROUTE_PATH,
+                url: STUCK_CONFIG_ROUTE_PATH,
                 headers: { host: 'localhost', origin: 'http://evil.example' },
             }, res);
         } catch (error) {
@@ -167,7 +167,7 @@ test('★ 对照组：ctx.get 能拿到 connection 时，闸必须还拦得住�
         const res = { statusCode: 0, body: '', end(payload) { this.body = payload; return this; } };
         await routes[0].handler({
             method: 'GET',
-            url: LOCKS_ROUTE_PATH,
+            url: STUCK_CONFIG_ROUTE_PATH,
             headers: { host: 'localhost', origin: 'http://evil.example' },
         }, res);
 
@@ -205,7 +205,7 @@ test('★ 对照组：闸自己抛错时按放行处理，不许冒到请求上'
         try {
             await routes[0].handler({
                 method: 'GET',
-                url: LOCKS_ROUTE_PATH,
+                url: STUCK_CONFIG_ROUTE_PATH,
                 headers: { host: 'localhost', origin: 'http://evil.example' },
             }, res);
         } catch (error) {

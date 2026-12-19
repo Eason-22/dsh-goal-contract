@@ -4708,59 +4708,6 @@ export const MILESTONE_PLAN_SYNC_REQUIREMENT = [
 ].join('\n');
 
 /**
- * 「需要用户拍板 → 用 goal_ask」的**每回合短唤起**（≤ 200 码点）。
- *
- * ★ 为什么要有它（T35，洞一只修了一半）：
- *   `goal_ask` 的**工具 description** 里原则 / 后果 / 三条判据 / 正反例四件都齐了（T33），
- *   但那只在**模型已经想起这个工具时**才读得到 ——
- *   「模型压根没想起 goal_ask 时，不会去读它的 description」
- *   （docs/model-guidance-first.md 第 3.1 节：决定「要不要用这个工具」的那条判据
- *     必须每回合在场；不在场就等于默认「不用」）。
- *   真机读数：那个空转 91 轮的会话从头到尾只调过 **1 次** goal_ask，
- *   其余几十次「需要用户点头」的场合，它都在**正文里干问**「选 A 还是 B」。
- *
- * ★ 口径（按 model-guidance-first.md 第 2 节六条手法写的）：
- *   - 手法 1（先讲原则，再提要求）：开头那句是**为什么**（用户可能不在场 ⇒ 正文提问等不到答复），
- *     后面才是**怎么做**（用 goal_ask，别在正文里干问）；
- *   - 手法 2（说清后果）：正文里干问 ⇒ 用户不在场时永远等不到答复，下一轮只会原样再问一遍；
- *   - 手法 6（判据细到可执行）：三条判据写死 —— ① 两个以上选项里选一个；
- *     ② 不可逆 / 对外的事；③ 方案要用户拍板才能开工；
- *   - 手法 3（白名单 + 黑名单成对）：末尾那句**例外**（答案必须立刻到手才能往下走的那种，
- *     直接在正文里问），免得模型过度触发 goal_ask；
- *   - 正例 / 反例与长规格留在 goal_ask 的**工具 description** 里（短唤起装不下，见第 3 节）。
- *
- * ★ 硬约束：≤ 200 码点（每回合都念，写长了每轮都烧 token）。
- *   自查：`[...GOAL_ASK_EVERY_TURN_REMINDER].length` = 158。
- *
- * ★★★ 2026-12-06（task-161，用户原话「最好了问了 2 轮我都没回答才说我不在场」）：
- *   这句话**原来每回合都念同一句**（真人回合也念）⇒ **用户明明在场，也被说「用户可能不在场」**。
- *   ⇒ 现在分成**两种措辞**，按「挂起的问题已经连续几轮没有等到用户回答」选：
- *     - 连续 ≥ {@link ABSENCE_WORDING_MIN_ROUNDS} 轮没回答 ⇒ 念这句（**允许**说「用户不在场」）；
- *     - 其余时候（0/1 轮、或本轮就是真人刚发话）⇒ 念 {@link GOAL_ASK_EVERY_TURN_REMINDER_PRESENT}
- *       （**不假设缺席**：只说「挂起来，问完可以继续做别的，用户回来再答」）。
- *   ★ **只改「什么时候用哪种措辞」**：判据 / 闸 / 检测器一个都没动，goal_ask 的挂起语义也没动。
- *   ★ 门槛与选择器都在本文件（单一真相）；计数由 src/index.js 的陪伴逻辑提供
- *     （`pendingAbsenceRoundsOf` —— 与 T43 陪伴逻辑用的是**同一个**计数）。
- *
- * ★★ **注入位置（接线在 src/index.js —— 本单写区只有 rules.js，只出文案 + 单一真相）**：
- *   ★★ v5（0.5.0）/ P3-3：这一段「每用户回合必念」的注入**已删**（§5.1 #5 / #6）——
- *     「检测器权限短唤起」（常量 `DETECTOR_TOGGLE_REMINDER`）与「goal_ask 每轮提醒」
- *     两个注入点都删了，判据改挂 `goal_ask` 工具的 description。
- *     ★ 本段文案函数**留着**（工具回执那一侧还要用），但**不再有注入点**。
- *   （下面这段是它当初的接线说明，保留作历史口径；现状见上面两行。）
- *   正合 model-guidance-first 第 3 节「每用户回合一次的注入」那一行。
- *   ★ 为什么**不能**挂「开工前提醒」那条通道：它有**空返回 + 指纹去重**契约
- *     （没欠账 / 没卡住 / 没承诺 ⇒ 一个字都不注入），普通回合模型根本看不到
- *     （本仓 t15 实测：挂上去打红 3 条既有用例，已回退；见 src/index.js 里 t14/t19 那段注释）。
- *   ★ 为什么**不能**只挂在工具 description 里：那正是第 3.1 节记下的那次失败
- *     （把「什么时候该用它」整条搬进某个工具的 description，注入只留一句唤起 ——
- *     结果那天各会话再没主动用过那个工具；模型压根没想用它时，不会去读它的 description）。
- *
- * @type {string}
- */
-export const GOAL_ASK_EVERY_TURN_REMINDER = '★ 用户可能不在场，正文里的问题永远等不到答复，下一轮你只会原样再问一遍 —— 需要用户拍板就用 goal_ask，别在正文里干问：① 用户要在两个以上选项里选一个；② 要不要做不可逆或对外的事（删改数据 / 动生产 / 对外发送）；③ 方案要用户拍板才能开工。（答案必须立刻到手才能往下走的那种，直接在正文里问。）';
-
-/**
  * ★★★ 「用户不在场」这句话的**门槛**（用户 2026-12-06 拍板）。
  *
  * ★ 用户原话：「我不在场的判断似乎不准确，最好了问了 2 轮我都没回答才说我不在场。」
@@ -4778,42 +4725,6 @@ export const GOAL_ASK_EVERY_TURN_REMINDER = '★ 用户可能不在场，正文�
  */
 export const ABSENCE_WORDING_MIN_ROUNDS = 2;
 
-/**
- * 「需要用户拍板 → 用 goal_ask」的每回合短唤起 —— **不假设缺席**的那一版。
- *
- * ★ 什么时候用：**挂起的问题还没连续 {@link ABSENCE_WORDING_MIN_ROUNDS} 轮没人回**
- *   （含「本轮就是真人刚发话」）⇒ **不许**说「用户不在场」，只说「挂起来，问完可以继续做别的，
- *   用户回来再答」。
- *
- * ★ 为什么不是「用户可能不在场」：用户 2026-12-06 报的现象 —— 他明明在场，
- *   也被提示「用户可能不在场」（真人回合也念那一句）。⇒ 缺席是**断言**，不是默认假设；
- *   够不够格说，由 {@link ABSENCE_WORDING_MIN_ROUNDS} 这道门槛说了算。
- *
- * ★ 手法仍按 model-guidance-first.md 第 2 节六条：
- *   手法 2（说清后果）换成**收益**口径（挂起来 ⇒ 问完可以继续做别的，用户回来再答），
- *   手法 6（三条判据写死）与手法 3（末尾那句例外）**原样保留** ——
- *   变的只是「为什么」那半句，**判据一条没动**。
- *
- * ★ 硬约束：≤ 200 码点（每回合都念）。
- *
- * @type {string}
- */
-export const GOAL_ASK_EVERY_TURN_REMINDER_PRESENT = '★ 需要用户拍板就用 goal_ask 挂起来，问完可以继续做别的，用户回来再答，别在正文里干问：① 用户要在两个以上选项里选一个；② 要不要做不可逆或对外的事（删改数据 / 动生产 / 对外发送）；③ 方案要用户拍板才能开工。（答案必须立刻到手才能往下走的那种，直接在正文里问。）';
-
-/**
- * 选「每回合短唤起」念**哪一句**（**纯函数**，单一真相）。
- *
- * @param {number} absenceRounds 挂起的问题**已经连续几轮**没有等到用户回答（含本轮）。
- * @returns {string} 连续 ≥ {@link ABSENCE_WORDING_MIN_ROUNDS} 轮 ⇒ 念「用户不在场」那一版；
- *   否则念**不假设缺席**那一版。
- */
-export function goalAskEveryTurnReminderFor(absenceRounds = 0) {
-    const rounds = Number.isFinite(Number(absenceRounds)) ? Number(absenceRounds) : 0;
-    return rounds >= ABSENCE_WORDING_MIN_ROUNDS
-        ? GOAL_ASK_EVERY_TURN_REMINDER
-        : GOAL_ASK_EVERY_TURN_REMINDER_PRESENT;
-}
-
 // ── v5（0.5.0）/ P3-3：注入清理（**每回合 0 注入**）──────────────────────────
 //
 // ★ 总目标（施工总纲 §5）：0.4.0 每回合固定 3 条注入 ⇒ 0.5.0 把「每回合固定」那几条
@@ -4823,158 +4734,51 @@ export function goalAskEveryTurnReminderFor(absenceRounds = 0) {
 //   「每回合 0 注入」因此是**可审计证明**的事实，不是口头保证。
 
 /**
- * 已删除 / 已合并的 9 类注入（**这 9 个 class 在审计日志里不许再出现**）。
- *
- * ★ 判据就是 §5.4 的那句：「一个回合内 `injected=true` 且 class ∈ 本表 的条数 = 0」。
- *
- * @type {ReadonlyArray<string>}
- */
-export const INJECTION_CLASSES_REMOVED = Object.freeze([
-    'detector-toggle',
-    'goal-ask-reminder',
-    'promise-declare',
-    'capture-reminder',
-    'goal-overlong',
-    'goal-done',
-    'should-create-goal',
-    'debt-summary',
-    'preflight-brief',
-]);
-
-/**
- * 按类开关的类名（**保留项 + 新增项**；§5.5）。
- *
- * ★ 删除项**不出现在开关文件里**（它们已经没有了，开关它们没有意义）。
+ * Per-class toggle keys (v4: only the 6 retained event classes).
+ * Keep in sync with src/client.js INJECTION_TOGGLE_KEYS and INJECTION_TOGGLE_CARDS.
  *
  * @type {ReadonlyArray<string>}
  */
 export const INJECTION_TOGGLE_CLASSES = Object.freeze([
-    'repeat-correction',
-    'repeat-soft',
-    'idle-guard',
-    'round-control',
     'subagent-interrupt',
-    'session-status-line',
     'recall',
     'closing-list',
-    // ★★ t41（t19 审查 F6）：**新检测器（sentinel）自己的类**。
-    //   以前它借用 `repeat-soft` ⇒ 审计里出现「文本重复软提醒」但实际是新检测器在说话，
-    //   开关也关不到它（关 repeat-soft 会连带把真正的软提醒关掉）。
-    //   §5.1 #9「新检测器提醒」是**保留项** ⇒ 它必须有自己的类名，才能被单独开关。
-    'detector-notice',
-    // ★★ t41（t19 审查 F2）：「未处理的消息」提醒单独成类。
-    //   同一个 sentinel 会产两种提醒（kind=message / kind=idle），语义完全不同：
-    //   message = 「你这一轮没处理用户说的话」（§5.1 #11 的替代品），
-    //   idle = 「你空转了」（§5.1 #9）。
-    //   合成一个类的话，用户想「别再念我没处理的话」就会把空转保护也一起关掉。
-    'unhandled-message',
-    // ★★ t41：写锁释放通知（t54）走的也是注入通道 —— 它同样要有类名与开关。
-    'task-notice',
-    // ★★ t41（t19 审查 F2）：**待答问题陪伴提醒**（T43：用户没回话 / 回话没答上 / 已答上）
-    //   也要有类名 —— 它是**事件触发**（有挂起的问题才可能注入），但它进上下文这件事
-    //   用户有权关掉（§5.5「设置页给每一类一个开关」⇒ 审计里出现的类都要能关）。
-    'pending-question',
-    // ★★ 2026-12-17：「里程碑更新提醒」—— 助手最终回复说某项已完成、但对应里程碑 /
-    //   验收条目仍未勾选时，经统一注入出口提醒补勾并附证据（默认开启，可单独关闭）。
     'milestone-reminder',
-    // ★★ 2026-12-17（rev2）：「目标创建提醒」—— 主会话仍无目标、且轮到正偶数回合
-    //   （第 2、4、6…轮）时，经统一注入出口提醒：只有已确认实施方案要落地时才建目标；
-    //   讨论方案 / 查资料 / 改文档这类小活不用建（默认开启，可单独关闭；同回合至多一次）。
     'goal-create-reminder',
-    // ★★ 2026-12-19（方案模块 4）：「待用户决定提醒」—— 模型在最终回复里向用户要决定、却还没用
-    //   goal_ask 把问题挂起时，下一次模型步（提问后紧接的下一 turn 结束，或累计第 12 个模型步，先到者）
-    //   经统一注入出口提醒一次「用 goal_ask(action:"ask") 挂起问题」；独立于空转/里程碑/待答陪伴，默认开启，可单独关闭。
     'goal-ask-followup',
 ]);
 
 /**
- * 按类开关的**默认值**（= §5.1 处置表：保留项 `true`）。
+ * Internal audit classes: always allowed by injectWithAudit (no user toggle).
+ * Whether they are called at all is decided by each trigger switch (soft.*.enabled).
  *
- * ★ 关掉某类 ⇒ 该类注入**不产生**，但**仍然在审计日志里记一行 `injected:false`**。
- *
- * @type {Readonly<Record<string, boolean>>}
+ * @type {ReadonlyArray<string>}
  */
+export const INJECTION_INTERNAL_CLASSES = Object.freeze([
+    'round-control',
+]);
+
+/** Default value for each toggle key (all retained classes default on). @type {Readonly<Record<string, boolean>>} */
 export const INJECTION_TOGGLE_DEFAULTS = Object.freeze(Object.fromEntries(
     INJECTION_TOGGLE_CLASSES.map((one) => [one, true]),
 ));
 
 /**
- * 这一类注入现在**开不开着**（读侧容错：形状不对 ⇒ 按默认）。
+ * Is this injection class enabled? Internal classes bypass user toggles.
+ * Unknown classes are closed (fail-closed).
  *
- * @param {any} toggles 开关表。
- * @param {string} className 类名。
+ * @param {any} toggles toggle table
+ * @param {string} className class name
  * @returns {boolean}
  */
 export function injectionToggleEnabled(toggles, className) {
     const name = String(className ?? '').trim();
+    if (INJECTION_INTERNAL_CLASSES.includes(name)) return true;
     if (!INJECTION_TOGGLE_CLASSES.includes(name)) return false;
     const table = toggles && typeof toggles === 'object' && !Array.isArray(toggles) ? toggles : {};
     const value = table[name];
     if (value === undefined) return INJECTION_TOGGLE_DEFAULTS[name] === true;
     return value !== false;
-}
-
-/**
- * 新检测器（sentinel）的一次判定 ⇒ 审计里的**类名**。
- *
- * ★★ t41（t19 审查 F2 / F6）：sentinel 会产两种提醒，语义完全不同，**必须分开成两类**：
- *   - `kind='message'` ⇒ `unhandled-message`（「你这一轮没处理用户说的话」）
- *   - `kind='idle'`    ⇒ `detector-notice`（「你空转了」）
- *   ★ 合成一个类的话，用户想「别再念我没处理的话」就会把空转保护一起关掉。
- *   ★ 认不出的 kind ⇒ `detector-notice`（新检测器说的话都归它，不会落到别人的类里）。
- *
- * @param {string} kind sentinel 的判定类型（`message` / `idle`）。
- * @returns {string} 审计 / 开关用的类名（**一定**在 {@link INJECTION_TOGGLE_CLASSES} 里）。
- */
-export function injectionClassOfDetectKind(kind) {
-    const name = String(kind ?? '').trim();
-    if (name === 'message') return 'unhandled-message';
-    return 'detector-notice';
-}
-
-/**
- * 会话开始**状态行**的字数上限（§5.3：≤80 字）。
- *
- * @type {number}
- */
-export const SESSION_STATUS_LINE_MAX = 80;
-
-/**
- * 收尾清单的字数上限（§5.2：≤300 字）。
- *
- * @type {number}
- */
-export const CLOSING_LIST_MAX = 300;
-
-/**
- * 造会话开始状态行（一行，≤80 字；形状照 §5.3 的例子）。
- *
- * ★ 触发：**会话第一轮**且**已有契约**（没契约就不注入 —— 别拿「还没建目标」当开场白）。
- * ★ 内容：目标 / 进度 / 未结 note 数 / 下一步。
- *
- * @param {{objective?: string, done?: number, total?: number, notesOpen?: number, nextStep?: string}} input
- * @returns {string} 状态行（没有内容 ⇒ 空串）。
- */
-export function buildSessionStatusLine(input = {}) {
-    const parts = [];
-    const objective = String(input.objective ?? '').trim();
-    if (objective !== '') parts.push(`目标：${objective}`);
-    const done = Number(input.done);
-    const total = Number(input.total);
-    if (Number.isFinite(done) && Number.isFinite(total) && total > 0) {
-        parts.push(`进度 ${done}/${total}`);
-    }
-    const notesOpen = Number(input.notesOpen);
-    if (Number.isFinite(notesOpen) && notesOpen > 0) {
-        parts.push(`未结 note ${notesOpen} 条`);
-    }
-    const nextStep = String(input.nextStep ?? '').trim();
-    if (nextStep !== '') parts.push(`下一步：${nextStep}`);
-    if (parts.length === 0) return '';
-    const line = parts.join(' ｜ ');
-    const points = Array.from(line);
-    if (points.length <= SESSION_STATUS_LINE_MAX) return line;
-    return `${points.slice(0, SESSION_STATUS_LINE_MAX - 1).join('')}…`;
 }
 
 /**

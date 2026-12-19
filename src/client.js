@@ -42,7 +42,6 @@ import { EVIDENCE_REQUIRED_RULE, NEXT_STEPS } from './accept-precheck.js';
 import {
     DEBT_ERROR_CONTENT_EMPTY,
     DEBT_ERROR_EVIDENCE_REQUIRED,
-    DEBT_LOCK_SHELL_BYPASS_NOTE,
 } from './debts.js';
 
 /** 选项卡 id（宿主里唯一）。 */
@@ -2119,8 +2118,6 @@ export function formatCriticStatus(critic) {
 export const CRITIC_CONFIG_ROUTE_PATH = 'api/dsh-goal-contract/critic-config';
 /** 轮次控制配置的**写路由**（相对路径，与服务端 src/state-route.js 一致）。 */
 export const STUCK_CONFIG_ROUTE_PATH = 'api/dsh-goal-contract/stuck-config';
-/** 空转哨兵「节奏档位」的路由（读当前选中哪一档；写走 STUCK_CONFIG_ROUTE_PATH 那个 POST）。 */
-export const IDLE_RHYTHM_ROUTE_PATH = 'api/dsh-goal-contract/idle-rhythm';
 
 /**
  * **模型清单**只读路由的路径（相对路径，与服务端一致）。
@@ -2366,35 +2363,27 @@ export const DEBTS_ROUTE_PATH = 'api/dsh-goal-contract/debts';
 // ── 强制打断的常驻告警条（task-18） ─────────────────────────────────────────
 //
 // ★ 用户拍板（2026-12-02，原话）：「用方案B」= **常驻红色状态条，不自动消失，
-//   点「知道了」才关**；「强制打断不能跟轮次控制一样用注入来提示，注入我一般看不到」。
-// ★ 三种强制打断的 check id（服务端 src/debts.js 写进账本的那三条）：
-//   'text-repeat-interrupted'（文本重复）/ 'tool-fail-interrupted'（工具连续报同一个错）/
-//   'loop-interrupted'（原地打转）。
+//   点「知道了」才关**。
+// ★ 2026-12-19 v4：toolFail / loop / 空转都不再强制打断（只提醒、不停轮）⇒
+//   红条只认**唯一会停的** 'text-repeat-interrupted'（文本重复截断）。
+//   旧记录（tool-fail-interrupted / loop-interrupted / idle-interrupted）即使还在历史账本里，
+//   也不再作为「已强制打断」展示（不许继续宣传已经不存在的拦截）。
 // ★ 这份实现是**前端副本**：客户端产物是**单文件普通脚本**（构建段会把 import 全剥掉，
 //   带 import 直接构建失败）—— 与 DEBT_KINDS 同一个套路。**改一处就要改另一处**。
 
-/** 三种「强制打断」的 check id（与 src/debts.js 的三个常量同值）。 */
+/** 「强制打断」的 check id：只有文本重复这一种（与 src/debts.js 同值）。 */
 export const INTERRUPT_CHECK_IDS = Object.freeze([
     'text-repeat-interrupted',
-    'tool-fail-interrupted',
-    'loop-interrupted',
-    // ★★ task-176：空转拦截（空转哨兵）的打断记录 —— 服务端那张单约定用这个 check id。
-    //   ★ 加进来**只是让红条认得它**（检测器照旧在服务端跑，客户端一个字都不改判定）。
-    'idle-interrupted',
 ]);
 
 /**
- * 三种强制打断的**标题**（前端硬编码，不依赖服务端的 AUTO_CHECK_LABELS）。
+ * 「强制打断」的**标题**（前端硬编码，不依赖服务端的 AUTO_CHECK_LABELS）。
  *
  * ★ 正文**直接用服务端写好的 `content`**（服务端已按用户拍板的文案写好，
  *   前端不重写一遍 —— 两边各写一份文案必然漂）。
  */
 export const INTERRUPT_TITLES = Object.freeze({
     'text-repeat-interrupted': '⚠️ 已强制打断：输出连续重复',
-    'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续报同一个错',
-    'loop-interrupted': '⚠️ 已强制打断：原地打转',
-    // ★★ task-176：空转拦截的打断记录（与服务端那条单的 check id 一一对应）。
-    'idle-interrupted': '⚠️ 已强制打断：连续空转没有进展',
 });
 
 /**
@@ -3066,66 +3055,6 @@ const DEBT_PRIORITY_BADGE_STYLE = Object.freeze({
     P1: { color: 'var(--dsw-alias-state-warn-primary)' },
     P2: { color: 'var(--dsw-alias-label-tertiary)' },
 });
-
-/**
- * ★★ t52：写锁区块（谁持有哪把锁 / 谁在排队）。
- *
- * ★ 局限**必须在面板上如实写**：只有 `write` / `edit` 这类带 `file_path` 的工具会被拦；
- *   在 `bash` / `pwsh` 里跑脚本改文件绕得过锁 —— 没有物理强制层，不许假装覆盖了。
- *
- * @param {any} React React（真宿主或测试用的假 React）。
- * @param {{holds?: object[], pending?: object[], note?: string}} props 面板数据。
- * @returns {any} 元素；没有锁也没有排队时返回 null（不占地方）。
- */
-export function createDebtLockSection(React, props = {}) {
-    const h = React.createElement;
-    const holds = Array.isArray(props.holds) ? props.holds : [];
-    const pending = Array.isArray(props.pending) ? props.pending : [];
-    if (holds.length === 0 && pending.length === 0) return null;
-    const note = typeof props.note === 'string' && props.note !== ''
-        ? props.note
-        : DEBT_LOCK_SHELL_BYPASS_NOTE;
-    const rowStyle = {
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: '6px',
-        alignItems: 'baseline',
-        fontSize: '12px',
-        lineHeight: '18px',
-        color: 'var(--dsw-alias-label-secondary)',
-    };
-    return h('div', {
-        'data-role': 'debt-locks',
-        style: {
-            marginTop: '4px',
-            paddingTop: '8px',
-            borderTop: '1px solid var(--dsw-alias-border-l1)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '6px',
-            minWidth: '0',
-        },
-    },
-        h('div', { 'data-role': 'debt-locks-title', style: { fontSize: '12px', fontWeight: '600', color: 'var(--dsw-alias-label-primary)' } },
-            `写锁：${holds.length} 个持有中${pending.length === 0 ? '' : ` · ${pending.length} 个排队`}`),
-        ...holds.map((hold) => h('div', {
-            key: `h-${hold.key ?? hold.taskId}`,
-            'data-role': 'debt-lock-hold',
-            'data-task': hold.taskId,
-            style: rowStyle,
-        },
-            h('span', { style: { color: 'var(--dsw-alias-label-primary)' } },
-                `${hold.member || '成员'} · 会话 ${hold.sessionId} · 任务 ${hold.taskId}`),
-            h('span', { 'data-role': 'debt-lock-scope' },
-                `锁范围：${Array.isArray(hold.scope) && hold.scope.length > 0 ? hold.scope.join('、') : '（空）'}`))),
-        ...pending.map((entry) => h('div', {
-            key: `p-${entry.sessionId}-${entry.taskId}-${entry.path}`,
-            'data-role': 'debt-lock-pending',
-            style: rowStyle,
-        }, h('span', null,
-            `排队中：${entry.member || '成员'} · 任务 ${entry.taskId} 等 ${entry.path}（持有者任务 ${entry.holderTaskId}）`))),
-        h('div', { 'data-role': 'debt-locks-note', style: rowStyle }, note));
-}
 
 export function formatDebtRows(debts, now = Date.now()) {
     const list = Array.isArray(debts) ? debts : [];
@@ -11086,7 +11015,7 @@ export function createRouteExtractCardSection(React) {
             h('div', {
                 'data-role': 'route-extract-cap',
                 style: { ...noteStyle },
-            }, '抽取模型今天负责四件事：把用户这一轮的话归到某条验收条上（自动目标卡）、判断用户这句话是不是在回答某条挂起的问题、判断这条发言算不算「没达到预期」（轮次控制的软提示）、判断这一轮是不是空转（空转哨兵）。承诺与尾巴的自动记账是纯代码，不走这个模型；验收与审批的二审复核走的是「二审」那一组模型。'),
+            }, '抽取模型今天负责三件事：把用户这一轮的话归到某条验收条上（自动目标卡）、判断用户这句话是不是在回答某条挂起的问题、判断这一轮是不是空转（空转哨兵）。承诺与尾巴的自动记账是纯代码，不走这个模型；验收与审批的二审复核走的是「二审」那一组模型。'),
             // ── 路由抽取模型：目标卡抽取那一路（**独立于**二审那组） ────────────
             //   来源二选一：DSH 已配置模型（从**清单**里选）/ 本地模型（清单里没有 → 手填）。
             //   ★ 选项**来自清单**（routeChoices + catalogOptions），**绝不硬编码**。
@@ -11205,7 +11134,7 @@ export function createRouteExtractCardSection(React) {
                 //   （用户原话：「模型部分的文字说明你不要漏了，都是重要信息」）——
                 //   整段**原样搬**到这张新卡里。
                 h('div', { style: noteStyle },
-                    '抽取模型：把用户这一轮的话归到某条验收条上（自动目标卡），并判断「这句话是不是在回答某条挂起的问题」「这条发言算不算没达到预期」「这一轮是不是空转」；承诺与尾巴的自动记账是纯代码，不走这个模型。它默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
+                    '抽取模型：把用户这一轮的话归到某条验收条上（自动目标卡），并判断「这句话是不是在回答某条挂起的问题」「这一轮是不是空转」；承诺与尾巴的自动记账是纯代码，不走这个模型。它默认为主模型，建议配置为小模型以节省成本，比如硅基流动免费模型 siliconflow / Qwen3-8B 等，模型要求：能稳定输出规定 JSON、响应快、优先非推理模型（推理模型也能用，但要把思考强度关掉，否则慢一个数量级）。')),
             // ★ 保存：这张卡改的值也走**同一个**「写二审配置」接口
             //   （routeExtract 与二审那组在同一个配置文件里，服务端对没传的字段沿用现值）。
             //   没有它 → 用户在这张卡里改了模型却找不到地方保存（那就等于没改）。
@@ -11238,54 +11167,22 @@ export function createRouteExtractCardSection(React) {
 }
 
 /**
- * 「强制打断」的三个检测器（**展示用清单**：顺序 / 标签 / 说明 / 下拉范围 / 默认次数）。
+ * 轮次控制「只提醒（不拦）」区的**四行清单**（顺序 / 标签 / 说明 / 阈值范围 / 默认次数）。
  *
- * ★ `max` = **默认次数**（与服务端 `interrupt.<kind>.max` 同一个意思：几次算命中）；
- *   `min` / `limit` = **下拉可选范围**（设计稿 :311 / :315 / :319：3~10 / 1~6 / 3~10）。
- *   `desc` = 那一行下面的小字说明（设计稿 :310 / :314 / :318）。
- *
- * ★ 口径与 src/stuck.js 的 `INTERRUPT_KINDS` **完全一致**（同一把尺子：
- *   工具连续报同一个错 → 循环检测 → 文本重复；默认 6 / 3 / 6 —— 2026-11-26 用户拍板「A：三检测器全开」）。
- *
- * ★ 为什么这里**再写一份**而不是直接 import：
- *   客户端产物是**普通脚本**（宿主用 `window.__ModuleLoader__.load(...)` 加载），
- *   **不能带 import / export**（本文件末尾的构建段会直接拒绝带模块语法的源码）。
- *   服务端那一份（src/state-route.js）是**直接 import src/stuck.js 的真清单** ——
- *   两边靠这份注释对齐；以后加第四种检测器，两处各改一行即可。
- *
- * ★ 行是**遍历**这张清单生成的（不手写三段）：加一种检测器只改这张表。
+ * ★ 2026-12-19 v4：toolFail / loop / 文本重复提醒 / 空转提醒 合成这一组 ——
+ *   这里每一行**只提醒，不拒绝调用、不停轮**。
+ * ★ 唯一开关就是每一行自己的 `soft.<kind>.enabled`（没有卡头总闸、没有按类开关）。
+ * ★ `max` = 默认次数；`min` / `limit` = 下拉可选范围（hasMax=false 的行没有阈值下拉）。
+ * ★ 客户端产物是普通脚本（不能 import），字段名与 src/index.js 的 v2 配置同形：
+ *   `soft.toolFail{enabled,max}`、`soft.loop{enabled,max}`、`soft.textRepeat{enabled}`、
+ *   `soft.idle{enabled}`。
  */
-/**
- * 空转哨兵「节奏档位」的选项（设置页那个下拉框）。
- *
- * ★ 文案由用户 2026-12-06 逐字定稿；**服务端那一份在 src/idle-guard.js 的 IDLE_RHYTHM_PROFILES**
- *   —— 那才是唯一出处（哨兵就是按那张表跑的）。
- * ★ 为什么这里再写一份（跟 STUCK_INTERRUPT_KINDS 同一个套路）：
- *   客户端产物是**普通脚本**（宿主用 `window.__ModuleLoader__.load(...)` 加载），
- *   **不能带 import / export**（本文件末尾的构建段会直接拒绝带模块语法的源码）。
- *   两边靠这份注释对齐；**test/lane-settings-cards.test.mjs 有一条断言**
- *   钉住「客户端这份与服务端那份逐字相同」（漂了就红）。
- *
- * ★ stops = 这一档**拦不拦**：界面靠它让徽章/小字说实话（「会停」↔「只提醒，不停下」）。
- */
-export const IDLE_RHYTHM_OPTIONS = Object.freeze([
-    // ★★ 2026-12-15 用户拍板：第一个档位改成「第3轮提示，第4轮拦截」
-    //   （服务端那一份在 src/idle-guard.js 的 IDLE_RHYTHM_PROFILES —— 那是唯一出处；
-    //   两份必须**逐字相同**，test/lane-settings-cards.test.mjs 有一条断言钉着）。
-    Object.freeze({ id: 'r3-hint1-stop4', label: '第3轮提示，第4轮拦截', stops: true }),
-    Object.freeze({ id: 'r3-hint2-stop5', label: '第3/4轮提示，第5轮拦截', stops: true }),
-    Object.freeze({ id: 'r4-hint2-stop6', label: '第4/5轮提示，第6轮拦截', stops: true }),
-    Object.freeze({ id: 'r3-hint-every-no-stop', label: '第3轮起每轮提示，不拦截', stops: false }),
-]);
-
-/** 默认档（用户拍板的那一档）：第3/4轮提示，第5轮拦截。 */
-export const IDLE_DEFAULT_RHYTHM_ID = 'r3-hint2-stop5';
-
-export const STUCK_INTERRUPT_KINDS = Object.freeze([
+export const ROUND_CONTROL_SOFT_KINDS = Object.freeze([
     Object.freeze({
         kind: 'toolFail',
         label: '工具连续报同一个错',
-        desc: '同一个工具连续报同一个错，出现这么多次',
+        desc: '同一个工具连续报同一个错到这个次数：只提醒，不拒绝调用、不停轮',
+        hasMax: true,
         min: 3,
         limit: 10,
         max: 6,
@@ -11293,45 +11190,50 @@ export const STUCK_INTERRUPT_KINDS = Object.freeze([
     Object.freeze({
         kind: 'loop',
         label: '循环检测',
-        desc: '「调用 + 结果」连续没新东西，或来回摆动（A→B→A→B）',
+        desc: '参数与结果反复相同或来回摆动（A→B→A→B）：只提醒，不拒绝调用、不停轮',
+        hasMax: true,
         min: 1,
         limit: 6,
         max: 3,
     }),
     Object.freeze({
         kind: 'textRepeat',
-        // ★★ t37：名字里带上「（检测）」—— 这一行是**检测**（几次算重复），
-        //   「要不要提醒」是设置页「插话开关」那张卡里的**提醒开关**（另一个键）。
-        //   两件事都叫「文本重复」⇒ 用户以为关了这行的勾选框就少一句提醒 ⇒ 那是同键两义，必须写清。
-        label: '文本重复（检测）',
-        desc: '输出按固定周期／固定块重复，或换说法反复搜同一件事（这里是检测：几次算重复；要不要提醒，看设置页「插话开关」那张卡）',
-        // ★★★ 2026-11-28（用户拍板）：文本重复的次数下拉改成 **5 个固定档位**
-        //   —— 15 / 30 / 50 / 75 / 100（用户原话「文本重复下拉框改成用15/30/50/75/100这4个」，
-        //   说「4 个」却列了 5 个值，**按列出的 5 个做**）。
-        //   ★ 为什么不跟设计稿（.work/settings-redesign-full.html:319 写的是 3~10）：
-        //     设计稿那版是「连续区间」，但服务端真实跑的是 30（MAX_TEXT_REPEAT_THRESHOLD），
-        //     界面按 3~10 夹取 → 显示的是一个「夹取后卡住的旧值」，
-        //     真实生效值既显示不出、也选不成。**别再照设计稿改回 3~10。**
-        //   ★ `options`（离散档位）与 `min/limit`（连续区间）是两套表达：
-        //     有 `options` 时下拉/夹取一律用它；没有的检测器仍走旧的 min..limit
-        //     （工具连续报同一个错 3~10 / 循环检测 1~6 —— **不许动**）。
+        label: '文本重复提醒',
+        desc: '接近上限前提醒一次、截断后说明原因；只提醒，不拒绝调用、不停轮，硬截断看下面「文本重复」',
+        hasMax: false,
+    }),
+    Object.freeze({
+        kind: 'idle',
+        label: '空转提醒',
+        desc: '连续几轮没有新进展时提醒一次；同一段空转不重复，恢复后重置；只提醒，不拒绝调用、不停轮',
+        hasMax: false,
+    }),
+]);
+
+/**
+ * 「强制打断（会停）」区的清单：v4 之后**只剩文本重复这一项**（唯一会停的检测）。
+ *
+ * ★ 字段 = `hard.textRepeat.{enabled,max}`；次数下拉保留 15 / 30 / 50 / 75 / 100 五档
+ *   （默认 30，与服务端一致）。
+ */
+export const HARD_INTERRUPT_KINDS = Object.freeze([
+    Object.freeze({
+        kind: 'textRepeat',
+        label: '文本重复',
+        desc: '同一段输出连续重复到上限就截断本轮并停下；上面「文本重复提醒」只是它的提前/事后提醒',
         options: [15, 30, 50, 75, 100],
-        // ★ 默认值必须是 options 里的一档（服务端 DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max 同为 30）。
         max: 30,
     }),
 ]);
 
 /**
- * 某个检测器的「可选次数」列表（字符串形式）。
+ * 某个触发器的「可选次数」列表（字符串形式）。
  *
- * ★ 两套表达（2026-11-28 引入 `options` 之后）：
- *   · 有 `options`（离散档位，如文本重复 15/30/50/75/100）→ **直接用它**；
- *   · 没有 `options`（工具连续报同一个错 / 循环检测）→ 走旧的连续区间 `min..limit`。
+ * ★ 两套表达：
+ *   · 有 `options`（离散档位，如强制打断「文本重复」15/30/50/75/100）→ **直接用它**；
+ *   · 没有 `options`（只提醒区的 toolFail 3~10 / loop 1~6）→ 连续区间 `min..limit`。
  *
- * ★ 为什么不把另外两个也改成 options：用户只指定了「文本重复」这一档
- *   （禁令：toolFail / loop 的范围与默认值不许动）。
- *
- * @param {{ min?: number, limit?: number, options?: number[] }} one STUCK_INTERRUPT_KINDS 里的一项。
+ * @param {{ min?: number, limit?: number, options?: number[] }} one ROUND_CONTROL_SOFT_KINDS 或 HARD_INTERRUPT_KINDS 里的一项。
  * @returns {string[]} 可选次数（字符串，便于直接塞进 <option value>）。
  */
 export function stuckInterruptOptionValues(one) {
@@ -11345,13 +11247,13 @@ export function stuckInterruptOptionValues(one) {
 }
 
 /**
- * 这个次数对这个检测器**合不合法**（在可选集合内）。
+ * 这个次数对这个触发器**合不合法**（在可选集合内）。
  *
- * ★ 夹取用（同步回填 / 保存落盘都走它）：合法 → 用它；不合法 → 回落默认值。
+ * ★ 回填 / 保存前校验都走它：合法 → 用它；不合法 → 不采用 / 保存被拦下。
  *   这正是 2026-11-28 那个 bug 的形状 —— 真实值 30 落在旧区间 3~10 之外，
  *   被当成「非法」悄悄夹掉，界面显示的于是个不相干的旧值。
  *
- * @param {{ min?: number, limit?: number, options?: number[] }} one STUCK_INTERRUPT_KINDS 里的一项。
+ * @param {{ min?: number, limit?: number, options?: number[] }} one ROUND_CONTROL_SOFT_KINDS 或 HARD_INTERRUPT_KINDS 里的一项。
  * @param {unknown} value 待判的次数（数字或数字字符串）。
  * @returns {boolean} 合法返回 true。
  */
@@ -11368,12 +11270,13 @@ export function stuckInterruptAcceptsMax(one, value) {
  *   根因：`stuck` 只在插件的 Config schema 里声明过（宿主设置页能渲染），
  *   **本插件自己的面板里一行 UI 都没有** —— 用户在插件里改不到这两个参数。
  *
- * ★★ 2026-11-27（按设计稿收敛 · A 方案纵向堆叠）：本卡现在是**两个 zone** ——
- *   zone 1「软提示」= 只加一句提醒（**不拦**任何动作）；
- *   zone 2「强制打断」= 命中后这一轮直接停下（**会停**）——
- *     三个检测器（工具连续报同一个错 / 循环检测 / 文本重复），
- *     行是**遍历** STUCK_INTERRUPT_KINDS 生成的（加一种只改那张表）。
- *   ★ 原来那张**独立的**「强制打断」卡与「安全闸」卡**整张删掉**了（设计稿里没有）。
+ * ★★ 2026-12-19 v4（两个区，卡头没有总闸）：
+ *   A 区「只提醒（不拦）」= 四行（工具连续报同一个错 / 循环检测 / 文本重复提醒 /
+ *     空转提醒），行是**遍历** ROUND_CONTROL_SOFT_KINDS 生成的，
+ *     对应 v2 配置的 `soft.*`；
+ *   B 区「强制打断（会停）」= **只剩文本重复一行**，行是**遍历** HARD_INTERRUPT_KINDS
+ *     生成的，对应 v2 配置的 `hard.textRepeat`。
+ *   每一行的勾选框就是唯一开关：没有卡头总闸、没有 zone 总闸、没有按类开关、没有空转节奏档。
  *
  * ★ 为什么做成**独立组件**：主面板的钩子是**按顺序**被单测里的假 React 喂状态的
  *   （多挂一个就全错位）。自己的钩子挂自己身上，主面板一个都不多挂。
@@ -11386,18 +11289,26 @@ export function createStuckCardSection(React) {
     // ★ 只用 useState / useEffect：假 React 有这两个（没有 useRef）。
     const { useEffect, useState } = React;
 
+    /** 只提醒区的默认状态（v2 配置默认值的字符串形态；实际值由 state.stuck 回填）。 */
+    const softDefaults = () => ({
+        toolFail: { enabled: true, max: '6' },
+        loop: { enabled: true, max: '3' },
+        textRepeat: { enabled: true },
+        idle: { enabled: true },
+    });
+
     /**
-     * 「强制打断」里**一行**的统一渲染（勾选框 + 名称 + 一行说明 + 右侧下拉框）。
+     * 「轮次控制」里**一行**的统一渲染（勾选框 + 名称 + 一行说明 + 可选阈值下拉）。
      *
-     * ★ 三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）与「空转拦截」**共用这一套**：
+     * ★ 只提醒区四行与强制打断区那一行**共用这一套**：
      *   各写各的 ⇒ 格式必然走样（用户 2026-12-06 原话：「怎么格式跟别的完全不一样啊，要一样才行」）。
-     * ★ 行里**没有**边框卡片、没有徽章、没有多余的标题行 —— 与那三项逐字一致。
+     * ★ 没有阈值下拉的行（文本重复提醒 / 空转提醒）`select` 传 null。
      *
      * @param {{key: string, rowRole: string, label: string, desc: string,
-     *          checkbox?: any, select: any, dimmed?: boolean}} spec 这一行的零件。
+     *          checkbox?: any, select?: any}} spec 这一行的零件。
      * @returns {any} React 元素。
      */
-    function renderInterruptRow(spec) {
+    function renderRoundControlRow(spec) {
         return h('div', {
             key: spec.key,
             'data-role': spec.rowRole,
@@ -11406,7 +11317,6 @@ export function createStuckCardSection(React) {
                 alignItems: 'center',
                 gap: '8px',
                 flexWrap: 'wrap',
-                opacity: spec.dimmed === true ? '0.5' : '1',
             },
         },
             h('label', {
@@ -11444,196 +11354,155 @@ export function createStuckCardSection(React) {
                             color: 'var(--dsw-alias-label-tertiary)',
                         },
                     }, spec.desc))),
-            spec.select);
+            spec.select ?? null);
     }
 
     /**
-     * @param {{stuck?: {threshold?: number, action?: string}}} props 当前配置（服务端给的）。
+     * @param {{stuck?: {version?: number, soft?: object, hard?: object}}} props 当前轮次控制配置（服务端给的 v2）。
      * @returns {any} React 元素。
      */
     function StuckCard(props) {
         const current = props?.stuck && typeof props.stuck === 'object' ? props.stuck : null;
-        // ★ 2026-11-07 用户拍板：跨轮默认 **3**（原来 2 太敏感 —— 子代理内部跑 2 个 turn 很常见）。
-        //
-        // ★★ 2026-11-26（设置页重设计 · A 方案）：设置页从「一坨卡片」改成**三张独立功能卡**。
-        //   本卡（轮次控制）管**跨轮**那一档（enabled / threshold / action）；
-        //   ★ 2026-11-27（按设计稿）：「强制打断」那一档**收进本卡的第二个 zone**
-        //     （三个检测器），不再是一张独立的卡。
-        //
-        // ★ 本卡的开关用**自己的 state 键**（turnEnabled）：设置页三张卡各用各的键，互不共用
-        //   （这也是「三张卡互相独立」在源码级的凭据，见 test/lane-settings-cards.test.mjs）。
-        const [turnEnabled, setTurnEnabled] = useState(true);
-        // ★ 2026-11-27（按设计稿 B2）：原来这里还有 turnThreshold / turnAction 两个 state
-        //   —— 它们服务的「连续几轮算拦截」「拦截后做什么」两个控件已按设计稿删除，
-        //   而后端对 threshold / action 零引用（那两个机制已废弃）。留下 state 只会让
-        //   后来人以为这功能还在，所以连声明一并清掉。
-        const [turnSaveText, setTurnSaveText] = useState('');
-        // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
-        //   ★ 挂在**本卡自己**身上（不占主面板的钩子位 —— 那些是按顺序被单测喂状态的）。
-        const [shortfallThreshold, setShortfallThreshold] = useState('3');
-        // ★★ 2026-11-27（按设计稿收敛）：本卡现在有**两个 zone** ——
-        //   zone 1「软提示」（上面那行，只提醒不拦）
-        //   zone 2「强制打断」（**会停**：命中后这一轮直接停下）
-        //   强制打断的三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）各管各的
-        //   「开不开 + 几次算命中」，行是**遍历** STUCK_INTERRUPT_KINDS 生成的。
-        //   ★ zone 总开关（interruptEnabled）是**这一块的开关**：
-        //   关掉时三个检测器一律按「关」落盘（服务端只有 per-kind 的 enabled，
-        //   没有 zone 级开关 —— 这一层由本卡兜住）。
-        const [interruptEnabled, setInterruptEnabled] = useState(true);
-        const [interruptKinds, setInterruptKinds] = useState(
-            STUCK_INTERRUPT_KINDS.reduce((acc, one) => {
-                acc[one.kind] = { enabled: true, max: String(one.max) };
-                return acc;
-            }, {}),
-        );
-        // ★ 空转哨兵的「节奏档位」（设置页那个下拉框）。
-        //   默认 = 用户拍板的那一档（第3/4轮提示，第5轮拦截）。
-        const [idleRhythm, setIdleRhythm] = useState(IDLE_DEFAULT_RHYTHM_ID);
-        // ★ 空转拦截「自己的开关」（设置页那一行的勾选框）。
-        //   **默认勾上** = 现在的行为，一个字没变（只有用户本人能关）。
-        const [idleEnabled, setIdleOn] = useState(true);
-        // ★ 读回当前生效的档位（服务端那份文件）。
-        //   ★ 读不到 ⇒ **保持默认档**（fail-open：面板照样能用，不挡用户）。
-        useEffect(() => {
-            let cancelled = false;
-            (async () => {
-                try {
-                    const response = await fetch(IDLE_RHYTHM_ROUTE_PATH, { method: 'GET' });
-                    if (!response || response.ok !== true) return;
-                    const payload = await response.json();
-                    if (cancelled) return;
-                    // ★ 空转拦截「自己的开关」：服务端回的那个才是**真正生效**的值（默认开）。
-                    if (typeof payload?.enabled === 'boolean') setIdleOn(payload.enabled);
-                    const id = typeof payload?.rhythm === 'string' ? payload.rhythm : '';
-                    if (id === '') return;
-                    if (IDLE_RHYTHM_OPTIONS.some((one) => one.id === id)) setIdleRhythm(id);
-                } catch {
-     // degrade: ★ 读不到 ⇒ 保持默认档（不抛、不挡界面）。
-                    // ★ 读不到 ⇒ 保持默认档（不抛、不挡界面）。
-                }
-            })();
-            return () => { cancelled = true; };
-        }, []);
+        // ★ 保存反馈（「已保存，下一轮就按新参数判断」/ 失败原因）。
+        const [saveText, setSaveText] = useState('');
+        // ★ A 区「只提醒（不拦）」四行 = 各自独立的 soft.<kind>.enabled（+ 可选 max）。
+        //   ★ 没有卡头总闸：每一行的勾选框就是唯一开关。
+        const [soft, setSoft] = useState(softDefaults());
+        // ★ B 区「强制打断（会停）」只剩文本重复这一行 = hard.textRepeat.{enabled,max}。
+        const [hardTextRepeat, setHardTextRepeat] = useState({ enabled: true, max: '30' });
 
+        // ★ 服务端给的 v2 配置是**生效值** ⇒ 回填到各行（读法与写回完全对称）。
         useEffect(() => {
             if (!current) return;
-            setTurnEnabled(current.enabled !== false);
-            // ★ 2026-11-27（B2）：原来这里还回填 threshold / action 两个 state，
-            //   它们对应的控件已删、后端也不再消费，故一并去掉（连同下面依赖数组两项）。
-            // ★★ 2026-11-26：软提示阈值（服务端给的就是**生效值**；读不到 → 保持默认 3）。
-            //   ★ 2026-11-27：范围收到 **1~5**（设计稿 :301 的下拉就是 1~5）。
-            const shortfallRaw = Number(current.shortfallThreshold);
-            if (Number.isInteger(shortfallRaw) && shortfallRaw >= 1 && shortfallRaw <= 5) {
-                setShortfallThreshold(String(shortfallRaw));
-            }
-            // ★★ 2026-11-27：强制打断的三个检测器（服务端给的就是**生效值**）。
-            //   读法与写回完全对称：`{interrupt:{toolFail:{enabled,max}, ...}}`。
-            const rawInterrupt = current.interrupt && typeof current.interrupt === 'object'
-                ? current.interrupt
+            const rawSoft = current.soft && typeof current.soft === 'object' && !Array.isArray(current.soft)
+                ? current.soft
                 : null;
-            if (rawInterrupt !== null) {
-                // zone 总开关：**有任意一个检测器开着**就算这一块开着
-                //   （服务端只有 per-kind 的 enabled，没有 zone 级开关 —— 这层由本卡兜住）。
-                let anyEnabled = false;
-                for (const one of STUCK_INTERRUPT_KINDS) {
-                    const raw = rawInterrupt[one.kind];
-                    if (raw && typeof raw === 'object' && raw.enabled !== false) anyEnabled = true;
-                }
-                setInterruptEnabled(anyEnabled);
-                setInterruptKinds((prev) => {
+            if (rawSoft !== null) {
+                setSoft((prev) => {
                     const next = { ...prev };
                     let changed = false;
-                    for (const one of STUCK_INTERRUPT_KINDS) {
-                        const raw = rawInterrupt[one.kind];
+                    for (const one of ROUND_CONTROL_SOFT_KINDS) {
+                        const raw = rawSoft[one.kind];
                         if (!raw || typeof raw !== 'object') continue;
                         const entry = { ...(next[one.kind] ?? {}) };
                         if (typeof raw.enabled === 'boolean' && entry.enabled !== raw.enabled) {
                             entry.enabled = raw.enabled;
                             changed = true;
                         }
-                        const max = Number(raw.max);
-                        // ★ 合法判定走 stuckInterruptAcceptsMax：有 options（离散档位）按 options，
-                        //   没有的仍按旧的 min..limit 区间（toolFail / loop 行为不变）。
-                        if (stuckInterruptAcceptsMax(one, max)
-                            && entry.max !== String(max)) {
-                            entry.max = String(max);
-                            changed = true;
+                        if (one.hasMax === true) {
+                            const max = Number(raw.max);
+                            if (stuckInterruptAcceptsMax(one, max) && entry.max !== String(max)) {
+                                entry.max = String(max);
+                                changed = true;
+                            }
                         }
                         next[one.kind] = entry;
                     }
                     return changed ? next : prev;
                 });
             }
-        }, [
-            current?.enabled,
-            current?.shortfallThreshold,
-            current?.interrupt,
-        ]);
+            const rawHard = current.hard && typeof current.hard === 'object'
+                && current.hard.textRepeat && typeof current.hard.textRepeat === 'object'
+                ? current.hard.textRepeat
+                : null;
+            if (rawHard !== null) {
+                setHardTextRepeat((prev) => {
+                    const next = { ...prev };
+                    let changed = false;
+                    if (typeof rawHard.enabled === 'boolean' && next.enabled !== rawHard.enabled) {
+                        next.enabled = rawHard.enabled;
+                        changed = true;
+                    }
+                    const max = Number(rawHard.max);
+                    if (stuckInterruptAcceptsMax(HARD_INTERRUPT_KINDS[0], max) && next.max !== String(max)) {
+                        next.max = String(max);
+                        changed = true;
+                    }
+                    return changed ? next : prev;
+                });
+            }
+        }, [current?.soft, current?.hard]);
 
-        // ★★ 2026-11-26（设置页三张卡）：本卡**只写自己那几个字段**
-        //   （enabled / threshold / action / shortfall）—— 服务端对没传的字段是「沿用现值」，
-        //   所以改这张卡**不会动到**别的卡的字段（各卡互不影响）。
+        // ★ 保存：只提交 v2 的 `soft` / `hard`（省略字段服务端沿用现值；
+        //   这里全量提交本卡的四 + 一行，旧卡头/zone 总闸、`interrupt`、`idleRhythm`/`idleEnabled` 一律不发）。
         const save = async () => {
-            // ★ 2026-11-27（B2）：原来这里先校验 turnThreshold（1~10），
-            //   那个下拉已按设计稿删除、值恒为默认，校验永远走不到，故去掉。
-            // ★★ 2026-11-26：软提示阈值（**只提醒，不拦**）—— 要是 1~5 的整数（设计稿 :301）。
-            const shortfallValue = Number(shortfallThreshold);
-            if (!Number.isInteger(shortfallValue) || shortfallValue < 1 || shortfallValue > 5) {
-                setTurnSaveText('软提示的次数要选 1~5 之间');
+            const softPayload = {};
+            for (const one of ROUND_CONTROL_SOFT_KINDS) {
+                const entry = soft[one.kind] ?? {};
+                const out = { enabled: entry.enabled !== false };
+                if (one.hasMax === true) {
+                    const max = Number(entry.max);
+                    if (!stuckInterruptAcceptsMax(one, max)) {
+                        setSaveText('阈值不在可选范围内，未保存');
+                        return;
+                    }
+                    out.max = max;
+                }
+                softPayload[one.kind] = out;
+            }
+            const hardKind = HARD_INTERRUPT_KINDS[0];
+            const hardMax = Number(hardTextRepeat.max);
+            if (!stuckInterruptAcceptsMax(hardKind, hardMax)) {
+                setSaveText('文本重复的次数要选 15 / 30 / 50 / 75 / 100');
                 return;
             }
-            // ★★ 2026-11-27：强制打断的三个检测器 → 一并写进 `interrupt`
-            //   （服务端 updateStuckConfig / readStuckOverride / writeStuckOverride 三层都认它）。
-            //   ★ zone 总开关关掉时，三个检测器一律按「关」落盘（服务端没有 zone 级开关）。
-            const interruptPayload = {};
-            for (const one of STUCK_INTERRUPT_KINDS) {
-                const entry = interruptKinds[one.kind] ?? {};
-                const max = Number(entry.max);
-                interruptPayload[one.kind] = {
-                    enabled: interruptEnabled && entry.enabled !== false,
-                    // ★ 合法判定走 stuckInterruptAcceptsMax（有 options 判 options，没有的按 min..limit）。
-                    max: stuckInterruptAcceptsMax(one, max) ? max : one.max,
-                };
-            }
-            setTurnSaveText('保存中…');
+            const hardPayload = {
+                textRepeat: { enabled: hardTextRepeat.enabled !== false, max: hardMax },
+            };
+            setSaveText('保存中…');
             try {
                 const response = await fetch(STUCK_CONFIG_ROUTE_PATH, {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({
-                        enabled: turnEnabled,
-                        // ★ 2026-11-27（B2）：threshold / action 两个字段不再提交 ——
-                        //   它们对应的控件已按设计稿删除，服务端也不消费这两个值。
-                        // ★ 软提示阈值 → 存进 `shortfall.threshold`（与服务端配置 schema 同一形状）。
-                        shortfall: { threshold: shortfallValue },
-                        // ★ 强制打断的三个检测器（形状与服务端配置 schema 一致）。
-                        interrupt: interruptPayload,
-                        // ★ 空转哨兵的节奏档位（服务端写进空转哨兵自己的文件 ⇒ 哨兵下一轮就用新的）。
-                        idleRhythm,
-                        // ★ 空转拦截「自己的开关」：**总闸 AND 自己**（两层都要开才生效）。
-                        //   总闸（强制打断）关掉 ⇒ 这一项也不生效（与另外三项同一口径）。
-                        idleEnabled: interruptEnabled && idleEnabled,
-                    }),
+                    body: JSON.stringify({ soft: softPayload, hard: hardPayload }),
                 });
                 if (!response || response.ok !== true) {
-                    setTurnSaveText('保存失败（服务端拒绝了，多半是值不合法）');
+                    setSaveText('保存失败（服务端拒绝了，多半是值不合法）');
                     return;
                 }
-                // ★ 回读服务端确认的档位（拿它更新界面 ⇒ 显示的就是**真的生效**的那一档）。
+                // ★ 回读服务端确认的完整 v2（拿它更新界面 ⇒ 显示的就是**真的生效**的那一份）。
                 try {
                     const payload = await response.json();
-                    const saved = typeof payload?.idleRhythm === 'string' ? payload.idleRhythm : '';
-                    if (saved !== '' && IDLE_RHYTHM_OPTIONS.some((one) => one.id === saved)) {
-                        setIdleRhythm(saved);
+                    const savedSoft = payload?.stuck?.soft
+                        && typeof payload.stuck.soft === 'object'
+                        && !Array.isArray(payload.stuck.soft)
+                        ? payload.stuck.soft
+                        : null;
+                    if (savedSoft !== null) {
+                        setSoft((prev) => {
+                            const next = { ...prev };
+                            for (const one of ROUND_CONTROL_SOFT_KINDS) {
+                                const raw = savedSoft[one.kind];
+                                if (!raw || typeof raw !== 'object') continue;
+                                const entry = { ...(next[one.kind] ?? {}) };
+                                if (typeof raw.enabled === 'boolean') entry.enabled = raw.enabled;
+                                if (one.hasMax === true && stuckInterruptAcceptsMax(one, Number(raw.max))) {
+                                    entry.max = String(Number(raw.max));
+                                }
+                                next[one.kind] = entry;
+                            }
+                            return next;
+                        });
+                    }
+                    const savedHard = payload?.stuck?.hard?.textRepeat;
+                    if (savedHard && typeof savedHard === 'object') {
+                        setHardTextRepeat((prev) => {
+                            const next = { ...prev };
+                            if (typeof savedHard.enabled === 'boolean') next.enabled = savedHard.enabled;
+                            if (stuckInterruptAcceptsMax(HARD_INTERRUPT_KINDS[0], Number(savedHard.max))) {
+                                next.max = String(Number(savedHard.max));
+                            }
+                            return next;
+                        });
                     }
                 } catch {
      // degrade: ★ 回读失败不影响「已经保存成功」这件事（文件已经写进去了）。
                     // ★ 回读失败不影响「已经保存成功」这件事（文件已经写进去了）。
                 }
-                setTurnSaveText('已保存，下一轮就按新参数判断');
+                setSaveText('已保存，下一轮就按新参数判断');
             } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                setTurnSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
+                setSaveText(`保存失败：${String(error?.message ?? error).slice(0, 80)}`);
             }
         };
 
@@ -11652,10 +11521,17 @@ export function createStuckCardSection(React) {
             fontSize: '13px',
             lineHeight: '18px',
         };
-        // ★ 2026-11-26：这张卡上的**三个下拉等宽**（用户确认过的细节）——
-        //   「连续几轮算拦截」/「软提示阈值」/「拦截后做什么」共用同一个固定宽度。
-        //   ★ **不许用定位写法**（本仓硬约束：排版只靠 flex，不靠定位）。
-        const selectWidth = '160px';
+        // ★ 本卡上的阈值下拉**等宽**（沿用旧样式；不许用定位写法，排版只靠 flex）。
+        const selectWidth = '110px';
+        const badgeStyle = {
+            fontSize: '11px',
+            lineHeight: '16px',
+            padding: '1px 6px',
+            borderRadius: '999px',
+            border: '1px solid var(--dsw-alias-border-l2)',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            color: 'var(--dsw-alias-label-tertiary)',
+        };
 
         return h('div', {
             'data-role': 'stuck-card',
@@ -11671,11 +11547,7 @@ export function createStuckCardSection(React) {
                 minWidth: '0',
             },
         },
-            // ★ 2026-11-07 用户要求：「这两个功能的开关要位置保持一致，都放在功能名字的右侧」
-            //   +「是否开启的这个状态就没必要留了，因为我看开关就知道了」。
-            //   → 标题与开关同一行（开关靠右），**不再显示「开启/关闭」字样**（勾选框本身看得懂）。
-            // ★★ 2026-11-26（设置页三张卡 · A 方案）：开关就放在卡片标题右侧，
-            //   「启用」两个字去掉（原型已确认的细节①）。
+            // ★ 卡头只有标题：没有总闸 / 多余勾选（每一行自己的勾选框就是唯一开关）。
             h('div', {
                 style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
             },
@@ -11687,123 +11559,70 @@ export function createStuckCardSection(React) {
                         lineHeight: '20px',
                         color: 'var(--dsw-alias-label-primary)',
                     },
-                }, '轮次控制'),
-                h('label', {
-                    style: {
-                        marginLeft: 'auto',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        cursor: 'pointer',
-                        fontSize: '12px',
-                        color: 'var(--dsw-alias-label-secondary)',
-                        userSelect: 'none',
-                    },
-                },
-                    h('input', {
-                        id: 'gb-stuck-enabled',
-                        'data-role': 'stuck-enabled',
-                        type: 'checkbox',
-                        checked: turnEnabled,
-                        onChange: (event) => setTurnEnabled(event?.target?.checked === true),
-                    }))),
-            // ★★ task-176：空转拦截**被关掉**时，在卡片顶部挂一句（别让用户以为它还在跑）。
-            //   ★ 判据 = 这一项**自己**的开关（`idleEnabled`），不是那个总闸。
-            idleEnabled
-                ? null
-                : h('div', {
-                    'data-role': 'stuck-idle-disabled-note',
-                    style: {
-                        fontSize: '12px',
-                        lineHeight: '18px',
-                        color: 'var(--dsw-alias-state-warn-primary)',
-                    },
-                }, '空转拦截当前是关的'),
+                }, '轮次控制')),
             h('div', { style: labelStyle },
-                '同一个问题反复没进展就触发「拦截」。'),
-            // ── zone 1 · 软提示（**只提醒，不拦**）──────────────────────────────
-            //   ★ 2026-11-27（按设计稿 :296-303）：分区标题**自己一行**
-            //     （「软提示」+「不拦」），下面一行副标题，再下面才是数据行 + 说明。
-            //   ★ 与上面的「拦截」是**两件事**（交接文档：「轮次控制跟强制打断是 2 个功能」）：
-            //     拦截 = 真的停下来；软提示 = 只提醒一句，**不拦**。
+                '同一个问题反复没进展时只发提醒；只有文本重复到上限会截断并停下。'),
+            // ── A 区 · 只提醒（不拦）────────────────────────────────────────
+            //   四行同样式（复选框 + 名称 + 一行说明 + 可选阈值下拉），行是遍历
+            //   ROUND_CONTROL_SOFT_KINDS 生成的。
             h('div', {
-                'data-role': 'stuck-shortfall-zone-title',
+                'data-role': 'round-control-soft-zone-title',
                 style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
             },
                 h('span', {
                     style: { ...labelStyle, fontWeight: '600', color: 'var(--dsw-alias-label-primary)' },
-                }, '软提示'),
+                }, '只提醒（不拦）'),
                 // ★ 明确标「不拦」—— 用户一眼能分清「提醒」与「拦截」。
                 h('span', {
-                    'data-role': 'stuck-shortfall-badge',
-                    style: {
-                        fontSize: '11px',
-                        lineHeight: '16px',
-                        padding: '1px 6px',
-                        borderRadius: '999px',
-                        border: '1px solid var(--dsw-alias-border-l2)',
-                        background: 'var(--dsw-alias-bg-layer-1)',
-                        color: 'var(--dsw-alias-label-tertiary)',
-                    },
+                    'data-role': 'round-control-soft-badge',
+                    style: badgeStyle,
                 }, '不拦')),
             h('div', {
-                'data-role': 'stuck-shortfall-subtitle',
+                'data-role': 'round-control-soft-subtitle',
                 style: { ...labelStyle },
-            }, '只加一句提醒，不阻止任何动作'),
-            h('div', {
-                'data-role': 'stuck-shortfall-row',
-                style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
-            },
-                h('div', {
-                    style: {
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '2px',
-                        flex: '1 1 auto',
-                        minWidth: '0',
-                    },
-                },
-                    h('label', { style: labelStyle, for: 'gb-stuck-shortfall-threshold' }, '用户驳回几次后提醒'),
-                    h('span', {
-                        'data-role': 'stuck-shortfall-hint',
-                        style: {
-                            fontSize: '12px',
-                            lineHeight: '18px',
-                            color: 'var(--dsw-alias-label-tertiary)',
+            }, '只加一句提醒，不拒绝调用、不停轮'),
+            ...ROUND_CONTROL_SOFT_KINDS.map((one) => {
+                const entry = soft[one.kind] ?? {};
+                const kindEnabled = entry.enabled !== false;
+                return renderRoundControlRow({
+                    key: one.kind,
+                    rowRole: `soft-${one.kind}-row`,
+                    label: one.label,
+                    desc: one.desc,
+                    checkbox: h('input', {
+                        'data-role': `soft-${one.kind}-enabled`,
+                        type: 'checkbox',
+                        checked: kindEnabled,
+                        onChange: (event) => setSoft((prev) => ({
+                            ...prev,
+                            [one.kind]: {
+                                ...(prev[one.kind] ?? {}),
+                                enabled: event?.target?.checked === true,
+                            },
+                        })),
+                    }),
+                    select: one.hasMax === true
+                        ? h('select', {
+                            'data-role': `soft-${one.kind}-max`,
+                            value: String(entry.max ?? one.max),
+                            // ★ 没勾选时次数下拉置灰（这一行的开关不生效，改次数也没意义）。
+                            disabled: !kindEnabled,
+                            onChange: (event) => setSoft((prev) => ({
+                                ...prev,
+                                [one.kind]: {
+                                    ...(prev[one.kind] ?? {}),
+                                    max: String(event?.target?.value ?? ''),
+                                },
+                            })),
+                            style: { ...inputStyle, width: selectWidth },
                         },
-                    }, '由抽取模型判断，不靠关键词')),
-                h('select', {
-                    id: 'gb-stuck-shortfall-threshold',
-                    'data-role': 'stuck-shortfall-threshold',
-                    value: shortfallThreshold,
-                    onChange: (event) => setShortfallThreshold(String(event?.target?.value ?? '')),
-                    style: { ...inputStyle, width: selectWidth },
-                },
-                    ...Array.from({ length: 5 }, (_, index) => String(index + 1)).map((value) =>
-                        h('option', { key: value, value }, `${value} 次`)))),
-            h('div', {
-                'data-role': 'stuck-shortfall-note',
-                style: {
-                    fontSize: '11px',
-                    lineHeight: '16px',
-                    color: 'var(--dsw-alias-label-tertiary)',
-                },
-            }, '只是提示，不拦任何动作。每次用户发话，先用「抽取模型」判断这条是不是在表达不满／驳回——比关键词准（「还是老样子」这种没关键词的也认得出），代价是每次多一次小模型调用。达到次数后只在对话里加一句提醒。'),
-            // ★ 2026-11-27（按设计稿 B2）：原来这里还有「连续几轮算拦截」下拉和
-            //   「拦截后做什么」三选一 —— 那两个机制已废弃（后端对 threshold/action
-            //   零引用），连同标签、外壳 div 一并删净，不留悬空小标题。
-            // ★ 2026-11-07 用户原话：「这个有点太长了，看能不能把细节显示在下方，
-            //   就是3个选项的直接都解释下，也就是框内就写调研后执行」。
-            //   → 下拉里只留短标签，三个选项的细节统一列在下面。
-            // ── zone 2 · 强制打断（**会停**：命中后这一轮直接停下）────────────────
-            //   ★ 2026-11-27（按设计稿 :307-320）：这一块**原来是一张独立的卡**
-            //     （已删），现在收进「轮次控制」卡里当第二个 zone。
-            //   ★ 三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）的行是**遍历**
-            //     STUCK_INTERRUPT_KINDS 生成的 —— 以后加第四种检测器只改那张表。
-            //     三个检测器的标识分别是：
-            //       stuck-interrupt-toolFail-enabled / -max
-            //       stuck-interrupt-loop-enabled / -max
-            //       stuck-interrupt-textRepeat-enabled / -max
+                            ...stuckInterruptOptionValues(one)
+                                .map((value) => h('option', { key: value, value }, `${value} 次`)))
+                        : null,
+                });
+            }),
+            // ── B 区 · 强制打断（会停）──────────────────────────────────────
+            //   v4 之后只剩「文本重复」一行（唯一会停的检测）。
             h('div', {
                 'data-role': 'stuck-interrupt-zone-title',
                 style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: '0' },
@@ -11814,128 +11633,44 @@ export function createStuckCardSection(React) {
                 // ★ 明确标「会停」—— 用户一眼能分清「只提醒」与「真的停下」。
                 h('span', {
                     'data-role': 'stuck-interrupt-badge',
-                    style: {
-                        fontSize: '11px',
-                        lineHeight: '16px',
-                        padding: '1px 6px',
-                        borderRadius: '999px',
-                        border: '1px solid var(--dsw-alias-border-l2)',
-                        background: 'var(--dsw-alias-bg-layer-1)',
-                        color: 'var(--dsw-alias-label-tertiary)',
-                    },
-                }, '会停'),
-                h('label', {
-                    style: {
-                        marginLeft: 'auto',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                        cursor: 'pointer',
-                        fontSize: '12px',
-                        color: 'var(--dsw-alias-label-secondary)',
-                        userSelect: 'none',
-                    },
-                },
-                    h('input', {
-                        id: 'gb-stuck-interrupt-enabled',
-                        'data-role': 'stuck-interrupt-enabled',
-                        type: 'checkbox',
-                        checked: interruptEnabled,
-                        onChange: (event) => setInterruptEnabled(event?.target?.checked === true),
-                    }),
-                    // ★★ task-176：这个复选框原来**一个字都没有** ⇒ 用户看不出它管什么。
-                    //   补一行小字（总闸关掉 ⇒ 下面四项全部不生效）。
-                    h('span', {
-                        'data-role': 'stuck-interrupt-master-hint',
-                        style: {
-                            fontSize: '11px',
-                            lineHeight: '16px',
-                            color: 'var(--dsw-alias-label-tertiary)',
-                        },
-                    }, '总闸：关掉后下面四项全部不生效'))),
+                    style: badgeStyle,
+                }, '会停')),
             h('div', {
                 'data-role': 'stuck-interrupt-subtitle',
                 style: { ...labelStyle },
-            }, '命中后这一轮直接停下，不是提醒'),
-            // ★★★ 2026-12-06（用户验收不通过 ⇒ 这一项改成与另外三项**完全一样**的行）：
-            //   原来它是**带边框的卡片**（自己的标题 + 「会停」徽章 + 自己的小字 + 单独一行的标签），
-            //   与同组另外三项格式完全不一样（用户原话：「怎么格式跟别的完全不一样啊，要一样才行」）。
-            //   现在它就是**第四行**（见下面 renderInterruptRow）：勾选框 + 名称「空转拦截」
-            //   + **一行**说明 + 右侧下拉框，同组、受同一个总闸控制。
-            //   ★ 档位选项与默认档**一个字都没动**（2026-12-06 用户拍板的那一档）。
-            // ── 三个检测器（勾选框 + 次数下拉）──────────────────────────────────
-            ...STUCK_INTERRUPT_KINDS.map((one) => {
-                const entry = interruptKinds[one.kind] ?? {};
-                const kindEnabled = entry.enabled !== false;
-                return renderInterruptRow({
-                    key: one.kind,
-                    rowRole: `stuck-interrupt-${one.kind}-row`,
+            }, '命中后这一轮直接停下（截断输出流）'),
+            ...HARD_INTERRUPT_KINDS.map((one) => {
+                const kindEnabled = hardTextRepeat.enabled !== false;
+                return renderRoundControlRow({
+                    key: `hard-${one.kind}`,
+                    rowRole: `hard-${one.kind}-row`,
                     label: one.label,
                     desc: one.desc,
-                    dimmed: !interruptEnabled,
                     checkbox: h('input', {
-                        'data-role': `stuck-interrupt-${one.kind}-enabled`,
+                        'data-role': `hard-${one.kind}-enabled`,
                         type: 'checkbox',
                         checked: kindEnabled,
-                        disabled: !interruptEnabled,
-                        onChange: (event) => setInterruptKinds((prev) => ({
+                        onChange: (event) => setHardTextRepeat((prev) => ({
                             ...prev,
-                            [one.kind]: {
-                                ...(prev[one.kind] ?? {}),
-                                enabled: event?.target?.checked === true,
-                            },
+                            enabled: event?.target?.checked === true,
                         })),
                     }),
                     select: h('select', {
-                        'data-role': `stuck-interrupt-${one.kind}-max`,
-                        value: String(entry.max ?? one.max),
-                        // ★ 没勾选时次数下拉置灰（与总开关关掉时其它行变淡同一套路）。
-                        disabled: !interruptEnabled || !kindEnabled,
-                        onChange: (event) => setInterruptKinds((prev) => ({
+                        'data-role': `hard-${one.kind}-max`,
+                        value: String(hardTextRepeat.max ?? one.max),
+                        // ★ 没勾选时次数下拉置灰（与只提醒区同一套路）。
+                        disabled: !kindEnabled,
+                        onChange: (event) => setHardTextRepeat((prev) => ({
                             ...prev,
-                            [one.kind]: {
-                                ...(prev[one.kind] ?? {}),
-                                max: String(event?.target?.value ?? ''),
-                            },
+                            max: String(event?.target?.value ?? ''),
                         })),
-                        style: { ...inputStyle, width: '110px' },
+                        style: { ...inputStyle, width: selectWidth },
                     },
-                        // ★ 下拉的档位来源：有 options（离散档位）直接用它，
-                        //   没有的仍按旧的 min..limit 连续生成（toolFail / loop 不变）。
+                        // ★ 档位 = 15 / 30 / 50 / 75 / 100 五档（stuckInterruptOptionValues 读 options）。
                         ...stuckInterruptOptionValues(one)
                             .map((value) => h('option', { key: value, value }, `${value} 次`))),
-                    });
+                });
             }),
-            // ── 空转拦截（**第四行**：与上面三项同一套行结构、同一组、受同一个总闸控制）──
-            //   ★ 名称：用户 2026-12-06 拍板「叫空转拦截吧」（设置页里**只**改这一项的显示名）。
-            //   ★ 勾选框绑的是**真开关**（哨兵自己那份配置里的 enabled ⇒ 下一轮真读到）。
-            renderInterruptRow({
-                key: 'idle',
-                rowRole: 'stuck-interrupt-idle-row',
-                label: '空转拦截',
-                desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。',
-                dimmed: !interruptEnabled,
-                checkbox: h('input', {
-                    'data-role': 'stuck-interrupt-idle-enabled',
-                    type: 'checkbox',
-                    checked: idleEnabled,
-                    // ★ 总闸关掉时这一行**不能**单独改（与另外三项同一套路）。
-                    disabled: !interruptEnabled,
-                    onChange: (event) => setIdleOn(event?.target?.checked === true),
-                }),
-                select: h('select', {
-                    id: 'gb-stuck-idle-rhythm',
-                    'data-role': 'stuck-idle-rhythm',
-                    value: idleRhythm,
-                    // ★ 没勾选时（或总闸关掉时）下拉置灰 —— 与另外三项同一套路。
-                    disabled: !interruptEnabled || !idleEnabled,
-                    onChange: (event) => setIdleRhythm(String(event?.target?.value ?? '')),
-                    style: { ...inputStyle, width: '220px' },
-                },
-                    // ★ 选项文案按轮次写清楚（服务端那份是唯一出处，这里是手写副本）。
-                    ...IDLE_RHYTHM_OPTIONS.map((one) =>
-                        h('option', { key: one.id, value: one.id }, one.label))),
-                }),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
                 h('button', {
                     type: 'button',
@@ -11953,7 +11688,7 @@ export function createStuckCardSection(React) {
                         cursor: 'pointer',
                     },
                 }, '保存'),
-                turnSaveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, turnSaveText)));
+                saveText === '' ? null : h('span', { 'data-role': 'stuck-save-text', style: labelStyle }, saveText)));
     }
 
     return StuckCard;
@@ -15877,43 +15612,30 @@ export const INJECTION_TOGGLES_ROUTE_PATH = 'api/dsh-goal-contract/injection-tog
  * @type {ReadonlyArray<string>}
  */
 export const INJECTION_TOGGLE_KEYS = Object.freeze([
-    'repeat-correction',
-    'repeat-soft',
-    'idle-guard',
-    'round-control',
+    // ★★ 2026-12-19 v4：只剩六个**事件类**插话开关（与服务端 rules.js
+    //   `INJECTION_TOGGLE_CLASSES` 逐字同序）。轮次控制/文本重复/空转等不再有按类开关 ——
+    //   统一由「轮次控制」卡里每个触发器自己的 soft.* / hard.* 开关控制。
     'subagent-interrupt',
-    'session-status-line',
     'recall',
     'closing-list',
-    'detector-notice',
-    'unhandled-message',
-    'task-notice',
-    'pending-question',
     'milestone-reminder',
     'goal-create-reminder',
-    // ★★ 2026-12-19（方案模块 4）：「待用户决定提醒」—— 与上面 milestone / goal-create 同属插话开关（事件类）。
     'goal-ask-followup',
 ]);
 
 /**
- * 设置页那两张开关卡的**内容清单**（事件类 / 安全提醒类）。
+ * 设置页的开关卡内容清单（v4 之后**只剩「插话开关（事件类）」一张卡、六行**）。
  *
- * ★ 口径（施工总纲 §5.5 + 用户已批准的 v5-preview 样稿）：
- *   · **插话开关（事件类）** —— 管「机器什么时候会往对话里插话」；
- *     关掉只是少插话，**不影响判定**。
- *   · **安全提醒（这两项只影响提醒）** —— 按类开关**只管注入（提醒）**：
- *     真门点是 `src/index.js` 里那几处 `className: 'idle-guard'` / `'round-control'`
- *     （**都在 `injectWithAudit` 上**）；**判定与停轮不查开关**
- *     （`disarmNativeGoal` 那两处不查）⇒ 关掉只是**少那句提醒**，
- *     **卡住照样会被拦下来**。
- *     ★ 所以这里**不许**写「关掉就没有拦截」「关掉后卡住不再自动拦」这类**假话**
- *     （t40 审查 F1：那句与同一张卡里另一句互斥）—— 一张卡里只留**一句**真话。
- * ★ 每一类一个开关、**独立管**（关掉哪一类就只少哪一类）。
- * ★ 页面上**只出现人话名**（代码类名只在注入审计那一页的小字里出现）。
- * ★ ★★ **开关表里的每一类都要出现在这两张卡上**（总纲 §5.5「设置页给每一类一个开关」）：
- *   少一类 ⇒ 审计日志里那一类用户就关不掉。
+ * ★ 口径（2026-12-19 v4）：插话开关只管「机器什么时候会往对话里插话」；
+ *   关掉只是少插话，**不影响判定**；每一类独立管，只有你能改，模型侧没有开关。
+ * ★ 旧「安全提醒」卡（idle-guard / round-control 两行）**整张删掉**：轮次控制与空转的提醒
+ *   现在统一由「轮次控制」卡里每个触发器自己的 `soft.*` 开关控制（唯一开关，不再有第二层）。
+ * ★ 退休的类（repeat-correction / repeat-soft / detector-notice / unhandled-message /
+ *   session-status-line / pending-question / task-notice）不再出现在按类开关里。
+ * ★ 每一类一个开关、独立管；页面上只出现人话名。
+ * ★ 开关表里的每一类都要出现在这张卡上（六类 ↔ 六行，不多不少）。
  *
- * @type {ReadonlyArray<{id: string, title: string, note: string, footNote?: string, rows: ReadonlyArray<{key: string, label: string, hint: string}>}>}
+ * @type {ReadonlyArray<{id: string, title: string, note: string, rows: ReadonlyArray<{key: string, label: string, hint: string}>}>}
  */
 export const INJECTION_TOGGLE_CARDS = Object.freeze([
     Object.freeze({
@@ -15922,9 +15644,9 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
         note: '管的是「机器什么时候会往对话里插话」。关掉只是少插话，不影响判定；每一类独立管。这些开关只有你能改，模型侧没有开关。',
         rows: Object.freeze([
             Object.freeze({
-                key: 'session-status-line',
-                label: '会话开始状态行',
-                hint: '开会话时插一行：目标、进度、下一步。关掉就没有那一行。',
+                key: 'subagent-interrupt',
+                label: '子代理被打断提示',
+                hint: '子代理被打断时告诉你一声。关掉就不告诉你。',
             }),
             Object.freeze({
                 key: 'recall',
@@ -15935,41 +15657,6 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
                 key: 'closing-list',
                 label: '收尾清单',
                 hint: '收尾时列一遍清单和没销的备忘。关掉就没有那一段。',
-            }),
-            Object.freeze({
-                key: 'repeat-correction',
-                label: '文本重复纠偏（提醒）',
-                hint: '同一段话重复时提醒一次。关掉只是不提醒；「强制打断」里的检测照旧按它自己的次数走。',
-            }),
-            Object.freeze({
-                key: 'repeat-soft',
-                label: '文本重复软提醒',
-                hint: '重复但还不算严重时轻提醒一句。关掉就没有这一句。',
-            }),
-            Object.freeze({
-                key: 'subagent-interrupt',
-                label: '子代理被打断提示',
-                hint: '子代理被打断时告诉你一声。关掉就不告诉你。',
-            }),
-            Object.freeze({
-                key: 'unhandled-message',
-                label: '未处理消息提醒',
-                hint: '你这一轮没处理用户说的话时提醒你。关掉就不提醒。',
-            }),
-            Object.freeze({
-                key: 'detector-notice',
-                label: '检测器提醒',
-                hint: '检测器发现空转之类的情况时提醒你。关掉就不提醒。',
-            }),
-            Object.freeze({
-                key: 'task-notice',
-                label: '任务通知',
-                hint: '写锁释放等任务状态变化的通知。关掉就不通知。',
-            }),
-            Object.freeze({
-                key: 'pending-question',
-                label: '待答问题陪伴提醒',
-                hint: '有挂起的问题等你回答时提醒你。关掉就不提醒。',
             }),
             Object.freeze({
                 key: 'milestone-reminder',
@@ -15988,47 +15675,18 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
             }),
         ]),
     }),
-    Object.freeze({
-        id: 'safety',
-        // ★★★ t45（t40 审查 F1/F2 返修）：标题与说明改成**与实际两行一致**的真话。
-        //   真门点（src/index.js）：`className: 'idle-guard'` / `'round-control'`
-        //   **只在 `injectWithAudit` 里**（注入点）；`disarmNativeGoal` 那两处**不查开关**
-        //   ⇒ 这两个开关**只管提醒**，管不了「拦不拦」「停不停」。
-        //   ★ 所以标题**不叫「安全拦截」**（那会让人以为关掉就没人拦了），
-        //   说明里也**不许**再出现「关掉就没有的那份保护」这句假话。
-        title: '安全提醒（这两项只影响提醒）',
-        note: '这两项只管「要不要提醒」：关掉只是少那句提醒，判定与停轮照旧 —— 卡住照样会被拦下来。',
-        rows: Object.freeze([
-            Object.freeze({
-                key: 'idle-guard',
-                label: '空转暂停提示',
-                hint: '关掉只是不再提醒；空转的判定与停轮照旧，卡住照样会被拦下来。',
-            }),
-            Object.freeze({
-                key: 'round-control',
-                label: '轮次控制提醒',
-                hint: '关掉只是不再提醒；轮次控制的判定照旧。',
-            }),
-        ]),
-        // ★ 那三道硬闸（路径越界拦截 / 危险命令拦截 / 契约闸）**不是注入**，
-        //   也不在按类开关那张表里 ⇒ **不给它们做假开关**（总纲：给不存在的类别一个开关是骗人）。
-        //   这里只把名字写清楚，让用户知道「这三道闸不归上面这两项管」。
-        footNote: '路径越界拦截 / 危险命令拦截 / 契约闸：固定闸，不提供开关（模型侧也没有开关）—— 不归上面这两项管。',
-    }),
 ]);
 
 /**
- * 设置页**底部**那一句（与样稿逐字一致）：检测器只有用户能关，模型侧没有开关。
+ * 设置页**底部**那一句（真实口径）：轮次控制与自动续跑只有你能关，模型侧没有开关。
  *
- * ★ 为什么页面底部有这一句：设置页里跟「判定/拦截」有关的**开关都在「轮次控制」那张卡**
- *   （空转拦截、轮次上限、自动续跑）⇒ 这一句是给整页一个总口径。
- *   ★★ t41：原来这里写着「检测器卡里已经有一句」—— 那张可切判定档位的卡随老判定下架删掉了
- *   ⇒ 现在这句**只在页面底部**出现（不删：它说的是**仍然在用**的能力）。
+ * ★ 为什么页面底部有这一句：设置页里跟「轮次控制」有关的开关都在「轮次控制」那张卡，
+ *   自动续跑也只有用户能开关 ⇒ 这一句是给整页一个总口径。
  * ★ **≤80 字**（总纲 §5.3 的既定口径）⇒ 不是噪音。
  *
  * @type {string}
  */
-export const SETTINGS_DETECTOR_NOTE = '检测器（轮次控制 / 自动续跑 / 空转拦截）只有你能关；模型侧没有开关。';
+export const SETTINGS_DETECTOR_NOTE = '轮次控制与自动续跑只有你能关；模型侧没有开关。';
 
 /**
  * 某个类现在**开着没有**（读侧容错：形状不对 ⇒ 按默认「开着」）。
@@ -16380,7 +16038,6 @@ export function buildClientArtifact(sourceText) {
     const DEBT_INLINE_VALUES = {
         DEBT_ERROR_CONTENT_EMPTY,
         DEBT_ERROR_EVIDENCE_REQUIRED,
-        DEBT_LOCK_SHELL_BYPASS_NOTE,
     };
     const withDebtsInlined = withoutBuildSection.replace(
         /^import\s*\{([^}]*)\}\s*from\s*'\.\/debts\.js';\s*$/gmu,

@@ -177,31 +177,6 @@ async function idleTurn(handlers, session, quote) {
 }
 
 // ══ ① 默认 active：新检测注入、老捕获不注入 ═══════════════════════════════
-test('① 默认 active：模型没处理那句话 ⇒ 下一轮注入【未处理的消息】', async () => {
-    const mounted = mount();
-    try {
-        const session = sessionOf('s-wire-active-1');
-        const sessionId = 's-wire-active-1';
-
-        // 第一轮：用户说了句话，模型什么都没干（没有工具、没有正文）。
-        await idleTurn(mounted.handlers, session, '帮我把周报发给张三');
-
-        // 第二轮：应该看到新检测器的提醒。
-        const next = await mounted.handlers.get('agent/pre-step')(session, async () => ({
-            messages: [injectedMessage('<goal_round> Objective: 继续')],
-        }));
-        const notices = sentinelMessages(next);
-        assert.equal(notices.length, 1, `★★ active 下必须注入 1 条新检测提醒（实际 ${notices.length}）`);
-        assert.ok(notices[0].includes('帮我把周报发给张三'), `★★ 提醒里要列出是哪句话：${notices[0]}`);
-
-        // ★ 而且**老捕获提醒这一轮一条都不许出**（注入权唯一）。
-        assert.equal(captureMessages(next).length, 0, '★★ active 下老捕获提醒不许注入');
-        assert.equal(sessionId, 's-wire-active-1');
-    } finally {
-        mounted.cleanup();
-    }
-});
-
 test('① 反证：模型有正文回答 ⇒ 不算没处理，不提醒', async () => {
     const mounted = mount();
     try {
@@ -281,29 +256,6 @@ test('① 账本增量：模型这一轮只判了一条验收条目（kind=accep
 });
 
 // ══ ② t34：老判定已下架 ⇒ 只有一套判定（没有「只写审计不注入」那一档）═══
-test('② t34：同样的「没处理」场景 ⇒ 新检测**照旧注入**（没有「只写审计」那一档）', async () => {
-    const mounted = mount();
-    try {
-        const session = sessionOf('s-wire-legacy-1');
-        await idleTurn(mounted.handlers, session, '帮我把周报发给张三');
-
-        const next = await mounted.handlers.get('agent/pre-step')(session, async () => ({
-            messages: [injectedMessage('<goal_round> Objective: 继续')],
-        }));
-        assert.equal(sentinelMessages(next).length, 1, '★★ 只有一套判定 ⇒ 照旧注入');
-
-        // ★ 审计照写（字段里不再有 mode —— 没有档位可言）。
-        const audit = (await readAudit(mounted.dir));
-        const messageLines = audit.filter((line) => line.kind === 'message');
-        assert.ok(messageLines.length >= 1, '★ 也要留审计');
-        assert.equal('mode' in messageLines[messageLines.length - 1], false, '★★ 审计行里不再有 mode 字段');
-        assert.equal(messageLines[messageLines.length - 1].action, 'inject', '提醒真的注入了 ⇒ action=inject');
-    } finally {
-        mounted.cleanup();
-    }
-});
-
-// ══ ③ turn-stopping 每轮写审计（message + idle 两行）══════════════════════
 test('③ 每轮 turn-stopping 都写审计：message / idle 各一行，字段齐全', async () => {
     const mounted = mount();
     try {
@@ -430,72 +382,6 @@ test('④ 终态：里程碑全部完成 ⇒ 判 terminal，不判空转、不�
 });
 
 // ══ ⑤ 既有功能回归（真跑既有用例）════════════════════════════════════════
-test('⑤ 回归：等你拍板 / native goal / stuck / shortfall 四份既有用例仍全绿', () => {
-    const root = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
-    const files = [
-        'test/ledger-waiting-human.test.mjs',
-        // ★★★ t35：老判定（legacy）已下架 ⇒ `auto-check.test.mjs`（自动核对 = 老引擎的判据之一）随老引擎一起删。
-        'test/native-complete-gate.test.mjs',
-        'test/stuck-wiring.test.mjs',
-        'test/shortfall-wiring.test.mjs',
-    ];
-    for (const file of files) {
-        const target = path.join(root, file);
-        assert.ok(fs.existsSync(target), `用例文件必须存在：${file}`);
-        let output = '';
-        try {
-            // ★ 真跑（同步）：退出码非 0 会抛，被下面接住并把输出带出来。
-            //   ★ 传**绝对路径** + 显式 cwd：相对路径在两处都不稳（Windows 上尤其）。
-            output = execFileSync(process.execPath, ['--test', target], {
-                cwd: root,
-                encoding: 'utf8',
-                stdio: ['ignore', 'pipe', 'pipe'],
-                timeout: 180000,
-            });
-        } catch (error) {
-            const detail = `${error?.stdout ?? ''}\n${error?.stderr ?? ''}`.trim();
-            assert.fail(`★ 回归用例红了：${file}（退出码 ${error?.status ?? '?'}）\n${detail.slice(-1500)}`);
-        }
-        // ★ 退出码 0 = 这份用例没有失败项（execFileSync 在非 0 时会抛，上面已经接住）。
-        //   这里再核一次「文件里真的有用例」（防止有人把用例整段删空、留个空文件也算绿）。
-        const body = fs.readFileSync(target, 'utf8');
-        assert.match(body, /\btest\s*\(/, `★ ${file} 里必须真的有用例：\n${body.slice(-400)}`);
-        assert.ok(output.length >= 0, '（输出已在上面的失败分支里透传）');
-    }
-});
-
-// ══ ⑥ 注入唯一性：同一模型步最多一条提醒 ═════════════════════════════════
-test('⑥ 注入唯一性：一轮 pre-step 里注入的 system 消息不超过 1 条（新老不同时插）', async () => {
-    const mounted = mount();
-    try {
-        const session = sessionOf('s-wire-unique-1');
-        await idleTurn(mounted.handlers, session, '帮我把周报发给张三');
-        const next = await mounted.handlers.get('agent/pre-step')(session, async () => ({
-            messages: [injectedMessage('<goal_round> Objective: 继续')],
-        }));
-        const injected = (next?.messages ?? [])
-            .filter((one) => String(one?.source?.kind ?? '') === 'system')
-            .map(messageText)
-            // ★ 排除与本条无关的短唤起（首句引导 / 汇报格式 / 承诺申报等），
-            //   这里只关心「提醒类」——它们都以【开头。
-            .filter((text) => text.startsWith('【'));
-        assert.equal(
-            injected.filter((text) => text.startsWith('【未处理的消息】') || text.startsWith('【捕获】')).length,
-            1,
-            `★★ 提醒类注入必须恰好 1 条（实际：${JSON.stringify(injected)}）`,
-        );
-    } finally {
-        mounted.cleanup();
-    }
-});
-
-// ══ ⑦ 面板/排障要用的读数 ═══════════════════════════════════════════════
-// ══ ⑨ t84 F1：验收完成按**账本 accept 记录**算 ⇒ 下一回合能判 terminal ══════
-//
-// ★ 病根（t63 真机实测）：验收完成只记在**账本的 accept 记录**上
-//   （`accept.checked = true`），**契约的 acceptance 条目上没有 `done` 标志**
-//   ⇒ 接线只读 `one.done` ⇒ 喂给判定内核的 milestones 永远 `done=false`
-//   ⇒ 层2「终态」在真机上**永远不触发**（实测：验收真的通过了，idle 行仍是 not-idle）。
 test('⑨ F1：账本里 accept 通过（契约条目上没有 done）⇒ 下一回合判 terminal/层2', async () => {
     const mounted = mount();
     try {
@@ -580,97 +466,6 @@ test('⑩ F4：turn-stopping 一返回，审计就在盘上（`at` = 回合结�
 });
 
 // ══ ⑪ t84 F3：用户打断的那一轮 ⇒ 下一回合开始前补记（审计 + 消息状态）═══════
-test('⑪ F3：打断的那一轮在下一回合开始前补记（审计里出现那一轮 + 提醒被注入）', async () => {
-    const mounted = mount();
-    try {
-        const sessionId = 's-wire-interrupt-1';
-        const session = sessionOf(sessionId);
-
-        // ── 回合 1：用户发话，模型还没干完就被打断（**没有** turn-stopping）。
-        await mounted.handlers.get('agent/pre-step')(session, async () => ({
-            messages: [humanMessage('帮我把周报发给张三')],
-        }));
-        assert.equal((await readAudit(mounted.dir)).length, 0, '★ 打断的那一轮此刻还没有审计（宿主没发 turn-stopping）');
-
-        // ── 回合 2：用户又发话了 ⇒ 上一轮被打断 ⇒ 这一轮开始前补记。
-        const next = await mounted.handlers.get('agent/pre-step')(session, async () => ({
-            messages: [humanMessage('算了，先做别的')],
-        }));
-        const notices = sentinelMessages(next);
-        assert.equal(notices.length, 1, '★ 打断的那一轮必须出提醒（实际 ' + notices.length + ' 条）');
-        assert.ok(notices[0].includes('帮我把周报发给张三'), '★ 提醒里要列哪句话没处理：' + notices[0]);
-
-        const audit = (await readAudit(mounted.dir));
-        // ★ 假宿主没给回合号 ⇒ 两轮的 turnNo 都是 0 ⇒ 按「补记的那两行在最前面」认。
-        assert.equal(audit.length, 2, '★ 被打断的那一轮必须补记两行审计（实际 ' + audit.length + ' 行）');
-        assert.equal(audit[0].interrupted, true, '★ 补记的行要标出「这是补记的」');
-        assert.match(String(audit[0].reason ?? ''), /打断/, '★ 理由里要写明这一轮是被打断的：' + audit[0].reason);
-        // ★ 消息状态也要有那一轮（模型一声不吭 ⇒ 该进消息状态）。
-        const stateFile = path.join(mounted.dir, 'sentinel', 'messages', sessionId + '.jsonl');
-        assert.ok(fs.existsSync(stateFile), '★ 消息状态文件要有这一轮');
-        const states = fs.readFileSync(stateFile, 'utf8').split('\n').filter((line) => line.trim() !== '').map((line) => JSON.parse(line));
-        assert.ok(
-            states.some((one) => String(one?.quote ?? '').includes('帮我把周报发给张三')),
-            '★ 消息状态里要有那句没处理的话（实际：' + JSON.stringify(states) + '）',
-        );
-    } finally {
-        mounted.cleanup();
-    }
-});
-
-test('⑧ t34：接线成果仍在：老判定下架了，但**新判定那条线一根汗毛都没少**', () => {
-    const indexSrc = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-    const routeSrc = fs.readFileSync(new URL('../src/state-route.js', import.meta.url), 'utf8');
-
-    // ① 运行层接线还在（老判定下架 ≠ 把新判定拆了）。
-    assert.match(indexSrc, /createDetectRuntime/, '★★ 运行层导入不能被删');
-    assert.match(indexSrc, /runSentinelTurnEnd/, '★★ 回合收尾那一段还在');
-    assert.match(indexSrc, /handleSentinelIdleStop/, '★★ 空转拦截的动作段还在');
-    assert.match(indexSrc, /sentinelNoticePending/, '★★ 待注入队列还在');
-
-    // ② 老判定下架：模式开关 / 切模式路由 / 控制器注册 / 回调**一个都不许留**。
-    for (const gone of [
-        'applySentinelMode',
-        'readSentinelMode',
-        'setSentinelController',
-        'onSentinelModeChanged',
-        'canLegacyInject',
-        'sentinelMode',
-        'DETECT_MODE_ACTIVE',
-        'DETECT_MODE_LEGACY',
-        'INJECT_SOURCE_LEGACY',
-    ]) {
-        assert.equal(indexSrc.includes(gone), false, `★★ src/index.js 里不许再有「${gone}」`);
-    }
-    for (const gone of [
-        'export const SENTINEL_ROUTE_PATH',
-        'export function readSentinelMode',
-        'export function writeSentinelMode',
-        'export function readSentinelState',
-        'export function setSentinelController',
-        'SENTINEL_MODE_ACTIVE',
-        'SENTINEL_MODE_LEGACY',
-        'SENTINEL_MODES',
-    ]) {
-        assert.equal(routeSrc.includes(gone), false, `★★ src/state-route.js 里不许再有「${gone}」`);
-    }
-
-    // ③ 注入唯一性还在（谁先谁占，后来者让路）。
-    assert.match(indexSrc, /canInjectThisStep/, '★★ 步级注入锁还在');
-    assert.match(indexSrc, /canInjectWaitingNotice/, '★★ 「等你拍板」那条的注入门还在');
-    assert.match(indexSrc, /noteInjection\(sessionId, INJECT_SOURCE_WAITING_HUMAN\)/, '★★ 注入前必须先问回合级门');
-    assert.match(indexSrc, /WAITING_HUMAN_STOP_MESSAGE/, '★★ 「等你拍板」那条豁免还在（老功能保留）');
-    assert.match(indexSrc, /className: 'idle-guard'/, '★★ 「等你拍板」提示的注入出口还在');
-
-    // ④ 本轮修的账本增量游标：按**序号**（ordinal）而不是 `revision`。
-    const deltaStart = indexSrc.indexOf('const readSentinelLedgerDelta = async (sessionId) => {');
-    assert.ok(deltaStart > 0, '★★ 账本增量那一段还在');
-    const deltaBlock = indexSrc.slice(deltaStart, indexSrc.indexOf('const flattenSentinelMilestones', deltaStart));
-    assert.match(deltaBlock, /ledger\.numberedHistory\(/, '★★ 账本增量必须按序号读（revision 当游标会判不出证据 ③④⑤）');
-    assert.doesNotMatch(deltaBlock, /ledger\.history\(/, '★★ 不要再用 history(limit) 当增量来源（会被截断）');
-    assert.doesNotMatch(deltaBlock, /ledger\.(append|amend|declare|write)\s*\(/, '★★ 新检测器不许写老账本');
-});
-
 test('⑦ 新检测器写出来的文件全在 sentinel/ 子目录（不碰老账本目录）', async () => {
     const mounted = mount();
     try {

@@ -67,16 +67,12 @@ import {
   DECISION_COORDINATION_ALLOWED,
   DECISION_DEGRADED_ALLOWED,
   DECISION_SUFFIX_MATCH_ALLOWED,
-  DEFAULT_SHORTFALL_SEEN_LIMIT,
   GUARD_DECISIONS_LOG_NAME,
   RULE_ALLOW_SUFFIX_MATCH,
-  SHORTFALL_SEEN_FILE_NAME,
   applyErrorLogPath,
   guardDecisionsLogPath,
   readGuardDecisions,
-  readShortfallSeen,
   writeGuardDecision,
-  writeShortfallSeen,
 } from '../src/index.js';
 // ★★ t79：判定记录改成**异步**写（唯一写入口 appendBoundedLine）⇒
 //   「写完马上读同一个文件」必须先 await flushBoundedAppends()，否则读到 0 行。
@@ -2169,98 +2165,4 @@ test('★★ 单一真相：原生目标工具的判定只有一处（路由闸�
     assert.equal(isNativeGoalTool(null), false, '★ 拿不到工具名 → 不是原生目标工具');
 });
 
-// ── t100：softfall 去重清单（shortfall-seen.json）加上限 ─────────────────────
-
-test('★★★ t100：`shortfall-seen.json` 默认上限 2000 条（可配置）', () => {
-    assert.equal(DEFAULT_SHORTFALL_SEEN_LIMIT, 2000, '★★ 默认最多保留 2000 条');
-    assert.equal(SHORTFALL_SEEN_FILE_NAME, 'shortfall-seen.json', '★ 文件名不许改（老文件还要能读）');
-});
-
-test('★★★ t100：塞超上限 ⇒ 条数 == 上限，且**最后一条是刚加的那条**（丢最老，不丢新）', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-trim-'));
-    try {
-        const limit = 5;
-        const all = [];
-        for (let i = 0; i < 12; i += 1) all.push(`原话-${i}`);
-        // ★ 一次写 12 条、上限 5 ⇒ 只留最后 5 条（原话-7 … 原话-11）。
-        assert.equal(writeShortfallSeen(dir, all, { limit }), true, '★ 写成功要返回 true');
-
-        const file = path.join(dir, SHORTFALL_SEEN_FILE_NAME);
-        const items = JSON.parse(fs.readFileSync(file, 'utf8'));
-        assert.equal(items.length, limit, '★★ 文件里条数 == 上限（实际 ' + items.length + '）');
-        assert.equal(items[items.length - 1], '原话-11', '★★ 最后一条必须是刚加的那条（绝不许丢新条目）');
-        assert.equal(items[0], '原话-7', '★★ 丢的是最老的（头部），保留的是最近的');
-        assert.ok(!items.includes('原话-0'), '★★ 最老的那条必须被丢掉');
-        // ★ 读回来也是同样的 5 条。
-        const seen = readShortfallSeen(dir);
-        assert.equal(seen.size, limit, '★ 读侧读回来同样只有上限条数');
-        assert.ok(seen.has('原话-11'), '★ 刚加的那条读得回来');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★★ t100：刚好等于上限 ⇒ 一条都不丢', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-eq-'));
-    try {
-        const limit = 5;
-        const all = ['a', 'b', 'c', 'd', 'e'];
-        writeShortfallSeen(dir, all, { limit });
-        const items = JSON.parse(fs.readFileSync(path.join(dir, SHORTFALL_SEEN_FILE_NAME), 'utf8'));
-        assert.deepEqual(items, all, '★ 等于上限不许裁（边界不许误伤）');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★ t100：被丢掉的旧原话再次出现 ⇒ 重新判一次（不崩、也不会永久刷屏）', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-again-'));
-    try {
-        // ★ 先按上限 2 写一批，让「旧原话」被挤掉。
-        writeShortfallSeen(dir, ['旧原话', '中间', '最新'], { limit: 2 });
-        const seen = readShortfallSeen(dir);
-        assert.equal(seen.has('旧原话'), false, '★ 旧原话确实被挤掉了（前提）');
-        // ★ 被挤掉之后它再出现：会重新判一次（代价可接受），但**写入后又会进入清单**，
-        //   所以下一轮再出现就不会再判 —— 不会永久重复刷屏。
-        seen.add('旧原话');
-        assert.equal(writeShortfallSeen(dir, seen, { limit: 2 }), true, '★ 重新写进去不许抛');
-        const after = readShortfallSeen(dir);
-        assert.equal(after.has('旧原话'), true, '★★ 再次出现后会重新进入清单 ⇒ 下一次不再重复判（不会永久刷屏）');
-        assert.equal(after.size, 2, '★ 条数仍在上限内');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★ t100：读侧既有容错不许改松（坏内容 / 非数组 ⇒ 当空、绝不抛）', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-bad-'));
-    try {
-        const file = path.join(dir, SHORTFALL_SEEN_FILE_NAME);
-        for (const bad of ['{ 不是 JSON', '"字符串不是数组"', '{"a":1}', 'null', '']) {
-            fs.writeFileSync(file, bad, 'utf8');
-            const seen = readShortfallSeen(dir);
-            assert.equal(seen.size, 0, '★ 坏内容必须当空处理（绝不许抛）：' + JSON.stringify(bad));
-        }
-        // ★ 数组里混着非字符串 / 空串 ⇒ 只收有效的那几条（既有口径不变）。
-        fs.writeFileSync(file, JSON.stringify(['有效', '', '  ', 42, null, '  也有效  ']), 'utf8');
-        const mixed = readShortfallSeen(dir);
-        assert.equal(mixed.size, 2, '★ 只收非空字符串（trim 后）：' + [...mixed].join(','));
-        assert.ok(mixed.has('也有效'), '★ trim 后收进来');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★ t100：写侧写不进去只返回 false、绝不抛（既有承诺不变）', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-t100-fail-'));
-    try {
-        // 用一个**文件**占住目标路径 ⇒ 写不进去。
-        const blocker = path.join(dir, 'blocker');
-        fs.writeFileSync(blocker, '不是目录', 'utf8');
-        const ok = writeShortfallSeen(path.join(blocker, 'nested'), ['a'], { limit: 5 });
-        assert.equal(ok, false, '★ 写失败只返回 false');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
+// ── t100 的 shortfall-seen 去重清单已随旧 shortfall 整套删除（2026-12-19 v4 用户口径）；旧读写/上限导出不再存在。

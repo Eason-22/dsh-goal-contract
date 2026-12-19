@@ -80,7 +80,6 @@ import './client-boot.test.mjs';
 //   否则验收命令 `node --test plugins/dsh-goal-contract/test/` 跑不到它。
 import './client-v5-panel.test.mjs';
 // ★★ v5（0.5.0）/ t37：设置页按 v5-preview 重排（插话开关 / 安全拦截两张全宽卡 + 每卡保存）。
-import './client-settings-toggles.test.mjs';
 import './debts.test.mjs';
 import './debts-query.test.mjs';
 // ★★ t39（2026-11-28 真机事故）：「异常提醒」越界 → goal_debts 整只工具报废（70 个会话）。
@@ -131,16 +130,13 @@ import './sessionlog.test.mjs';
 // t98：多帧 zstd 会话日志必须逐帧读全（Node 某些版本只解第一帧 ⇒ 统计恒 0 条 ⇒ 假结论）。
 import './sessionlog-frames.test.mjs';
 // 卡住闸（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
-import './stuck.test.mjs';
 // 卡住闸的端到端接线（纯逻辑单测证明不了「事件接对了没有」）。
-import './stuck-wiring.test.mjs';
 // ★ 契约第⑥条**行为实测**（2026-11-07 验收员点名要的）：
 //   欠账没清就每 3 轮反复提醒（方案 C），清空后停止 —— 真的跑 7 轮看注入几次。
 import './reminder.test.mjs';
 // 动作轨迹采集（2026-11-07 用户拍板「先采数据」）：证明工具调用真的落进账本。
 import './action-trace.test.mjs';
 // 「同一动作反复重试」判据（第⑩条第二种）：拿真实账本数据当回归样本。
-import './repetition.test.mjs';
 // P0-1 / P0-2 的验收测试（欠账带 id、临时文件实时核对）。
 import './debt-id.test.mjs';
 import './temp-file-gone.test.mjs';
@@ -186,7 +182,6 @@ import './inject-message-id.test.mjs';
 // ★★ t51：欠账评分与 P0/P1/P2 档位（未结清列表按轻重排）。
 import './debt-priority.test.mjs';
 // ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知 + shell 绕过如实标注）。
-import './lock-conflict.test.mjs';
 // ★★★ t150/t154：原来这里有「合并闸 / 占用看板 / 提示文案」那组用例的引用注释 ——
 //   占用看板已整套删除（登记、提示、读侧都删了），那组用例随机制一起下线；
 //   写锁的用例仍在上面（lock-conflict），它测的是「持有者还在不在」，与占用无关。
@@ -312,15 +307,12 @@ import './goal-sync-progress.test.mjs';
 // ★ task-31：三个工具 description 的「判据 + 正例/反例」文案钉住（goal_amend / goal_route / goal_accept）。
 import './tool-descriptions.test.mjs';
 // ★ lane-settings-cards：设置页三张独立功能卡（安全闸 / 轮次控制 / 强制打断）——源码守卫 + 渲染取证。
-import './lane-settings-cards.test.mjs';
 // ★ task-44：二审卡片里「控件在，但当前状态下不能用」的两种情形 ——
 //   思考强度不支持时**禁用占位**（不许静默消失）+ 轮数在代码核对模式下**置灰并说明**。
 import './settings-disabled-states.test.mjs';
 // ★ task-40：文本重复的次数下拉改成 15/30/50/75/100 五档离散值 —— 可选集合自洽 + 服务端上限 ≥ 100。
-import './stuck-interrupt-options.test.mjs';
 // ★ task-42：服务端**保存路由** parseInterruptPatch 的「按 kind 取上限」—— textRepeat 能存 100，
 //   且 toolFail/loop 的上限没被顺手放大。
-import './state-route-interrupt-upper.test.mjs';
 // ★ lane-c1：goal_accept 的「可照抄的证据模板」——三种形态的**真字段名** + 分隔符禁令 + 一次只标一条。
 import './lane-c1-accept-template.test.mjs';
 // ★ lane-evidence-template：goal_accept 的**完整可照抄模板**（命令/文件/数组 + 三条禁令）落参数 schema + 工具 description 码点守门。
@@ -330,15 +322,12 @@ import './lane-acceptance-encode.test.mjs';
 // ★ lane-b：三个轮次检测器的纯函数（工具连续失败 / 循环 / 文本重复 + 用户驳回分档）。
 //   ★ 由主代理统一登记 —— 并行车道各自新增测试文件时必须在这里登记，否则全量报
 //     「测试文件未被 index.js 引用」的 uncaughtException（看起来像崩溃，实际只是漏登记）。
-import './lane-b-detectors.test.mjs';
 // ★ 强制打断两个检测器（工具连续失败 / 循环检测）的**纯逻辑**零件（record / judge / reset）—— 15 条用例。
 import './interrupt.test.mjs';
 // ★ 强制打断**接进运行时**（post-execute 记录 → pre-execute 拦截 → 文案）—— 8 条端到端用例（含 5 组对照组）。
-import './interrupt-wiring.test.mjs';
 // ★★ 2026-12-19 失败判定扩大修复：报错正文/签名归一化、空正文未知、拒绝回执身份、写落地口径、设置行/横幅/dist 文案守卫。
 import './round-control-fail-fix.test.mjs';
 // ★ 强制打断第三个检测器「文本重复」：纯函数判据 + 真打断接线（session/event → agent.cancel）—— 16 条用例。
-import './text-repeat.test.mjs';
 // ★ lane-ui2：「修改目标 / 修改里程碑」编辑区**只许内联**的源码守卫（浮层 / portal / 会话容器全禁）。
 import './lane-ui2-popover.test.mjs';
 // ★ lane-ui3：「目标契约」面板里验收条 + 里程碑**不许渲染两遍**（卡片内一份、卡片外不许重播）。
@@ -374,10 +363,8 @@ import './reviewer-budget.test.mjs';
 import './sync-goal-lifecycle.test.mjs';
 // ★ 2026-12-19 迁移：旧独立失败计数器已退场；lane-fail-counter 改为测唯一还活着的 toolFail 计数器
 //   （旧导出零残留 + 只读白名单 + 阈值 3/6/10 + 会话/工具隔离 + 按 kind 清零 + 同错连续口径）。
-import './lane-fail-counter.test.mjs';
 // ★ 2026-12-19 迁移：lane-fail-wire 改为走真实 apply 钩子的 toolFail 接线对照
 //   （同错 6 次拦 / 异错不拦 / 拒绝回执不喂计数 / 退出码非 0 不触发 / 只读白名单 / 开关关掉无旧文案拦截）。
-import './lane-fail-wire.test.mjs';
 
 // ★ lane-milestone-count：面板上的「勾」与底下那个数字必须是同一个数（2026-11-26 用户报障）—— 6 条用例。
 import './lane-milestone-count.test.mjs';
@@ -385,22 +372,17 @@ import './lane-milestone-count.test.mjs';
 import './lane-queue-visible.test.mjs';
 
 // ★ shortfall：轮次控制 · 软提示的判定内核（自我验收标记 / 用户驳回分级 / 次数计数 / 三段文案，纯函数零件、尚未接线）—— 19 条用例。
-import './shortfall.test.mjs';
 // ★ shortfall-wiring：把上面那个内核**接进 pre-step**（模型自认 / 用户驳回 / 达阈值 + 防重复 + 待判队列）—— 11 条行为级用例（含真跑 pre-step 的端到端三条）。
-import './shortfall-wiring.test.mjs';
 // ★ shortfall-model：软提示接上**抽取模型**的语义判断（批量 JSON 判定 + 异步流水线 + 队列上限）—— 6 条行为级用例（全用假 llm 桩，不发真请求）。
-import './shortfall-model.test.mjs';
 
 // ★ acceptance-replace-guard：**canonical milestones 入口**上的验收替换闸（替换掉已勾的条目 ⇒ 拒绝；没有问句卡的 confirmReplace ⇒ 仍拒绝；有卡 ⇒ 放行 + acceptance-replaced 留痕；没勾的条目照旧放行；整份重抄不许抹掉已挣到的勾）—— 5 条用例。
 import './acceptance-replace-guard.test.mjs';
 
 // ★ injection-zero（v5 / P3-3）：注入清理（每回合固定注入 = 0 + 状态行 + 收尾清单 + 审计 + 按类开关）—— 6 条用例。
-import './injection-zero.test.mjs';
 // ★ log-bounded（v5 / P3-3 / t62）：探针降噪 + 追加型日志封顶轮转（探针不写 stderr + 路径跟 stateDir +
 //   10MB×3 轮转 + 注入审计同一 helper + 写侧非阻塞 + 读侧 200 行口径照旧）—— 9 条用例。
 import './log-bounded.test.mjs';
 // ★ injection-toggle（v5 / P3-3 / t41）：按类开关 + 注入审计的**回归**（六个死开关逐个可关 + 注入条数与审计行数一一对应 + 状态行只在第一轮 + 开关写回通道 + 类名一一对应）—— 16 条用例。
-import './injection-toggle.test.mjs';
 // ★ recall-events（v5 / P2-2）：按线索召回（五类事件 + ≤3 条×80 字 + surfaced 去重 + 零线索零注入）—— 8 条用例。
 import './recall-events.test.mjs';
 // ★ lane-panel-render-real：「目标契约」面板的**真实账本渲染守卫**（假 React 抓不到的那类）+ 错误边界守卫 —— 5 条用例。
@@ -421,7 +403,6 @@ import './projection.test.mjs';
 
 import './idle-guard.test.mjs';
 // ★★★ t35：老判定（legacy）复辟必红（老引擎导出/活代码/模块都不许再回来；留下的产品能力不许被误删）。
-import './idle-guard-legacy-retired.test.mjs';
 
 // ★★ 2026-12-04：自建提问卡（goal_ask / 待答清单 / 答案 steer 回填）+ 架构优化这一批新增的 6 份用例。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
@@ -483,7 +464,6 @@ import './t244-receipt-truth.test.mjs';
 //   「空转就停」必须**真的 disarm**（以前新检测器没有 stop 分支 ⇒ 整条路不可达）。
 //   两条都带「改坏必红」用例（把接线掐掉 ⇒ 对应用例当场变红）。
 import './t245-data-cleanup.test.mjs';
-import './t245-idle-stop.test.mjs';
 // ★★ 2026-12-06：会话事件那条链换掉之后（不再往会话日志写自定义事件）：
 //   ① 「待答结算」落插件自己的状态文件：**一个会话一份**（pending-settle/<会话id>.json）
 //      + readPendingEntries 合并 + 清理（会话目录不在了才删）+ 文件名安全 + answer 不截断（24 条用例）。
@@ -517,7 +497,6 @@ import './interrupt-notify-onboarding.test.mjs';
 // ★★ task-176：客户端那八件事（引导浮窗 / 设置页横幅与提示 / 铃铛说明 / 红条按会话过滤）—— 14 条用例。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './client-onboarding-hints.test.mjs';
-import './idle-anomaly-registration.test.mjs';
 // ★★ task-177：首次引导卡**从「目标契约」面板搬到输入框上方那一行** —— 8 条用例
 //   （面板里不再渲染它 / dock 行里渲染它 / 两个按钮都写「已看过」/ 面板没挂载时给人话路径提示
 //     / 面板挂着时走面板那个动作 / 不挡干活 / 没有新增插槽注册 / 判据来自状态路由）。
@@ -553,8 +532,6 @@ import './sentinel-activity.test.mjs';
 import './sentinel-message-state.test.mjs';
 import './sentinel-accept-precheck.test.mjs';
 import './sentinel-idle-v2.test.mjs';
-import './sentinel-runtime.test.mjs';
-import './sentinel-injection-gate.test.mjs';
 // ★★★ t34：老判定（legacy）下架 —— 旧配置自动迁到新判定（幂等 + 不读坏 + 判别力）。
 //   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
 import './sentinel-legacy-migration.test.mjs';
@@ -612,7 +589,6 @@ import './idle-subagent-waiting.test.mjs';
 //   补记时也读取运行中子代理数（同一来源/超时/树根限制）+ 对照（running=0/读取失败仍判空转、
 //   正常收尾等待保持、非树根不采用、未处理消息提醒不被吞、懒读取对照、旧调用形状兼容）。
 //   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
-import './idle-backfill-running-subagent.test.mjs';
 
 // ── 2026-12-17 简化目标契约 + 里程碑更新提醒（t2 / t3 / t4）新增用例登记 ─────
 //   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
@@ -666,6 +642,18 @@ for (const name of OPTIONAL_CASES) {
 }
 
 // ── 防复发自检：目录里的每份用例都必须被本垫片引用 ─────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-12-19 注入整改 v4：新行为/设置/白名单守卫
+// ═══════════════════════════════════════════════════════════════════════════
+import './injection-v4-soft-core.test.mjs';
+import './injection-v4-index.test.mjs';
+import './injection-v4-settings.test.mjs';
+
+// ★★★ 2026-12-19 v4 新增守卫：
+import './sentinel-audit-resilience.test.mjs';
+// ★★★ 2026-12-19 v4 白名单/行为守卫：
+import './injection-v4-whitelist.test.mjs';
+import './injection-v4-behavior.test.mjs';
 const SHIM_SOURCE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
 /**

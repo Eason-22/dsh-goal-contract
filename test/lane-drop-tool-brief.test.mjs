@@ -55,36 +55,16 @@ test('★ 删干净③：src/index.js 里不再有「【上一轮工具失败简
   );
 });
 
-test('★ 对照组：简报**通道**（pendingBriefs）该留的还在 —— 写锁释放通知仍走它', () => {
-  // ★ 为什么留：pendingBriefs 是**通用**的「下一轮要注入的一段正文」通道，
-  //   除了已删除的失败摘要，**写锁已释放通知（t54）**还往同一个 Map 里写。
-  //   所以这次只删「失败摘要这一路」，通道与读/写/清三处接线全部保留。
-  assert.match(
-    INDEX_SRC,
-    /const pendingBriefs = new Map\(\);/u,
-    '★ pendingBriefs 通道本身必须留着（写锁释放通知还在用它）',
-  );
-  // 写：写锁释放通知写进通道（t54）—— 这条**不能**跟着删。
-  assert.match(
-    INDEX_SRC,
-    /pendingBriefs\.set\(target/u,
-    '★ 写锁释放通知仍写进 pendingBriefs（这一路必须保留）',
-  );
-  // 读 + 清：pre-step 取出来注入一次，注入过就清掉。
-  assert.match(
-    INDEX_SRC,
-    /pendingBriefs\.get\(sessionId\)/u,
-    '★ pre-step 仍从 pendingBriefs 取内容',
-  );
-  assert.match(
-    INDEX_SRC,
-    /pendingBriefs\.delete\(sessionId\)/u,
-    '★ 注入一次后仍会清掉 pendingBriefs（不重复注入）',
-  );
-  // 反过来核对：被删的**只是失败摘要那一路**（它曾在这里写 sessionId + brief）。
-  assert.equal(
-    /pendingBriefs\.set\(sessionId,\s*brief\)/u.test(INDEX_SRC),
-    false,
-    '★ 失败摘要写进 pendingBriefs 的那一路必须已经删掉',
-  );
+test('★ 2026-12-19 v4：pendingBriefs 通道连同写锁释放通知一起退场（旧写锁残项清干净）', () => {
+  // ★ v4 之前这里留过「通道还在，因为写锁释放通知还用它」的对照组；
+  //   v4 把写锁整套删除后，pendingBriefs 已无任何消费者与生产者，整条通道随之删除。
+  for (const gone of [/const pendingBriefs = new Map\(\);/u, /pendingBriefs\.set\(/u, /pendingBriefs\.get\(/u, /pendingBriefs\.delete\(/u]) {
+    assert.doesNotMatch(INDEX_SRC, gone, '★ pendingBriefs 通道已删：' + gone);
+  }
+  assert.equal(/(?:写锁已释放|写锁冲突|lock-release|write-lock)/u.test(INDEX_SRC), false, '★ 旧写锁通知文案不再残留在 index.js');
+  // source guard 看「删干净」时不受注释误导：旧工具失败简报的字面量在活代码里不存在。
+  const live = INDEX_SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+  for (const gone of ['buildToolFailureBrief', '【上一轮工具失败简报】', 'pendingBriefs', 'sweepWriteLocks', 'acquireWriteLock']) {
+    assert.equal(live.includes(gone), false, '★ 活代码不得残留：' + gone);
+  }
 });

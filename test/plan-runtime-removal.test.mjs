@@ -67,10 +67,12 @@ test('T-A5 index / rules 不再导出执行方案 / 文档 / 清理相关函数�
         assert.equal(Object.prototype.hasOwnProperty.call(rules, name), false, `★ rules 不再导出 ${name}`);
     }
     // 仍保留的既有导出还在（避免误伤）。
-    for (const name of ['apply', 'injectWithAudit', 'buildSessionStatusLine', 'injectWithAudit']) {
+    for (const name of ['apply', 'injectWithAudit']) {
         assert.ok(name in index || name in rules, `★ 既有导出 ${name} 仍在`);
     }
-    assert.equal(typeof rules.buildSessionStatusLine, 'function');
+    // ★ 2026-12-19 v4：会话开始状态行注入已随旧注入通道整套删除（buildSessionStatusLine / SESSION_STATUS_LINE_MAX 不再存在）。
+    assert.equal(Object.hasOwn(rules, 'buildSessionStatusLine'), false, 'v4：buildSessionStatusLine 已随状态行注入退场');
+    assert.equal(Object.hasOwn(rules, 'SESSION_STATUS_LINE_MAX'), false, 'v4：SESSION_STATUS_LINE_MAX 已退场');
     assert.equal(typeof index.apply, 'function');
 });
 
@@ -171,18 +173,7 @@ test('T-A5 turn-stopping：带 LLM 上下文时 llm.stream 调用 0 次；不写
     }
 });
 
-test('T-A6 状态行：buildSessionStatusLine 忽略 planVersion；index 状态行注入不含方案版本', async () => {
-    const line = rules.buildSessionStatusLine({
-        objective: '把插件升到 0.5.3', done: 2, total: 5, notesOpen: 1, nextStep: '判 m1/a1', planVersion: 9,
-    });
-    assert.equal(line.includes('方案'), false, '★ 不再输出「方案 vN」');
-    assert.equal(line.includes('v9'), false);
-    assert.ok(line.includes('目标：把插件升到 0.5.3'));
-    assert.ok(line.includes('进度 2/5'));
-    assert.ok(line.includes('未结 note 1 条'));
-    assert.ok(line.includes('下一步：判 m1/a1'));
-    assert.ok(Array.from(line).length <= rules.SESSION_STATUS_LINE_MAX);
-
+test('T-A6 状态行（v4）：会话开始状态行注入整套退场 —— 带 plan 的旧 declare 不再产生任何系统注入', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plan-runtime-status-'));
     const handlers = new Map();
     const ctx = {
@@ -198,7 +189,6 @@ test('T-A6 状态行：buildSessionStatusLine 忽略 planVersion；index 状态�
     try {
         const service = apply(ctx, { stateDir: dir });
         const sid = 'session-status-removal';
-        // 旧账本里带 plan 的 declare：读侧规范化不暴露，状态行也不提方案版本。
         await service.ledger.append({
             goalId: sid, revision: 1, at: 1000, kind: 'declare', from: null,
             to: { ...CONTRACT, plan: { version: 4, status: 'approved' } },
@@ -211,11 +201,8 @@ test('T-A6 状态行：buildSessionStatusLine 忽略 planVersion；index 状态�
         const systemTexts = (Array.isArray(decision?.messages) ? decision.messages : [])
             .filter((m) => m?.source?.kind === 'system')
             .map((m) => (Array.isArray(m?.content) ? m.content.map((part) => String(part?.text ?? '')).join('') : String(m?.content ?? '')));
-        const status = systemTexts.find((text) => text.includes('目标：'));
-        assert.ok(status, `★ 第一轮状态行照常注入（实际 ${JSON.stringify(systemTexts)}）`);
-        assert.equal(status.includes('方案'), false, '★★ 状态行注入不含方案版本');
-        assert.equal(status.includes('v4'), false);
-        assert.equal(status.includes('执行文档'), false);
+        assert.deepEqual(systemTexts, [], '★★ v4：旧会话开始状态行（无论是否含方案版本）都不再注入');
+        assert.equal(JSON.stringify(decision?.messages ?? []).includes('目标：'), false, '旧状态行文案不得出现');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

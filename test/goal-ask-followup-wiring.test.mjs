@@ -21,7 +21,6 @@ import path from 'node:path';
 
 import { apply, USER_SPOKE_AT } from '../src/index.js';
 import {
-    INJECTION_CLASSES_REMOVED,
     INJECTION_TOGGLE_CLASSES,
     INJECTION_TOGGLE_DEFAULTS,
 } from '../src/rules.js';
@@ -236,20 +235,18 @@ const settleMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 5));
 
 // ── 规则层 ───────────────────────────────────────────────────────────────────
 
-test('规则层：goal-ask-followup 追加在 INJECTION_TOGGLE_CLASSES 末尾、默认开、既有 14 类顺序不变；不复用已删旧类名', () => {
+test('规则层：v4 只保留六个事件类（goal-ask-followup 在末尾）、默认开；旧 8 类与旧类名不复活', () => {
     const classes = INJECTION_TOGGLE_CLASSES;
-    assert.equal(classes[classes.length - 1], 'goal-ask-followup', '★ 新类追加在末尾');
+    assert.deepEqual([...classes], [
+        'subagent-interrupt', 'recall', 'closing-list',
+        'milestone-reminder', 'goal-create-reminder', 'goal-ask-followup',
+    ], '★ v4 六个事件类，顺序固定；goal-ask-followup 在末尾');
     assert.equal(classes.filter((one) => one === 'goal-ask-followup').length, 1, '★ 类名唯一');
-    assert.equal(classes.length, 15, '★ 14 → 15 类');
-    assert.deepEqual([...classes].slice(0, 14), [
-        'repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'subagent-interrupt',
-        'session-status-line', 'recall', 'closing-list', 'detector-notice', 'unhandled-message',
-        'task-notice', 'pending-question', 'milestone-reminder', 'goal-create-reminder',
-    ], '★ 既有类不重排、不丢失');
     assert.equal(INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'], true, '★ 默认开启');
     assert.deepEqual(Object.keys(INJECTION_TOGGLE_DEFAULTS).sort(), [...classes].sort());
-    assert.equal(INJECTION_CLASSES_REMOVED.includes('goal-ask-reminder'), true, '★ 旧类名在已删清单里');
-    assert.equal(classes.includes('goal-ask-reminder'), false, '★ 不复用已删的旧类名');
+    for (const gone of ['repeat-correction', 'repeat-soft', 'idle-guard', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question', 'session-status-line', 'round-control', 'goal-ask-reminder']) {
+        assert.equal(classes.includes(gone), false, '★ 不得复活旧类/内部类：' + gone);
+    }
     assert.equal(GOAL_ASK_FOLLOWUP_CLASS, 'goal-ask-followup');
     assert.equal(Array.from(GOAL_ASK_FOLLOWUP_TEXT).length, 127, '★ 文案逐字 127 码点');
     assert.equal(GOAL_ASK_FOLLOWUP_MAX_STEPS, 12, '★ 累计 12 模型步');

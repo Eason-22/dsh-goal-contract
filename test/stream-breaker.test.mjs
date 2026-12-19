@@ -22,7 +22,7 @@ import {
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { apply } from '../src/index.js';
+import { apply, writeStuckOverride } from '../src/index.js';
 
 /** 造一个假的 next()：把给定 chunk 数组当成流吐出来。 */
 const streamOf = (chunks) => () => (async function* () {
@@ -409,11 +409,9 @@ test('⑫ 插件接线：文本重复命中后 **agent.steer 一次都不许被�
     };
     const sid = 'sess-stream-nosteer-1';
     const agents = { get: (id) => (id === sid ? agent : undefined) };
-    const { handlers, logs } = makeHarness(
-      dir,
-      { stuck: { interrupt: { textRepeat: { enabled: true, max: 3 } } } },
-      agents,
-    );
+    // ★ 2026-12-19 v4：配置唯一真相是 <stateDir>/stuck-config.json version 2；旧 stuck.interrupt 键不再生效。
+    assert.equal(writeStuckOverride(dir, { hard: { textRepeat: { enabled: true, max: 3 } } }), true, '写入 v2 hard.textRepeat.max=3');
+    const { handlers, logs } = makeHarness(dir, {}, agents);
 
     const onStream = handlers.get('llm/stream');
     assert.ok(onStream, 'llm/stream 必须挂上了（没挂 = 根本不会截断）');

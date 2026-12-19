@@ -26,14 +26,7 @@ import {
     migrateDetectConfig,
     DETECT_CONFIG_FILE_NAME,
     DETECT_STATE_DIR_NAME,
-    INJECT_SOURCE_SENTINEL,
 } from '../src/detect-runtime.js';
-import {
-    IDLE_DEFAULT_RHYTHM_ID,
-    IDLE_RHYTHM_FILE_NAME,
-    idleRhythmProfileById,
-    normalizeIdleRhythm,
-} from '../src/idle-guard.js';
 
 /** 不吵的 logger（用例里不想看 warn 刷屏，但保留可查）。 */
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -165,15 +158,17 @@ test('③ 没有状态目录 ⇒ 不做任何事（reason=no-state-dir）', () =
 });
 
 // ══ ④ 判别力：运行只走新判定 ══════════════════════════════════════════════
-test('④ 判别力：运行层**没有模式**了 —— 传 mode=legacy 也照样注入（新判定是唯一那套）', async () => {
+test('④ 判别力：运行层没有模式 —— 传 mode=legacy 也被忽略；v4 不再有每回合消息提醒注入', async () => {
     const dir = makeStateDir();
     try {
         const runtime = createDetectRuntime({ stateDir: dir, logger: quiet, now: () => 1000, mode: 'legacy' });
-        // 用户发话、模型什么也没干 ⇒ 该产出一条提醒（**以前 legacy 模式这一格是「只记录不注入」**）。
         runtime.onUserMessage({ sessionId: 's1', turn: 7, decision: { messages: [{ role: 'user', content: '帮我把周报发给张三' }] } });
         const decision = await runtime.onTurnEnd({ sessionId: 's1', turn: { id: '7' } }, {});
-        assert.equal(decision.injected, true, '★★ 运行只走新判定（不再有「只记录不注入」那一档）');
-        assert.equal(decision.source, INJECT_SOURCE_SENTINEL);
+        assert.equal('mode' in decision, false, '★★ 传 mode=legacy 也不认：运行层只有一个判定');
+        assert.equal(decision.injected, false, '★ v4 旧「未处理消息」每回合提醒已删，第一回合不注入');
+        assert.equal(decision.text, '', '★ 模型侧非空文本只可能来自 idleReminder');
+        assert.equal(typeof decision.idleReminder, 'string');
+        assert.equal(decision.idle?.stop, false, '空转永不停轮');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -243,34 +238,5 @@ test('⑤ 判别力：src/ 里不再有模式开关 / 切模式路由 / 模式 U
     // ④ detect-runtime.js：模式常量与 mode 分支。
     for (const gone of ['DETECT_MODE_ACTIVE', 'DETECT_MODE_LEGACY', 'INJECT_SOURCE_LEGACY', 'runtimeMode']) {
         assert.equal(runtime.includes(gone), false, `★★ src/detect-runtime.js 里不许再有「${gone}」`);
-    }
-});
-
-// ══ ⑥ 节奏档位：旧档位仍走既有 normalizeIdleRhythm / 别名 ═══════════════════
-test('⑥ 节奏档位：默认档仍是 r3-hint2-stop5；旧档位走既有别名；认不出来才落默认档', () => {
-    assert.equal(IDLE_DEFAULT_RHYTHM_ID, 'r3-hint2-stop5', '★ 默认档位不变');
-    assert.equal(normalizeIdleRhythm('r3-hint2-stop5').id, 'r3-hint2-stop5');
-    //   旧 id（改名过的那一档）**认得出** ⇒ 不落错档。
-    assert.equal(normalizeIdleRhythm('r2-hint2-stop4').id, 'r3-hint1-stop4', '★ 旧 id 走既有别名');
-    assert.equal(idleRhythmProfileById('r2-hint2-stop4').id, 'r3-hint1-stop4');
-    //   认不出来的旧值 ⇒ 落**默认档**（不是崩、也不是随便一档）。
-    assert.equal(normalizeIdleRhythm('乱写的旧档位').id, 'r3-hint2-stop5');
-    assert.equal(normalizeIdleRhythm('').id, 'r3-hint2-stop5');
-    assert.equal(normalizeIdleRhythm(null).id, 'r3-hint2-stop5');
-});
-
-test('⑥ 节奏配置文件：旧档位读回来不落错档（文件本身照旧，不动它）', () => {
-    const dir = makeStateDir();
-    try {
-        fs.writeFileSync(path.join(dir, IDLE_RHYTHM_FILE_NAME), JSON.stringify({ rhythm: 'r2-hint2-stop4', enabled: true }), 'utf8');
-        // ★ 读侧走既有口径（认得出旧 id ⇒ 落它当年对应的那一档）。
-        assert.equal(idleRhythmProfileById('r2-hint2-stop4').id, 'r3-hint1-stop4');
-        // ★ 文件**不许**被这次迁移动过（节奏归节奏、模式归模式）。
-        const file = path.join(dir, IDLE_RHYTHM_FILE_NAME);
-        const before = fs.readFileSync(file, 'utf8');
-        migrateDetectConfig(dir, { logger: quiet });
-        assert.equal(fs.readFileSync(file, 'utf8'), before, '★ 节奏文件不该被模式迁移动过');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
     }
 });

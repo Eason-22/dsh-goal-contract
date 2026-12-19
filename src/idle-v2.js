@@ -20,22 +20,18 @@
  *   层2 终态：里程碑全部终态 + 没有自己能做的活
  *             ⇒ verdict=terminal（这是「完成收尾」，**不是空转**，文案必须区分）。
  *   层4 多窗口 + 迟滞：长窗 8 轮燃烧率（无推进轮占比）> 0.6 **且**短窗（最近 1 轮）
- *             仍无推进才提示；恢复阈值 0.3；提示上限 2 次、有冷却；
- *             停止要四个条件同时成立（停止模式开 + 提示用尽 + 判定被确认 + 有证据）。
+ *             仍无推进才判 idle（恢复阈值 0.3）；本模块只判「是不是空转」，**不再**判提示几次 / 升级 / 停止。
  *   其余 ⇒ not-idle。
  *
  * ★★ 2026-12-19（方案模块 3.1）：**原来的「层3 证据式重复」已整条删除**
  *   （同一动作→同一观察 4 次、同一动作→同一报错 3 次、自说自话 3 条、乒乓 6 个来回
  *    以及它们的硬编码阈值与导出）。空转只由等待态/终态豁免 + 多窗口燃烧率决定；
- *   「工具连续同错 / 循环检测 / 文本重复」属于强制打断（src/interrupt.js），与本模块无关。
+ *   「工具连续同错 / 循环检测 / 文本重复」属于各自的检测器（src/interrupt.js、src/stream-breaker.js），与本模块无关。
  *   层号沿用 1 / 2 / 4（3 已删除，不再保留任何常量或分支）。
  *
- * 与节奏层（src/idle-guard.js 的 decideIdleAction）的关系：
- *   本模块**只判、不动节奏**。它给出的 verdict 里带了节奏层认识的字段
- *   （idle / confirmation / codeEvidence.hasEvidence），
- *   所以 decideIdleAction 可以直接吃这个 verdict；
- *   新节奏想自己控制提示次数与冷却，用本模块的 decideIdleV2Action（也是纯函数）。
- *   ★ 两者**二选一**，不要同时用（否则提示会算两遍）。
+ * ★★ v4（2026-12-19）：本模块**只判、不管节奏**。策略层的提示次数 / 冷却 / 升级 / 停止那套纯函数已按
+ *   v4「空转只提醒一次、不拦不停」整段删除；运行层（src/detect-runtime.js）只读 `verdict.idle`，
+ *   连续 idle 段第一次为真时产出一条软提示信号即可。
  */
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -59,14 +55,7 @@ export const IDLE_V2_BURN_TRIGGER = 0.6;
 /** 层4：恢复阈值（燃烧率降到它以下才解除迟滞）。 */
 export const IDLE_V2_BURN_RECOVER = 0.3;
 
-/** 层4：最多提示几次。 */
-export const IDLE_V2_MAX_HINTS = 2;
-/** 层4：两次提示之间至少隔几轮（冷却）。 */
-export const IDLE_V2_HINT_COOLDOWN_ROUNDS = 2;
-/** 层4：提示用完后的升级，最多每几轮重复一次。 */
-export const IDLE_V2_ESCALATE_REPEAT_ROUNDS = 8;
-
-// ── verdict / layer / action 取值 ──────────────────────────────────────────
+// ── verdict / layer 取值 ────────────────────────────────────────────────────
 /** 判空转。 */
 export const IDLE_V2_VERDICT_IDLE = 'idle';
 /** 没判空转。 */
@@ -82,22 +71,12 @@ export const IDLE_V2_LAYER_WAITING = 1;
 export const IDLE_V2_LAYER_TERMINAL = 2;
 export const IDLE_V2_LAYER_BURN = 4;
 
-/** 策略动作（与老 idle-guard 的四个动作同名同义）。 */
-export const IDLE_V2_ACTION_CONTINUE = 'continue';
-export const IDLE_V2_ACTION_HINT = 'hint';
-export const IDLE_V2_ACTION_ESCALATE = 'escalate';
-export const IDLE_V2_ACTION_STOP = 'stop';
-
 /** 默认参数（可被调用方逐项覆盖）。 */
 const IDLE_V2_DEFAULT_OPTIONS = Object.freeze({
     longWindowRounds: IDLE_V2_LONG_WINDOW_ROUNDS,
     shortWindowRounds: IDLE_V2_SHORT_WINDOW_ROUNDS,
     burnTrigger: IDLE_V2_BURN_TRIGGER,
     burnRecover: IDLE_V2_BURN_RECOVER,
-    maxHints: IDLE_V2_MAX_HINTS,
-    cooldownRounds: IDLE_V2_HINT_COOLDOWN_ROUNDS,
-    escalateRepeatRounds: IDLE_V2_ESCALATE_REPEAT_ROUNDS,
-    stopEnabled: true,
     /**
      * 长窗没凑满就不判（证据不足 ⇒ 不提示）。
      * ★ 这是**保守**选择：老判定第 3 轮就敢拦，新口径要 8 轮双窗才动（总纲 §8.4 的本意）。
@@ -511,33 +490,20 @@ export function idleV2BurnWindows(advance = [], options = {}) {
  * ★★ 2026-12-16（t28）：等待态没有时间窗、也没有轮数/时长预算 ⇒ 状态里不再有 `wait`
  *   （旧状态对象里带的 `wait` 字段会被忽略）。
  *
- * @returns {{burn: {active: boolean}, policy: object}}
+ * @returns {{burn: {active: boolean}}}
  */
 export function createIdleV2State() {
     return {
         burn: { active: false },
-        policy: createIdleV2PolicyState(),
     };
 }
 
-/**
- * 新建一份策略状态（提示次数、冷却、上次升级）。
- *
- * @returns {{consecutive: number, hintsUsed: number, lastHintAt: number, lastEscalateAt: number}}
- */
-export function createIdleV2PolicyState() {
-    return { consecutive: 0, hintsUsed: 0, lastHintAt: -1, lastEscalateAt: -1 };
-}
-
-/** 合并调用方给的状态（缺的补默认）。旧状态里的 `wait` 字段忽略（等待态已无预算状态）。 */
+/** 合并调用方给的状态（缺的补默认）。旧状态里的 `wait` / `policy` 字段忽略（v4 已无策略层）。 */
 function mergeIdleV2State(state) {
-    const base = createIdleV2State();
     const raw = state && typeof state === 'object' ? state : {};
     const burn = raw.burn && typeof raw.burn === 'object' ? raw.burn : {};
-    const policy = raw.policy && typeof raw.policy === 'object' ? raw.policy : {};
     return {
         burn: { active: burn.active === true },
-        policy: { ...base.policy, ...policy },
     };
 }
 
@@ -561,7 +527,7 @@ function idleV2Verdict({
         windows: windows ?? null,
         confirmed: confirmed === true,
         hasEvidence: hasEvidence === true,
-        // ★ 与老 decideIdleAction 兼容的字段：老节奏可以**一个字不改**直接吃这个 verdict。
+        // ★ 诊断字段：结构判据确认与否（v4 起不再驱动任何停止/升级策略，只随 verdict 回报）。
         confirmation: confirmed === true ? 'structural' : 'none',
         codeEvidence: { hasEvidence: hasEvidence === true, signals: ev },
         state,
@@ -597,10 +563,7 @@ export function detectIdleV2(input = {}) {
     const opts = { ...IDLE_V2_DEFAULT_OPTIONS, ...(raw.options && typeof raw.options === 'object' ? raw.options : {}) };
     const rounds = Array.isArray(raw.rounds) ? raw.rounds : [];
     const state = mergeIdleV2State(raw.state);
-    const nextState = {
-        burn: { active: state.burn.active },
-        policy: { ...state.policy },
-    };
+    const nextState = { burn: { active: state.burn.active } };
 
     // 逐轮推进 + 双窗（纯计算，先算好给每层用）
     const advance = idleV2WindowAdvance(rounds, opts);
@@ -711,114 +674,4 @@ export function detectIdleV2(input = {}) {
         hasEvidence: false,
         state: nextState,
     });
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// 策略层：提示 → 升级 → 停止（总纲 §8.4）
-// ════════════════════════════════════════════════════════════════════════════
-
-/**
- * 提示文案（第几次）。
- *
- * @param {number} n
- * @returns {string}
- */
-export function idleV2HintText(n) {
-    const index = Number(n) || 1;
-    if (index <= 1) {
-        return '【空转提醒】最近几轮在重复同一件事，没有产生新的推进。'
-            + '换一个做法试试：做一件能推进的事，或者明确说清在等谁拍板。';
-    }
-    if (index === 2) {
-        return '【空转提醒·第二次】已经提醒过一次，最近几轮仍然没有新的推进。'
-            + '确实没有能做的事，就列清需要拍板的具体事项；还有能做的事，就换一个动作继续。';
-    }
-    return '【空转升级】已经连续多轮没有新的产出，两次提醒也用完了。'
-        + '请立刻给出下一步：要么做一件能推进的事，要么明确说明需要拍板的具体事项。';
-}
-
-/**
- * ★ 判定命中之后做什么（提示上限 2 次 + 冷却 + 停止四条件）。
- *
- * ★ 与老 decideIdleAction 同一套形状，但**独立**（新口径的冷却是 2 轮，
- *   老口径用户拍板的是 0）。**二选一，别同时用。**
- *
- * @param {{verdict?: object, policy?: object|null, stopEnabled?: boolean, options?: object}} input
- * @returns {{action: string, hintText: string, reason: string, state: object, conditions?: object}}
- */
-export function decideIdleV2Action({ verdict = null, policy = null, stopEnabled = true, options = {} } = {}) {
-    const opts = { ...IDLE_V2_DEFAULT_OPTIONS, ...(options && typeof options === 'object' ? options : {}) };
-    const base = createIdleV2PolicyState();
-    const st = { ...base, ...(policy && typeof policy === 'object' ? policy : {}) };
-    // 不是空转 ⇒ 循环断了 ⇒ 提示计数归零（与老节奏同一口径）。
-    if (!verdict || verdict.idle !== true) {
-        const reason = verdict?.verdict === IDLE_V2_VERDICT_WAITING
-            ? '等待态（还有子代理正在跑），这一轮不判空转'
-            : verdict?.verdict === IDLE_V2_VERDICT_TERMINAL
-                ? '终态：已完成收尾，按正常结束处理'
-                : '不是空转';
-        return { action: IDLE_V2_ACTION_CONTINUE, hintText: '', reason, state: createIdleV2PolicyState() };
-    }
-    st.consecutive = (Number(st.consecutive) || 0) + 1;
-    const n = st.consecutive;
-    const hintsUsed = Math.max(0, Number(st.hintsUsed) || 0);
-    const lastHintAt = Number.isFinite(Number(st.lastHintAt)) ? Number(st.lastHintAt) : -1;
-    const lastEscalateAt = Number.isFinite(Number(st.lastEscalateAt)) ? Number(st.lastEscalateAt) : -1;
-    // ── ① 提示阶段：上限 2 次、两次之间有冷却 ──
-    if (hintsUsed < opts.maxHints) {
-        if (lastHintAt >= 0 && n - lastHintAt < opts.cooldownRounds) {
-            return {
-                action: IDLE_V2_ACTION_CONTINUE,
-                hintText: '',
-                reason: '提示冷却中（两次提示至少隔 ' + opts.cooldownRounds + ' 轮）',
-                state: st,
-            };
-        }
-        st.hintsUsed = hintsUsed + 1;
-        st.lastHintAt = n;
-        return {
-            action: IDLE_V2_ACTION_HINT,
-            hintText: idleV2HintText(st.hintsUsed),
-            reason: '第 ' + st.hintsUsed + ' 次提示（连续判定 ' + n + ' 次）',
-            state: st,
-        };
-    }
-    // ── ② 提示用完 ⇒ 升级（最多每 N 轮重复一次）──
-    if (lastEscalateAt >= 0 && n - lastEscalateAt < opts.escalateRepeatRounds) {
-        return {
-            action: IDLE_V2_ACTION_CONTINUE,
-            hintText: '',
-            reason: '升级冷却中（每 ' + opts.escalateRepeatRounds + ' 轮最多一次）',
-            state: st,
-        };
-    }
-    st.lastEscalateAt = n;
-    // ── ③ 停止的四个条件（必须**同时**成立）──
-    const conditions = {
-        stopMode: stopEnabled !== false && opts.stopEnabled !== false,
-        hintsUsed: st.hintsUsed >= opts.maxHints,
-        confirmed: verdict.confirmed === true,
-        evidence: verdict.hasEvidence === true,
-    };
-    const all = conditions.stopMode && conditions.hintsUsed && conditions.confirmed && conditions.evidence;
-    const why = 'stopMode=' + conditions.stopMode
-        + ',hintsUsed=' + conditions.hintsUsed
-        + ',confirmed=' + conditions.confirmed
-        + ',evidence=' + conditions.evidence;
-    if (all) {
-        return {
-            action: IDLE_V2_ACTION_STOP,
-            hintText: '',
-            reason: '四个条件全中（' + why + '）',
-            state: st,
-            conditions,
-        };
-    }
-    return {
-        action: IDLE_V2_ACTION_ESCALATE,
-        hintText: idleV2HintText(3),
-        reason: '升级（未满足停止条件：' + why + '）',
-        state: st,
-        conditions,
-    };
 }

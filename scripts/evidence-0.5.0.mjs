@@ -38,7 +38,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildGoalToolDefinitions, evidenceFingerprint, pathWithinScope } from '../src/tools.js';
+import { buildGoalToolDefinitions, evidenceFingerprint } from '../src/tools.js';
 import { buildStatePayload, PANEL_ENTRY_LIMIT, flushBoundedAppends } from '../src/state-route.js';
 import { completionRequestOf, createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { apply } from '../src/index.js';
@@ -83,6 +83,21 @@ import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS } from '../src/rule
 import * as goalToolsApi from '../src/tools.js';
 import { listJsFiles, scanBareLedgerAwaits, scanErrorPaths } from '../test/_error-path-scan.mjs';
 
+/**
+ * 目录 allow 覆盖判定（纯前缀，大小写不敏感；目录不存在也照样覆盖其下子文件）。
+ * ★ 2026-12-19 v4：原 src/tools.js 的 pathWithinScope 已随写锁整套清除；
+ *   这条 0.5.0 证据读数只验「目录 allow 的覆盖口径」，这里保留等价本地判定，不改证据结论。
+ */
+function pathWithinScope(rel, scopeEntry) {
+    const target = String(rel ?? '').replace(/\\/gu, '/').replace(/^\.\//u, '').toLowerCase();
+    const scope = String(scopeEntry ?? '').replace(/\\/gu, '/').replace(/^\.\//u, '').replace(/\/+$/u, '').toLowerCase();
+    if (target === '' || scope === '') return false;
+    if (target === scope) return true;
+    return target.startsWith(scope + '/');
+}
+
+// ★ 2026-12-19 v4：按类开关只剩六个事件类（旧 shortfall/round-control 等 9 类已从用户可关表删除）。
+const EXPECTED_TOGGLE_CLASSES = ['subagent-interrupt', 'recall', 'closing-list', 'milestone-reminder', 'goal-create-reminder', 'goal-ask-followup'];
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const SILENT = { warn() {}, error() {}, info() {}, log() {} };
@@ -884,10 +899,8 @@ async function checkGoalCreateReminder() {
         && Object.hasOwn(legacyEntry, 'evidenceAt') === false
         && Object.keys(legacyEntry).sort().join(',') === 'lastInjectedAt,lastInjectedTurnKey,lastSuppressedTurnKey';
 
-    const toggleOk = INJECTION_TOGGLE_CLASSES.length === 15
-        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-ask-followup'
-        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2] === 'goal-create-reminder'
-        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 3] === 'milestone-reminder'
+    const toggleOk = INJECTION_TOGGLE_CLASSES.length === EXPECTED_TOGGLE_CLASSES.length
+        && EXPECTED_TOGGLE_CLASSES.every((name, index) => INJECTION_TOGGLE_CLASSES[index] === name)
         && INJECTION_TOGGLE_DEFAULTS['goal-create-reminder'] === true
         && INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'] === true;
 
@@ -917,7 +930,7 @@ async function checkGoalCreateReminder() {
         reading: `逐字新文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点，条件式+小活例外）`
             + `｜turn 键只认正整数字 turn=${String(turnOk)}（有 turn / 缺 turn / 非整数/0/空 → 空串）`
             + `｜到期（advancingGoalExists=false=没有正在推进的目标）+正偶数轮+本 turn 未处理：首次(2)=${String(firstDue)}、奇数(1)=${String(oddTurn)}、同 turn=${String(sameTurn)}、下个偶数(4)=${String(nextEven)}、有正在推进的目标（advancingGoalExists=true）→ 不注入=${String(!advancingGoal)}、空 turn=${String(emptyTurn)}、已抑制=${String(suppressedTurn)}、无需交付证据=${String(noEvidenceNeeded)}`
-            + `｜状态 3 键（丢弃旧 deliverySeen/evidenceAt）=${String(stateOk)}｜开关 15 类且 goal-create-reminder 默认开=${String(toggleOk)}`
+            + `｜状态 3 键（丢弃旧 deliverySeen/evidenceAt）=${String(stateOk)}｜开关 6 类（v4）且 goal-create-reminder 默认开=${String(toggleOk)}`
             + `｜旧交付证据代码零残留=${String(legacyCodeGone)}`
             + `｜系统提示段残留 ${systemPromptResidual} 处（扫 ${SNAPSHOT.length} 个 src 文件；旧导出已删=${String(sectionExportsGone)}）`
             + `｜四条工具描述保留=${String(descriptionsKept)}`
@@ -1043,8 +1056,9 @@ async function checkGoalAskFollowup() {
         && GOAL_ASK_FOLLOWUP_TAIL_CHARS === 500
         && typeof GOAL_ASK_FOLLOWUP_AUDIT_REASON === 'string'
         && GOAL_ASK_FOLLOWUP_AUDIT_REASON !== '';
-    const toggleOk = INJECTION_TOGGLE_CLASSES.length === 15
-        && new Set(INJECTION_TOGGLE_CLASSES).size === 15
+    const toggleOk = INJECTION_TOGGLE_CLASSES.length === EXPECTED_TOGGLE_CLASSES.length
+        && new Set(INJECTION_TOGGLE_CLASSES).size === EXPECTED_TOGGLE_CLASSES.length
+        && EXPECTED_TOGGLE_CLASSES.every((name, index) => INJECTION_TOGGLE_CLASSES[index] === name)
         && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-ask-followup'
         && INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'] === true;
     const zhPos = goalAskFollowupMatches('请选 A 还是 B？')
@@ -1281,8 +1295,8 @@ const CHECKS = [
     { id: '2.1', title: '执行方案整套移除（写侧拒旧字段 + 运行时契约无方案键 + 源码零残留）', run: checkPlanRemoved },
     { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
     { id: '2.3', title: '里程碑更新提醒 / 未过提醒（软提醒文案 B 逐字不点名 + 命中不排序不截断 + 24 步/4 turn 双冷却、命中丢弃不补发 + 中文验收通过/未验收通过 + 英文完成句正反例 + 状态 v2 无 pendingReminder/v1 兼容 + 未过提醒一次性）', run: checkMilestoneReminder },
-    { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 没有正在推进的目标的正偶数轮才注入 + 完成后冻结 2 turn 与《目标已完成·后续提醒》逐字 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除 + 15 类开关顺序', run: checkGoalCreateReminder },
-    { id: '2.5', title: '待用户决定提醒（独立类 goal-ask-followup + 第 15 类开关默认开 + 逐字文案 127 码点 + 中英关键词正反例 + 尾部 500 码点 + 12 模型步或下一 turn 结束先到且只到期一次）', run: checkGoalAskFollowup },
+    { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 没有正在推进的目标的正偶数轮才注入 + 完成后冻结 2 turn 与《目标已完成·后续提醒》逐字 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除 + v4 六类开关顺序', run: checkGoalCreateReminder },
+    { id: '2.5', title: '待用户决定提醒（独立类 goal-ask-followup + 第 6 类（v4 六类）开关默认开 + 逐字文案 127 码点 + 中英关键词正反例 + 尾部 500 码点 + 12 模型步或下一 turn 结束先到且只到期一次）', run: checkGoalAskFollowup },
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
     { id: '3.2', title: '未完结事项可召回 + state.notes 全量归约', run: checkNoteRecall },
     { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },
