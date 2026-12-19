@@ -155,7 +155,7 @@ test('A2 loop（阈值 5）：4 次相同调用不提醒，第 5 次后下一 pr
     }
 });
 
-test('A3 cua_run_code 内部子调用（cua.scroll 等）0 提醒/0 拦截；外层顶层调用重复达阈值只一句 loop 软提醒', async () => {
+test('A3 cua_run_code 内部子调用（宿主真实形状：name=cua + method=scroll；及旧形状 cua.scroll）0 提醒/0 拦截；外层顶层调用重复达阈值只一句 loop 软提醒', async () => {
     const dir = makeTempDir('dsh-v4-beh-cua-');
     try {
         assert.equal(writeStuckOverride(dir, {
@@ -163,14 +163,19 @@ test('A3 cua_run_code 内部子调用（cua.scroll 等）0 提醒/0 拦截；外
         }), true);
         const { handlers } = boot(dir);
 
-        // 场景 1：cua.scroll 内部子调用同参同果失败 12 次 ⇒ 既不算 toolFail 也不算 loop，一条软提醒都没有。
+        // 场景 1：cua（method=scroll）与旧形状 cua.scroll 的内部子调用同参同果失败 12 次 ⇒ 既不算 toolFail 也不算 loop，一条软提醒都没有。
         const sidInner = 's-beh-cua-inner';
         let innerCancelled = 0;
         const innerAgent = { id: sidInner, session: { id: sidInner }, cancel: () => { innerCancelled += 1; } };
-        const innerExec = { name: 'cua.scroll', args: { deltaY: 100 }, agent: innerAgent };
+        // ★ 2026-12-19 真机 Web 复现：宿主给 PTC 子调用的工具名是纯 `cua`
+        //   （方法名在 arguments.method：scroll / getState / scroll），不是 `cua.scroll`；
+        //   两种形状都必须过滤（纯 cua 是实测形状，cua.scroll 是旧兼容形状）。
+        const innerExec = { name: 'cua', args: { method: 'scroll', params: { deltaLinesY: -10 } }, agent: innerAgent };
+        const innerDottedExec = { name: 'cua.scroll', args: { deltaY: 100 }, agent: innerAgent };
         const innerFail = { content: [{ type: 'text', text: 'Error: inner scroll failed at scroll step' }], isError: true };
         for (let i = 0; i < 12; i += 1) {
             await fire(handlers, 'tools/post-execute', innerExec, innerFail, async () => undefined);
+            await fire(handlers, 'tools/post-execute', innerDottedExec, innerFail, async () => undefined);
         }
         assert.equal(
             hasAnyStartsWith(systemTextsOf(await preStep(handlers, sidInner, 1)), '【轮次控制 · 软提示】'),
@@ -188,7 +193,7 @@ test('A3 cua_run_code 内部子调用（cua.scroll 等）0 提醒/0 拦截；外
         const outerAgent = { id: sidOuter, session: { id: sidOuter }, cancel: () => { outerCancelled += 1; } };
         const outerExec = { name: 'cua_run_code', args: { code: 'await cua.scroll({deltaY:100})' }, agent: outerAgent };
         const outerOk = { content: [{ type: 'text', text: 'scrolled ok' }], isError: false };
-        const innerOkExec = { name: 'cua.scroll', args: { deltaY: 100 }, agent: outerAgent };
+        const innerOkExec = { name: 'cua', args: { method: 'scroll', params: { deltaLinesY: -10 } }, agent: outerAgent };
         const innerOk = { content: [{ type: 'text', text: 'inner ok' }], isError: false };
         for (let outer = 1; outer <= 3; outer += 1) {
             await fire(handlers, 'tools/post-execute', outerExec, outerOk, async () => undefined);

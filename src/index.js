@@ -8751,9 +8751,14 @@ const turnCounters = new Map();
         return `${visible} ${valueText}`;
     };
 
-    // cua_run_code internal subtools (at least cua.scroll) may surface as separate
-    // post-execute calls; never feed them into the top-level loop/toolFail tracker.
-    const CUA_INTERNAL_TOOL_NAMES = new Set(['cua.scroll']);
+    // cua_run_code internal subtools may surface as separate post-execute calls;
+    // never feed them into the top-level loop/toolFail tracker.
+    // ★★ 2026-12-19 真机 Web 复现：宿主给 PTC 子调用的工具名是**纯 `cua`**
+    //   （方法名在 arguments.method 里，如 scroll / getState / scroll），
+    //   不是 `cua.scroll`。只过滤 `cua.*` 时，一次 cua_run_code 里 5 次相同
+    //   滚动子调用会被误算成 5 次顶层 loop（实测多注入一条 81 字 loop 软提示）。
+    //   模型直呼的顶层工具叫 `cua_run_code`（不是 `cua`），所以过滤纯 `cua` 只挡子调用。
+    const CUA_INTERNAL_TOOL_NAMES = new Set(['cua', 'cua.scroll']);
     const isCuaInternalToolCall = (toolName) => {
         const name = String(toolName ?? '').trim();
         if (name === '') return false;
