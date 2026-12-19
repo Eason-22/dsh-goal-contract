@@ -860,56 +860,8 @@ test('★★★ t212 机制一（反证二）：把常量改回手抄 ⇒ 重复
 });
 
 
-test('★★★ t217 F1：面板/内联文案已在面上 —— 把那句话**抄进另一个文件**必须红（反证真跑）', () => {
-    // ★ 这句在**切句之后**的第一个子句（判据按子句比，不按整段比）。
-    const target = '只有 write / edit 这类带 file_path 的工具会被拦';
-    const fullNote = '只有 write / edit 这类带 file_path 的工具会被拦；在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。';
-    const surface = modelVisibleSurface();
-    // ★ 改后绿：这句话**已经进面**了（来自 debts.js 的导出常量）。
-    assert.ok(surface.segments.some((segment) => segment.text.includes(fullNote)),
-        '★★ t217 之后：这句话必须在可见面上（以前不在 ⇒ 手抄永远绿）');
-    // ★ 改前红的证据：**旧面**（工具说明 + 参数说明 + 文案表 + tools.js 导出常量）里没有这句。
-    //   旧面 = 现在这个面的**前四类**（PANEL / INLINE 那两类是 t217 才加的）。
-    const legacySegments = surface.segments.filter((segment) => !segment.where.startsWith('PANEL:')
-        && !segment.where.startsWith('INLINE:'));
-    assert.equal(legacySegments.filter((segment) => segment.text.includes(fullNote)).length, 0,
-        '★★ 旧扫描面里**一句都没有**这句 —— 这就是「改前红」：那时手抄两份也看不见');
-    const panelCategory = surface.segments.filter((segment) => segment.where.startsWith('PANEL:')
-        || segment.where.startsWith('INLINE:'));
-    assert.ok(panelCategory.length > 0,
-        `★★ 面板/内联文案这一类必须真的收进面（实际 ${panelCategory.length} 段）`);
-    assert.ok(surface.readings.panelExports > 0 && surface.readings.inlineTexts > 0,
-        `★★ 两类都要有读数（导出 ${surface.readings.panelExports} 条 / 内联 ${surface.readings.inlineTexts} 条）`);
+// ★ 2026-12-19 v4：t217 F1（写锁局限说明的可见面/手抄反证）随旧写锁说明常量 DEBT_LOCK_SHELL_BYPASS_NOTE 一起删除。
 
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t217-'));
-    try {
-        fs.cpSync(path.join(ROOT, 'src'), path.join(tmp, 'src'), { recursive: true });
-        CARRIER_INDEX_CACHE.clear();
-        const before = duplicateAudit(tmp);
-        assert.equal(before.duplicated.filter((line) => line.includes(JSON.stringify(target.slice(0, 40)))).length, 0,
-            '★ 前置：抽成常量之后这句话只有一个来源（判据绿）');
-
-        // ★ 真抄：把它原样写进**另一个文件**（notes.js）的内联字符串里（临时副本，不碰真仓库）。
-        const carrierPath = path.join(tmp, 'src', 'notes.js');
-        fs.appendFileSync(carrierPath, `\nexport const COPIED_NOTE = '${fullNote}';\n`);
-        CARRIER_INDEX_CACHE.clear();
-
-        const after = duplicateAudit(tmp);
-        const entry = after.entries.find((one) => one.unit === target);
-        assert.ok(entry, '★ 抄进去之后这句话仍在可见面上');
-        assert.ok(entry.files.size >= 2,
-            `★★ 抄进另一个文件之后必须数到 ≥2 个文件（实际 ${entry.files.size}：${[...entry.files].join(' / ')}）`);
-        assert.ok(after.duplicated.some((line) => line.includes(JSON.stringify(target.slice(0, 40)))),
-            '★★ 重复判据必须把这句话报出来（否则「内联文案也收进面」这句就是空话）');
-    } finally {
-        CARRIER_INDEX_CACHE.clear();
-        fs.rmSync(tmp, { recursive: true, force: true });
-    }
-});
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 机制二：示例必须「可照抄且能跑通」
-// ═══════════════════════════════════════════════════════════════════════════
 test('★★★ t194 机制二：文案里的每个「可照抄」示例都要真能跑通（且字段一个都不许被静默丢）', async () => {
     const ledger = createLedger(memoryLedgerPort());
     const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });

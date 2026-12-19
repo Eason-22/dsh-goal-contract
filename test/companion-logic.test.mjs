@@ -28,9 +28,6 @@ import {
 } from '../src/projection.js';
 import {
     ABSENCE_WORDING_MIN_ROUNDS,
-    GOAL_ASK_EVERY_TURN_REMINDER,
-    GOAL_ASK_EVERY_TURN_REMINDER_PRESENT,
-    goalAskEveryTurnReminderFor,
 } from '../src/rules.js';
 import { formatPendingQuestionsView } from '../src/client.js';
 import { buildGoalToolDefinitions } from '../src/tools.js';
@@ -383,46 +380,6 @@ test('T43-⑥ 模型自己撤：goal_ask(action:"void") 的 voidCallIds ⇒ 那�
 //   ⇒ 只有挂起的问题**已经连续 2 轮没有等到用户回答**时，才允许说「用户不在场」。
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('task-161-① 「用户不在场」只有连续 2 轮没人回答才说（0/1 轮 ⇒ 用不假设缺席那版）', () => {
-    assert.equal(ABSENCE_WORDING_MIN_ROUNDS, 2, '★ 门槛就是连续 2 轮');
-
-    // ① 0 轮 / 1 轮 ⇒ 不假设缺席那版。
-    assert.equal(goalAskEveryTurnReminderFor(0), GOAL_ASK_EVERY_TURN_REMINDER_PRESENT, '★ 0 轮 ⇒ 不假设缺席');
-    assert.equal(goalAskEveryTurnReminderFor(1), GOAL_ASK_EVERY_TURN_REMINDER_PRESENT, '★ 1 轮 ⇒ 不假设缺席');
-    // ② 连续 ≥2 轮 ⇒ 才允许说「用户不在场」。
-    assert.equal(goalAskEveryTurnReminderFor(2), GOAL_ASK_EVERY_TURN_REMINDER, '★ 2 轮 ⇒ 允许说用户不在场');
-    assert.equal(goalAskEveryTurnReminderFor(3), GOAL_ASK_EVERY_TURN_REMINDER, '★ 3 轮 ⇒ 允许说用户不在场');
-
-    // ③ 不假设缺席那版**不许**出现「用户可能不在场 / 用户不在场」这种断言式说法。
-    assert.ok(
-        !GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用户可能不在场'),
-        '★ 不假设缺席那版不许说「用户可能不在场」',
-    );
-    assert.ok(
-        !GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用户不在场'),
-        '★ 不假设缺席那版不许说「用户不在场」',
-    );
-
-    // ④ 判据一条没动：三条判据 + 末尾那句例外都还在（只换了「为什么」那半句）。
-    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('① 用户要在两个以上选项里选一个'), '★ 判据①还在');
-    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('② 要不要做不可逆或对外的事'), '★ 判据②还在');
-    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('③ 方案要用户拍板才能开工'), '★ 判据③还在');
-    assert.ok(
-        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('答案必须立刻到手才能往下走的那种，直接在正文里问'),
-        '★ 末尾那句例外还在',
-    );
-    assert.ok(
-        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用 goal_ask 挂起来')
-        && GOAL_ASK_EVERY_TURN_REMINDER_PRESENT.includes('用户回来再答'),
-        '★ 说了「挂起来 … 用户回来再答」（收益口径，不假设缺席）',
-    );
-
-    // ⑤ 在场那版仍然允许说「用户不在场」；两版的码点预算都没破（每回合都念）。
-    assert.ok(GOAL_ASK_EVERY_TURN_REMINDER.includes('用户可能不在场'), '★ 在场那版仍说「用户可能不在场」');
-    assert.ok(Array.from(GOAL_ASK_EVERY_TURN_REMINDER_PRESENT).length <= 200, '★ 不假设缺席那版 ≤ 200 码点');
-    assert.ok(Array.from(GOAL_ASK_EVERY_TURN_REMINDER).length <= 200, '★ 在场那版 ≤ 200 码点');
-});
-
 test('task-161-② 待答清单注入的结尾两行按同一口径分两种措辞', () => {
     const entries = [{
         callId: 'call-1',
@@ -510,11 +467,6 @@ test('task-161-④ 短唤起读到的就是「含本轮」的轮数；真人回�
         1,
         '★ 第二轮：连续 1 轮没人回',
     );
-    assert.equal(
-        goalAskEveryTurnReminderFor(pendingAbsenceRoundsOf(sid, { humanTurn: false, turnId: 't2' })),
-        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT,
-        '★ 1 轮 ⇒ 短唤起用不假设缺席那版',
-    );
     await handlePendingCompanion({
         sessionId: sid,
         decision: {
@@ -541,11 +493,6 @@ test('task-161-④ 短唤起读到的就是「含本轮」的轮数；真人回�
         2,
         '★ 第三轮：连续 2 轮没人回（含本轮）',
     );
-    assert.equal(
-        goalAskEveryTurnReminderFor(pendingAbsenceRoundsOf(sid, { humanTurn: false, turnId: 't3' })),
-        GOAL_ASK_EVERY_TURN_REMINDER,
-        '★ 2 轮 ⇒ 短唤起才用「用户不在场」那版',
-    );
     await handlePendingCompanion({
         sessionId: sid,
         decision: {
@@ -571,11 +518,6 @@ test('task-161-④ 短唤起读到的就是「含本轮」的轮数；真人回�
         pendingAbsenceRoundsOf(sid, { humanTurn: true, turnId: 't4' }),
         0,
         '★ 真人刚发话 ⇒ 归零',
-    );
-    assert.equal(
-        goalAskEveryTurnReminderFor(pendingAbsenceRoundsOf(sid, { humanTurn: true, turnId: 't4' })),
-        GOAL_ASK_EVERY_TURN_REMINDER_PRESENT,
-        '★ 真人回合 ⇒ 短唤起绝不说「用户不在场」',
     );
 });
 

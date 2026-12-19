@@ -159,7 +159,7 @@ const ALLOWLIST = Object.freeze([
             + '只用来构造失败面（同块里有 Promise.reject）。',
     },
     {
-        file: 'idle-anomaly-registration.test.mjs',
+        file: 'sentinel-audit-resilience.test.mjs',
         name: 'logModuleLoader',
         kind: 'failure',
         why: '同上：生产里写入口模块加载失败自然触发不了。只用来构造失败面（同块里有 Promise.reject）。',

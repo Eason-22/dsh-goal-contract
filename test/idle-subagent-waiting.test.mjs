@@ -19,6 +19,7 @@ import path from 'node:path';
 
 import { detectIdleV2, createIdleV2State } from '../src/idle-v2.js';
 import { readRunningSubagents } from '../src/index.js';
+import { idleSoftText } from '../src/round-control-soft.js';
 
 const NOW = 1_700_000_000_000;
 
@@ -310,10 +311,10 @@ test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空�
         }
         assert.deepEqual(rows.slice(3).map((r) => r.verdict), ['idle', 'idle', 'idle', 'idle', 'idle'], '★ 第4..8回合是真空转（层4）');
         assert.deepEqual(rows.slice(3).map((r) => r.layer), [4, 4, 4, 4, 4], '★★ 真空转由层4 判出（旧层3 已删）');
-        assert.deepEqual(rows.slice(3).map((r) => r.action), ['continue', 'continue', 'hint', 'hint', 'stop'], '★★ detectFrom=3：第1/2次判空转 continue、第3/4次提示、第5次 stop');
-        assert.equal(rows[5].text.startsWith('【空转提醒】') && !rows[5].text.includes('·第二次'), true, '★ 第3次判空转是第一次提示：' + rows[5].text);
-        assert.equal(rows[6].text.startsWith('【空转提醒·第二次】'), true, '★ 第4次判空转是第二次提示：' + rows[6].text);
-        assert.equal(rows[7].stop, true, '★ 第5次判空转 stop');
+        assert.deepEqual(rows.slice(3).map((r) => r.action), ['remind', 'continue', 'continue', 'continue', 'continue'], '★★ v4：同一连续 idle 段只在第一回合 remind 一次，后续 continue（不再升级/停轮）');
+        assert.equal(rows[3].text, idleSoftText(), '★ 第一次判空转送 v4 空转软提示原文：' + rows[3].text);
+        assert.ok(rows.slice(4).every((r) => r.text === ''), '★ 同段后续回合不再重复提醒');
+        assert.ok(rows.slice(3).every((r) => r.stop === false), '★ 空转永不停轮（没有 stop）');
         assert.ok(rows.every((r) => !r.text.includes('goal_ask')), '★★ 任何一轮都不再注入 goal_ask 卡提示');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -427,8 +428,9 @@ test('★ t16（H，判别力）：非根会话（自己 + 兄弟都在跑）⇒
         assert.ok(rows.every((r) => r.verdict !== 'waiting'), '★★ 成员会话不被自己/兄弟的 running 压成 waiting：' + JSON.stringify(rows));
         assert.equal(rows[3].verdict, 'idle', '★ 成员会话照常判空转：' + rows[3].verdict);
         assert.equal(rows[3].layer, 4, '★ 由层4 判出（旧层3 已删）');
-        assert.equal(rows[3].action, 'hint', '★ 成员会话照常给第 1 次提示（第3次连续判空转）');
-        assert.ok(rows[3].text.startsWith('【空转提醒】'), '★ 提示照常送出：' + rows[3].text);
+        const reminded = rows.filter((r) => r.action === 'remind');
+        assert.equal(reminded.length, 1, '★ v4 这一连续空转段只产一次软提醒：' + JSON.stringify(rows));
+        assert.equal(reminded[0].text, idleSoftText(), '★ 送出的就是 v4 空转软提示原文');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -463,7 +465,7 @@ test('★ t10 真实接线：经 turn-stopping ⇒ 子代理在跑时判「等�
         const idleLines = readIdleAudit(dir).filter((line) => line.kind === 'idle');
         assert.ok(idleLines.length > 0, '★ 要有 idle 那一行审计');
         assert.equal(idleLines.at(-1).verdict, 'waiting', '★ 子代理在跑 ⇒ 判等待');
-        assert.equal(idleLines.at(-1).action, 'continue', '★ 等待态不提示、不拦截（动作 = continue）');
+        assert.equal(idleLines.at(-1).action, 'none', '★ 等待态不产出提醒（v4 审计动作 = none，不再有 continue/hint/stop）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -545,13 +547,16 @@ test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但
                 layer: Number(decision?.idle?.verdict?.layer ?? 0),
                 action: String(decision?.idle?.action ?? ''),
                 text: String(decision?.text ?? ''),
+                stop: decision?.idle?.stop === true,
             });
         }
         const last = rows[rows.length - 1];
         assert.equal(last.verdict, 'idle', '★★ 派活后没有子代理在跑 ⇒ 不 waiting，当轮即可判空转：' + JSON.stringify(rows));
         assert.equal(last.layer, 4, '★★ 走的是层4（多窗口燃烧率），不是等待态层1 / 旧层3');
-        assert.equal(last.action, 'hint', '★★ 不再空等：连续第3次判空转按档位给出第 1 次提示');
-        assert.ok(last.text.startsWith('【空转提醒】'), '★★ 这一轮就该有提示文案，不是白等一轮：' + last.text);
+        const reminded = rows.filter((r) => r.action === 'remind');
+        assert.equal(reminded.length, 1, '★★ v4：这一连续空转段只提醒一次：' + JSON.stringify(rows));
+        assert.equal(reminded[0].text, idleSoftText(), '★★ 提醒就是 v4 空转软提示原文：' + reminded[0].text);
+        assert.ok(rows.every((r) => r.stop !== true), '★★ 空转永不停轮');
         assert.ok(rows.every((r) => r.verdict !== 'waiting' && r.layer !== 1), '★★ 四轮里没有一轮是等待态');
         // ★★ t32 / F2（t30 复审）：审计是**异步**落盘的 —— 必须先 flush，再断言真的读到了审计行且不含旧措辞。
         await runtime.flushAudit();
@@ -635,7 +640,7 @@ test('★★ t28 真实接线：宿主接口报 running ⇒ 判等待（不提�
         assert.ok(idleLines.length > 0, '★ 要有 idle 那一行审计');
         const lastIdle = idleLines.at(-1);
         assert.equal(lastIdle.verdict, 'waiting', '★★ 宿主接口报有子代理 running ⇒ 判等待');
-        assert.equal(lastIdle.action, 'continue', '★ 等待态不提示、不拦截（动作 = continue）');
+        assert.equal(lastIdle.action, 'none', '★ 等待态不产出提醒（v4 审计动作 = none）');
         assert.deepEqual(lastIdle.evidence, ['还有 1 个子代理正在跑'], '★★ 等待证据只来自宿主运行态（只数 running 的）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

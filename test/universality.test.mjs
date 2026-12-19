@@ -207,7 +207,7 @@ const SERVICE_EVIDENCE = Object.freeze({
         evidence: [
             '@deepseek-ai/dsh-host-webserver lib/index.js:335  super(ctx, "webServer");',
         ],
-        usedIn: 'src/state-route.js:5027',
+        usedIn: 'src/state-route.js:4761',
         note: '宿主核心服务：HTTP 路由注册（webServer）。',
     },
 

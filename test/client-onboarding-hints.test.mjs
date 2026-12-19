@@ -105,18 +105,13 @@ const deepRender = (node) => {
  * ① 红条：只显示当前会话自己的打断记录（子代理那条不许出现）
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★ 红条：idle-interrupted 在白名单里，标题与另外三条同风格', () => {
-    assert.ok(
-        INTERRUPT_CHECK_IDS.includes('idle-interrupted'),
-        '★ idle-interrupted 必须在 INTERRUPT_CHECK_IDS 里（否则红条认不出它）',
-    );
-    assert.equal(
-        INTERRUPT_TITLES['idle-interrupted'],
-        '⚠️ 已强制打断：连续空转没有进展',
-        '★ 标题文案必须是这一句',
-    );
-    for (const one of Object.values(INTERRUPT_TITLES)) {
-        assert.match(String(one), /^⚠️ 已强制打断：/, '★ 标题与现有三条同风格');
+test('★ 红条白名单（v4）：只认唯一硬打断 text-repeat-interrupted，标题唯一', () => {
+    assert.deepEqual([...INTERRUPT_CHECK_IDS], ['text-repeat-interrupted'], '★ v4 红条只认文本重复这一种强制打断');
+    assert.deepEqual(Object.keys(INTERRUPT_TITLES), ['text-repeat-interrupted'], '★ 标题表只剩文本重复');
+    assert.equal(INTERRUPT_TITLES['text-repeat-interrupted'], '⚠️ 已强制打断：输出连续重复', '★ 标题文案');
+    for (const gone of ['idle-interrupted', 'loop-interrupted', 'tool-fail-interrupted']) {
+        assert.equal(INTERRUPT_CHECK_IDS.includes(gone), false, '★ 旧强制打断不再被红条认出：' + gone);
+        assert.equal(gone in INTERRUPT_TITLES, false, '★ 旧标题不得复活：' + gone);
     }
 });
 
@@ -187,13 +182,13 @@ test('★ 红条（渲染级）：子代理会话的打断记录不出现在红�
                         kind: 'owe',
                         goalId: 'sess-main',
                         at: 100,
-                        debt: { id: 'd1', check: 'idle-interrupted', content: '主代理这条被打断', status: 'open' },
+                        debt: { id: 'd1', check: 'text-repeat-interrupted', content: '主代理这条被打断', status: 'open' },
                     },
                     {
                         kind: 'owe',
                         goalId: 'sess-sub',
                         at: 200,
-                        debt: { id: 'd2', check: 'idle-interrupted', content: '子代理这条被打断', status: 'open' },
+                        debt: { id: 'd2', check: 'text-repeat-interrupted', content: '子代理这条被打断', status: 'open' },
                     },
                 ],
             };
@@ -244,8 +239,8 @@ test('★ 红条（渲染级）：子代理会话的打断记录不出现在红�
             .filter((one) => one.props?.['data-role'] === 'interrupt-banner-title')
             .map((one) => one.children?.[0]);
         assert.ok(
-            titles.some((one) => String(one).includes('连续空转没有进展')),
-            '★ 标题用的是 idle-interrupted 那一条',
+            titles.some((one) => String(one).includes('输出连续重复')),
+            '★ 标题用的是唯一硬打断 text-repeat-interrupted 那一条',
         );
     } finally {
         globalThis.fetch = originalFetch;
@@ -434,16 +429,21 @@ test('★ 设置页横幅②：二审当前是「只用代码核对」时给一�
     );
 });
 
-test('★ 提示③：强制打断那个没字的复选框旁边补一行小字', () => {
+test('★ 提示③（v4）：旧总闸提示行退场；轮次控制卡只剩「只提醒」与「强制打断」两区', () => {
     const Card = createStuckCardSection(makePlainReact());
     const flat = flattenTree(Card({}));
-    const hint = flat.nodes.find((one) => one.props?.['data-role'] === 'stuck-interrupt-master-hint');
-    assert.ok(hint, '★ 总闸旁边那行小字在');
-    assert.equal(
-        String(hint.children?.[0]),
-        '总闸：关掉后下面四项全部不生效',
-        '★ 文案逐字一致',
-    );
+    const roles = flat.nodes.map((one) => one.props?.['data-role']).filter(Boolean);
+    for (const gone of ['stuck-interrupt-master-hint', 'stuck-enabled', 'stuck-interrupt-enabled']) {
+        assert.equal(roles.includes(gone), false, '★ 旧总闸/提示行已退场：' + gone);
+    }
+    assert.ok(roles.includes('round-control-soft-zone-title'), '★ 只提醒区标题在');
+    assert.ok(roles.includes('stuck-interrupt-zone-title'), '★ 强制打断区标题在');
+    for (const kind of ['toolFail', 'loop', 'textRepeat', 'idle']) {
+        assert.ok(roles.includes('soft-' + kind + '-row'), '★ 只提醒组四行都在：' + kind);
+        assert.ok(roles.includes('soft-' + kind + '-enabled'), '★ 只提醒组四行开关都在：' + kind);
+    }
+    assert.equal(roles.some((role) => String(role).includes('shortfall')), false, '★ 旧 shortfall 行不得复活');
+    assert.ok(roles.includes('hard-textRepeat-row'), '★ 强制打断只剩文本重复一行');
 });
 
 test('★ 提示④：选「自定义服务商」时补一句（还要宿主里有凭据）', () => {
@@ -507,26 +507,14 @@ test('★ 提示⑤：二审「最近一次没有评审」——四个原因各�
     );
 });
 
-test('★ 提示⑥：空转拦截**当前是关的**时，轮次控制卡顶部挂一句', () => {
-    // 钩子顺序：turnEnabled / turnSaveText / shortfallThreshold / interruptEnabled /
-    //           interruptKinds / idleRhythm / idleEnabled（索引 6）。
-    const Card = createStuckCardSection(makePlainReact([true, '', '3', true, {}, 'r3-hint2-stop5', false]));
-    const flat = flattenTree(Card({}));
-    const note = flat.nodes.find((one) => one.props?.['data-role'] === 'stuck-idle-disabled-note');
-    assert.ok(note, '★ 那句提示在');
-    assert.equal(String(note.children?.[0]), '空转拦截当前是关的', '★ 文案逐字一致');
-
-    const on = flattenTree(createStuckCardSection(makePlainReact())({}));
-    assert.equal(
-        on.nodes.some((one) => one.props?.['data-role'] === 'stuck-idle-disabled-note'),
-        false,
-        '★ 空转拦截开着 ⇒ 不给这句',
-    );
+test('★ 提示⑥（v4）：旧「空转拦截当前是关的」顶部提示 / 节奏档不再渲染；空转只剩只提醒行开关', () => {
+    const flat = flattenTree(createStuckCardSection(makePlainReact())({}));
+    const roles = flat.nodes.map((one) => one.props?.['data-role']).filter(Boolean);
+    for (const gone of ['stuck-idle-disabled-note', 'stuck-idle-rhythm', 'soft-shortfall-row']) {
+        assert.equal(roles.includes(gone), false, '★ 旧控件已退场：' + gone);
+    }
+    assert.ok(roles.includes('soft-idle-row') && roles.includes('soft-idle-enabled'), '★ 空转只在只提醒区有一行开关');
 });
-
-/* ══════════════════════════════════════════════════════════════════════════
- * ⑤ 铃铛首次出现时给一句说明（只出现一次）
- * ══════════════════════════════════════════════════════════════════════════ */
 
 test('★ 铃铛说明：第一次出现有那句话，看过之后不再出现', () => {
     resetPendingBellHintSeen();
@@ -642,63 +630,43 @@ const makeStatefulReact = () => {
     };
 };
 
-test('★ task-6：3 条不同 check 的未处理记录 ⇒ pick 出 1 条；批量 dismiss ⇒ dismissed 含 3 个 id；再 pick ⇒ null', () => {
+test('★ task-6（v4）：3 条记录里只有 text-repeat-interrupted 被认；旧 check 忽略；点一次 dismiss 关掉整批', () => {
     const records = THREE_PENDING_RECORDS;
     const picked = pickInterruptBanner(records, []);
     assert.ok(picked, '★ pick 得出一条（红条只显示一条）');
-    assert.equal(picked.id, 'd31', '★ 挑的是最新那条');
-    assert.equal(picked.check, 'text-repeat-interrupted', '★ 是那三种 check 之一');
+    assert.equal(picked.id, 'd31', '★ 挑的是最新那条唯一硬打断');
+    assert.equal(picked.check, 'text-repeat-interrupted', '★ 只有文本重复是合法硬打断');
 
     const pending = pickPendingInterrupts(records, []);
-    assert.equal(pending.length, 3, '★★ 当前这一批有 3 条未处理（每种 check 至多一条）');
-    assert.deepEqual(
-        pending.map((one) => one.id).sort(),
-        ['d12', 'd24', 'd31'],
-        '★★ 这一批的 id 就是那 3 条',
-    );
-    assert.ok(
-        pending.some((one) => one.id === picked.id),
-        '★ 显示的那条一定在这一批里（红条与「知道了」用的是同一套口径）',
-    );
+    assert.equal(pending.length, 1, '★★ 旧 idle-interrupted / tool-fail-interrupted 记录不再被红条认出');
+    assert.deepEqual(pending.map((one) => one.id), ['d31'], '★★ 这一批只有文本重复那一条');
+    assert.equal(pickInterruptBanner(records, []).id, pending[0].id, '★ 显示的那条就在这一批里');
 
     const store = new Map();
     const restore = withFakeLocalStorage(store);
     try {
         const after = dismissInterruptIds(pending.map((one) => one.id));
-        assert.equal(after.length, 3, '★ dismissed 含 3 个 id');
-        assert.deepEqual([...after].sort(), ['d12', 'd24', 'd31'], '★ dismissed 就是那 3 个 id');
-        assert.equal(
-            pickInterruptBanner(records, after),
-            null,
-            '★★ 再 pick ⇒ null（点一次就把这一批全关掉了，不该再顶上下一条）',
-        );
+        assert.deepEqual([...after], ['d31'], '★ dismissed 含这一批的 id');
+        assert.equal(pickInterruptBanner(records, after), null, '★★ 再 pick ⇒ null（点一次就把这一批全关掉）');
     } finally {
         restore();
     }
 });
 
-test('★ task-6（渲染级）：红条说清「还有 2 条」，点一次「知道了」把 3 条一次全关掉', async () => {
+test('★ task-6（渲染级，v4）：只有一条合法硬打断 ⇒ 不说「还有 N 条」，点一次「知道了」关掉它', async () => {
     const restoreFetch = withThreePendingFetch();
     const store = new Map();
     const restoreStorage = withFakeLocalStorage(store);
     try {
         const app = makeStatefulReact();
         for (const fn of app.effects) fn();
-        // 让 fetch 那一轮 Promise 跑完（setState 在 then 里 ⇒ 会自动重渲染）。
         await new Promise((resolve) => { setTimeout(resolve, 0); });
 
         const flat = flattenTree(app.getTree());
         const text = flat.texts.join('\n');
-        assert.ok(text.includes('文本重复被拦截'), '★ 红条显示的是最新那条');
-        assert.ok(
-            text.includes('还有 2 条同类提醒，点一次一起关掉'),
-            '★★ 红条正文说清「还有 2 条同类提醒，点一次一起关掉」',
-        );
-        assert.equal(
-            interruptBatchHintText(2),
-            '还有 2 条同类提醒，点一次一起关掉',
-            '★ 那句话逐字一致',
-        );
+        assert.ok(text.includes('文本重复被拦截'), '★ 红条显示的是最新那条合法硬打断');
+        assert.equal(text.includes('还有 2 条同类提醒'), false, '★★ 旧 check 不算同类提醒（v4 只剩一条，不该显示还有 N 条）');
+        assert.equal(interruptBatchHintText(2), '还有 2 条同类提醒，点一次一起关掉', '★ 纯函数措辞保留（多条文本重复时仍可用）');
         assert.equal(interruptBatchHintText(0), '', '★ 没有别的提醒时不显示那句');
 
         const button = flat.nodes.find((one) => one.props?.['data-role'] === 'interrupt-banner-dismiss');
@@ -707,16 +675,12 @@ test('★ task-6（渲染级）：红条说清「还有 2 条」，点一次「�
         await new Promise((resolve) => { setTimeout(resolve, 0); });
 
         const stored = JSON.parse(store.get('dsh-goal-contract.interrupt-dismissed') ?? '[]');
-        assert.deepEqual(
-            [...stored].sort(),
-            ['d12', 'd24', 'd31'],
-            '★★ 一次点就把 3 个 id 全写进去了（不再只记眼前那一条）',
-        );
+        assert.deepEqual([...stored].sort(), ['d31'], '★★ 一次点就把这一批（唯一一条）写进去了');
         const after = flattenTree(app.getTree());
         assert.equal(
             after.nodes.some((one) => one.props?.['data-role'] === 'interrupt-banner'),
             false,
-            '★★ 红条消失了（一次全关掉，不该再顶上下一条）',
+            '★★ 红条消失了（旧 check 不该让红条继续顶着）',
         );
     } finally {
         restoreStorage();

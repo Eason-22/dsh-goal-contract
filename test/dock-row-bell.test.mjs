@@ -977,7 +977,8 @@ const BANNER_ENTRY = {
     kind: 'owe',
     goalId: 'sess-main',
     at: 100,
-    debt: { id: 'd1', check: 'idle-interrupted', content: '主代理这条被打断', status: 'open' },
+    // ★ 2026-12-19 v4：唯一硬打断是文本重复；旧 idle-interrupted 不再被红条识别。
+    debt: { id: 'd1', check: 'text-repeat-interrupted', content: '主代理这条被打断', status: 'open' },
 };
 
 /**

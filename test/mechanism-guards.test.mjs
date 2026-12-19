@@ -158,7 +158,7 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         file: 'src/client.js',
         names: [
             'APPROVAL_OPTIONS', 'formatCriticStatus', 'isOnboardingSeenLocally',
-            'resetOnboardingSeenLocally', 'createDebtLockSection', 'resetGoalContractProjectionWarning',
+            'resetOnboardingSeenLocally', 'resetGoalContractProjectionWarning',
             'shouldRefetchOnRefreshSeq', 'resetPendingBellHintSeen', 'QUEUE_QUOTE_MAX_CHARS',
             'QUEUE_TEXT_MAX_CHARS', 'QUEUE_NEAR_MAX_CHARS', 'truncateQueueField',
         ],
@@ -185,8 +185,12 @@ const TEST_ONLY_WHITELIST = Object.freeze([
     },
     {
         file: 'src/index.js',
-        names: ['PROMISE_DECLARE_EVERY_TURN_REMINDER'],
-        why: '承诺申报的每轮提醒文案：0.5.0 已删该注入，常量只剩测试在读；清理归「旧死代码」单',
+        names: [
+            'PROMISE_DECLARE_EVERY_TURN_REMINDER',
+            // ★ 2026-12-19 v4：以下四项生产代码零调用、只有测试直接读 —— 逐条登记为欠账，清理归 src 残留单。
+            'pendingAbsenceRoundsOf', 'captureMergedNoticeText', 'migrateLegacyStuckConfig', 'buildDebtCompletionReminder',
+        ],
+        why: '承诺申报/旧陪伴/旧捕获合并提醒/旧欠账完成提醒的残留导出，以及 v4 配置迁移纯函数（旧 interrupt→v2 的单测入口）：生产代码不直接经过这些导出，只有测试在读；清理归「旧死代码」单（v4 配置迁移入口按队长要求保留给测试直验）',
     },
     {
         file: 'src/ledger.js',
@@ -219,11 +223,6 @@ const TEST_ONLY_WHITELIST = Object.freeze([
             'classifyToolCall', 'RECALL_CUE_KINDS',
         ],
         why: '规则面留下的旧判定函数：真机走新版检测器，这些只被测试直接读；清理归「旧死代码」单',
-    },
-    {
-        file: 'src/shortfall.js',
-        names: ['selfAcceptConfirmText', 'userRejectConfirmText'],
-        why: '人工确认文案：真机确认卡走另一份渲染，这两条只被测试直接读；清理归「旧死代码」单',
     },
     {
         file: 'src/tools.js',

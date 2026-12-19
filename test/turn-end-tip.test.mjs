@@ -191,7 +191,7 @@ test('★★ 没有待处理路由 → 下一轮一条都不加（零噪音）�
  *   那时多出来的那条【未处理的消息】**不是噪音，是正确判定**（不该靠关掉提醒来变绿）。
  *   ★ 同时钉住：老「回合末提醒」**依然**不单独注入（它已并进捕获提醒）。
  */
-test('★★ 模型没吭声（无正文、无成功工具）⇒ 新检测器该提醒，且只提醒一条', async () => {
+test('★★ 模型没吭声（无正文、无成功工具）⇒ v4 不再注入【未处理的消息】每回合提醒（零系统注入）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-turn-end-tip-silent-'));
   try {
     const reply = JSON.stringify({ quote: '顺便把文档也补了', hint: '另一件事', near: '', conf: 0.9 });
@@ -203,7 +203,6 @@ test('★★ 模型没吭声（无正文、无成功工具）⇒ 新检测器该
     const session = sessionOf('s-turn-end-tip-silent');
     await declare.execute({ action: 'declare',  objective: '把面板做完', acceptance: ['跑通测试'] }, session);
 
-    // ★ 这一回合：用户说了话，模型**没有正文、也没有工具**（**不调** deliverAssistantBody）。
     await handlers.get('agent/pre-step')(session, async () => ({
       messages: [humanMessage('顺便把文档也补了')],
     }));
@@ -211,10 +210,10 @@ test('★★ 模型没吭声（无正文、无成功工具）⇒ 新检测器该
 
     const input = [injectedMessage('<goal_round> Objective: 继续')];
     const second = await handlers.get('agent/pre-step')(session, async () => ({ messages: input }));
-    const notices = sentinelMessages(second);
-    assert.equal(notices.length, 1, `★★ 该提醒且只提醒一条（实际 ${notices.length}）`);
-    assert.ok(messageText(notices[0]).includes('顺便把文档也补了'), `★★ 提醒里要列出是哪句话：${messageText(notices[0])}`);
-    assert.equal(tipMessages(second).length, 0, '★★ 老「回合末提醒」依然不单独注入（已并进捕获提醒）');
+    assert.equal(sentinelMessages(second).length, 0, '★★ v4：旧【未处理的消息】每回合提醒已删，模型没吭声也不再注入它');
+    assert.equal(tipMessages(second).length, 0, '★★ 老「回合末提醒」也不单独注入');
+    const systemTexts = (second.messages ?? []).filter((m) => m?.source?.kind === 'system').map((m) => messageText(m));
+    assert.equal(systemTexts.some((text) => text.includes('【未处理的消息】')), false, '旧提醒标记不得出现');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

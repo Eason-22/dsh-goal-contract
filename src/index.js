@@ -144,30 +144,17 @@ import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules
 // ★★ t41（t19 审查 F4）：v5 施工总纲 §5.1 #6「goal_ask 提醒」这条**每回合注入已删**
 //   ⇒ 这里**不再 import**（那是死导入）。
 //   ★★ **文案函数本身留在 rules.js**（工具回执 / 单元测试还要用），不许跟着一起删。
-// ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 强制按配置执行动作。
-// ★★ t36：`detectRepetition` 以前**漏在这个导入里** —— 调用处抛 ReferenceError，
-//   又被外层 catch 吞成「本轮按未触发处理」，于是「同一动作反复做 → 强制提醒」
-//   在真机上**从未生效**（2026-11-09 日志实锤：detectRepetition is not defined）。
-// ★★★ 2026-11-26：t79 的「intent 连续未进展」两级判据（提醒 / 中断）**已整体删除**
-//   （用户拍板 A「全砍」）：判定函数与两段文案一并移除，账本不再按轮次注入提醒 / 中断。
-//   现在轮次控制只剩 detectStuck 一条判据（工具连续失败）。
-//   detectRepetition 保留导入仅为留档兼容（不再驱动拦截）。
-import { INTERRUPT_KINDS, detectRepetition, detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
-// ★★ 强制打断的**判定内核**（2026-11-26 交接文档 2.3）：纯逻辑、不碰宿主（只复用 activity.js 的报错签名归一化）。
-//   ★ 这一层**只判「该不该拦」**；真正的接线（记录 / 拦截 / 文案）在本文件里做。
+// ★ 轮次控制（契约第⑩条）：同一问题连续 N 轮没进展 → 只发一句软提醒，不拒绝调用、不停轮。
+//   由 interrupt.js 的记录器 `record -> 事件 -> 下一 pre-step 软提醒` 承担（2026-12-19 v4）。
+// ★★ 工具同错 / 循环检测的**判定内核**（src/interrupt.js）：纯逻辑、不碰宿主（只复用 activity.js 的报错签名归一化）。
+//   ★ 记录器只在工具真实执行完之后登记（`record(entry)`），没有调用前 judge / deny / cancel；
+//     达阈值时返回一次事件，接线层在下一 pre-step 以 `class="round-control"` 注入一句软文案。
 //   ★ 默认阈值也从这儿取 —— 判定内核与接线用**同一份**默认值，不各写一套。
-//   ★★ 「文本重复」的判定函数**在这里**（src/interrupt.js），**不在 stuck.js**：
-//   stuck.js 里那个 detectTextRepeat 是**旧口径**（按固定周期/块重复，返回 {hit,times}），
-//   本单要的是**两种命中**（整体重复 N 次 + 相邻两段换说法）+ 实时打断，返回 {repeated,count,reason}。
-//   ★★ 两者**同名**，所以这里**改名导入**（detectAssistantTextRepeat）：
-//   否则 test/stuck-wiring.test.mjs 的 t36 守卫（扫 index.js 源码里出现的 stuck.js 导出名）
-//   会判「调用了 stuck.js 的 detectTextRepeat 却没 import」—— 那是同名撞车，不是真缺导入。
+//   ★ 文本重复（唯一会停的项）的判定在 src/stream-breaker.js；旧的 stuck.js 与它那份 detectTextRepeat 已删除。
 import {
     DEFAULT_LOOP_MAX,
-    DEFAULT_TEXT_REPEAT_MAX,
     DEFAULT_TOOL_FAIL_MAX,
     createInterruptTracker,
-    detectTextRepeat as detectAssistantTextRepeat,
     isInterruptDenialText,
 } from './interrupt.js';
 import {
@@ -203,33 +190,18 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-// ★★★ t34/t35：老判定（legacy）已下架 ⇒ 这里只留**还在用**的那几样：
-//   `disarmNativeGoal`（等你拍板 / 新判定的空转拦截都要暂停原生目标）、
-//   `takeIdleNotice`（取「下一轮开头念的那句」）、`IDLE_STOP_MESSAGE`（空转暂停提示的原文）。
-//   ★ t35：老引擎那几样（`judgeIdleTurn` / `structuralIdleVerdict` / `readIdleWindowRounds`
-//   / `judgeIdleWindow` / `idleCodeEvidence` / `runIdleBlindSelfTest` …）**已经删掉**（src/idle-guard.js
-//   现在只剩节奏层 + 暂停动作）；判定只剩新判定那一条（src/detect-runtime.js）。
-import { disarmNativeGoal, takeIdleNotice, IDLE_STOP_MESSAGE } from './idle-guard.js';
-
-/**
- * 目标停在「等你拍板」时，下一轮开头要显示的那句话。
- *
- * ★★ 2026-12-03 用户拍板（选项 A）：二审判出「这条得你来定」之后，目标**停在这里**、
- *   不再一轮轮空跑烧 token。判据来自账本里那条确定的标记（waitingHumanOf），
- *   不靠模型判 —— 模型掉线时这条也得成立。
- * ★ 用大白话写：这句话会直接出现在正文里，用户不是程序员。
- */
-export const WAITING_HUMAN_STOP_MESSAGE = '二审说这条得你来定，目标已经停在这里等你拍板，不再空跑。';
-
-/**
- * 「等你拍板」那条提示的**注入来源名**（注入门用它认人）。
- *
- * ★★★ t34：老判定（legacy）已下架 ⇒ 注入来源只剩两个：
- *   · `sentinel` —— 新判定自己的提醒（运行层认领）；
- *   · 这个 —— 「等你拍板」那条独立提示（接线层认领）。
- *   以前还有一个 `legacy`（老检测器那一侧）—— 那一路已下架，名字一起删。
- */
-const INJECT_SOURCE_WAITING_HUMAN = 'waiting-human';
+// ★★★ t34/t35 + v4：老判定（legacy）已下架 ⇒ `src/idle-guard.js` 现在只剩 `disarmNativeGoal`
+//   一个导出（「等你拍板」时暂停原生目标用；v4 起空转只提醒、不再暂停目标，也不再注入暂停提示）。
+//   ★ `takeIdleNotice` / `IDLE_STOP_MESSAGE` 已随 v4 删除；空转判定在 `src/detect-runtime.js`（`src/idle-v2.js`）。
+import { disarmNativeGoal } from './idle-guard.js';
+import {
+    ROUND_CONTROL_SOFT_CLASS,
+    toolFailSoftText,
+    loopSoftText,
+    idleSoftText,
+    textRepeatWarningSoftText,
+    textRepeatBrokenSoftText,
+} from './round-control-soft.js';
 
 /**
  * ★★★ t147（t145 审查 F2 / F10）：**生产路径的调试探针默认全关**。
@@ -263,10 +235,6 @@ import {
     TEXT_REPEAT_ANOMALY_CHECK_ID,
     // ★ 2026-12-08：文本重复的**软提醒**（提前 5 次，还没截断）—— 与「已截断」那条分开。
     TEXT_REPEAT_WARNING_CHECK_ID,
-    // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）被拦下时写的那两条异常提醒。
-    //   三种强制打断是三件事，各用各的 check id —— 面板上才分得清这次是被哪一种拦下的。
-    TOOL_FAIL_ANOMALY_CHECK_ID,
-    LOOP_ANOMALY_CHECK_ID,
     buildDebtBriefing,
     classifyErrorClass,
     describeDebt,
@@ -325,23 +293,6 @@ tempFileDebtsToClear,
     writePathOf,
 } from './debts.js';
 
-// ★★ t52：跨会话写锁（任务级单锁 + 无限等待 + 释放后通知）。
-//   ★ 注意：`writePathOf` 这个名字在 debts.js 那边已经有了（判断「这次工具调用是不是写文件」的另一种语义），
-//     所以这里起别名，免得两份实现被混用。
-import {
-    acquireWriteLock,
-    createLockStore,
-    lockStatus as readLockStatusOf,
-    normalizeRepoPath as normalizeWriteRepoPath,
-    releaseBySession,
-    releaseByTask,
-    sweepOrphanHolds,
-    writePathOf as writeToolPathOf,
-} from './tools.js';
-
-// ★★ t54：把锁状态读取器注册给路由层 —— `LOCKS_ROUTE_PATH` 的分发分支在 state-route.js，
-//   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
-import { parseInterruptPatch, setLocksReader } from './state-route.js';
 // ★★★ t31（施工总纲 §5.2 / §6.3 / §7 / §8）：**新检测器的运行层**。
 //   `src/detect-runtime.js` 把三个纯判定内核（活动采集 / 消息生命周期 / 空转判定：等待/终态豁免 + 多窗口燃烧率）
 //   接成一个可注入的检测器；本文件只做**接线**：把五类宿主事件喂进去、
@@ -350,8 +301,6 @@ import { parseInterruptPatch, setLocksReader } from './state-route.js';
 //   ★★ t34：老判定（legacy）已下架 ⇒ 运行层**没有模式**了（只有一套判定）。
 import {
     createDetectRuntime,
-    // ★★ t12：stop 分支要把「这是空转提醒」这一类标给注入出口（审计类名靠它分）。
-    DETECT_KIND_IDLE,
     // ★★ t84（F4）：账本读的超时兜底（审计不许被账本读拖住）。
     withSentinelTimeout,
     // ★★ t34：老配置自动迁到新判定（去掉 `mode` 那一档开关的残留）。
@@ -439,8 +388,6 @@ contractDowngradeReasons,
     //   ★★ t41：`INJECTION_TOGGLE_CLASSES` / `INJECTION_TOGGLE_DEFAULTS` 两个导入
     //     也**变成死导入**了（开关表改由 state-route.js 那一侧读写）⇒ 一并删掉。
     buildClosingList,
-    buildSessionStatusLine,
-    injectionClassOfDetectKind,
     injectionToggleEnabled,
     normalizeInjectionAudit,
     ROUTE_PENDING_TTL_MS,
@@ -520,15 +467,6 @@ import {
   reviewAskDecision,
   signalFingerprint,
 } from './critic.js';
-// ★★ 轮次控制 · 软提示的判定内核（src/shortfall.js）—— 纯函数零件，**本单把它接上线**。
-import {
-    SELF_ACCEPT_FAIL_MARKER,
-    judgeSelfAcceptFail,
-    judgeUserReject,
-    createShortfallCounter,
-    shortfallNoticeText,
-} from './shortfall.js';
-
 /** 插件名。组合层（cordis.patch.yml）里的包名与此对应。 */
 /**
  * 2026-11-13：往会话里注入「系统说的话」时，消息必须带稳定 id。
@@ -2052,1065 +1990,6 @@ export function createCaptureReminderStore({ loadSeen, saveSeen, logger = consol
     return { register, step };
 }
 
-// ── 轮次控制 · 软提示的**接线层**（2026-11-26）───────────────────────────────
-//
-// ★ 这一层补的是什么：`src/shortfall.js` 里的判定内核（自我验收标记 / 用户驳回分级 /
-//   次数计数 / 三段文案）**写了、测了 19 条，但插件里一个调用点都没有** ——
-//   「连着几次没干好 → 提醒一句」这件事在真机上从来没发生过。
-//   这一层把它接到 `agent/pre-step`：模型动手之前判一次，判完把提醒塞回上下文。
-//
-// ★ 三条铁律（缺一不可）：
-//   ① **只注入、不拦**：这一层永远不碰 `tools/pre-execute`、不 cancel turn。
-//      软提示的全部意义就是**不改变流程** —— 一旦开始拦，它就变成另一条路。
-//   ② **同一轮最多一条**：A（模型自认）/ C（达阈值）都命中时只发一条，
-//      优先级 **阈值提醒 > 自我提醒**。
-//   ③ **整块 try/catch**：判错、配置读炸、去重状态写不进去 —— 任何一条都不许把这一轮搞崩。
-//      漏记一次只是少提醒一句；把模型这一轮打断，代价大得多。
-//
-// ★★ 词表与模型的分工（**别把词表当判据** —— 2026-11-26 主代理纠正后的口径）：
-//   交接文档 §2.2 逐字写的是：
-//     「每次对方发话（用户说 / 主代理自己说完）→ 交给**抽取模型**判断：
-//       这条算不算『交付没达到预期』」
-//   而 `judgeUserReject` 是**关键词匹配**，不是语义判断 —— 用户换个说法抱怨
-//   （「白做了」「跟你说的不一样」「不是我要的那个」）词表完全看不见。
-//   所以分工是：
-//     · **词表 = 快速路径**：命中 explicit（高置信）→ 直接记一次，省掉一次模型调用；
-//       命中 vague / none → **一律入待判队列**，交给下一单接抽取模型判。
-//     · **模型 = 真正的判据**：下一单把队列喂给抽取模型，判「没达到预期」才记一次。
-//   ⇒ `judgeUserReject` 的结果决定「**走不走快速路径**」，**不决定「要不要判」**。
-
-/** 软提示的默认阈值（连着几次「没干好」算到阈值）。 */
-export const DEFAULT_SHORTFALL_THRESHOLD = 3;
-
-/** 软提示去重状态的文件名（写在插件状态目录下）。 */
-export const SHORTFALL_SEEN_FILE_NAME = 'shortfall-seen.json';
-
-/**
- * 软提示去重清单的**默认保留上限**（t100）。
- *
- * ★ 为什么要有上限：这份清单以前是**整份读进来、整份写回去**，只增不减
- *   （实测本机已经到 4.6MB，每条就是一条用户原话）⇒ 长期只会一直变大。
- * ★ 超出时丢**最老的**（数组是插入顺序 ⇒ 从头部丢），**刚加入的那条永远保留**
- *   （绝不做「静默丢新条目」那种上限）。
- *
- * @type {number}
- */
-export const DEFAULT_SHORTFALL_SEEN_LIMIT = 2000;
-
-/**
- * 取这一轮**最后一条 assistant 消息**（没有就返回 null）。
- *
- * ★ 为什么只取最后一条（不扫全历史）：会话历史里**讨论这个协议本身**就会提到标记词
- *   （「你只要输出『自我验收未通过』我就记一次」），扫全量会把那些讨论当成真的自认，
- *   白记一次 —— 记一次就多一次「没干好」，提醒立刻退化成噪音。
- * ★ 为什么倒着找：模型这一轮说的话永远排在最后，倒着找第一条命中就是「最近的那次自认」。
- *
- * @param {any[]} messages pre-step 的 decision.messages。
- * @returns {any|null} 那条 assistant 消息（没有就 null）。
- */
-export function lastAssistantMessageOf(messages) {
-    const list = Array.isArray(messages) ? messages : [];
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-        const message = list[i];
-        if (!message || typeof message !== 'object') continue;
-        const role = String(message.role ?? message.author ?? '').toLowerCase();
-        // ★ 'model' 是 OpenAI 风格那套 role（部分宿主用），一并认。
-        if (role === 'assistant' || role === 'model') return message;
-    }
-    return null;
-}
-
-/**
- * 自我验收这一侧的提醒文案（**接线层自己拼**，内核那三段文案一个字都不动）。
- *
- * ★ 为什么不在内核里加这一段：内核的文案是**协议的一部分**（标记词逐字照抄），
- *   已经测过 19 条；这一段只是「记一次了」的提醒壳，与协议无关，放在接线层最稳。
- * ★ 为什么写「提醒」而不写「拦截」：这一层是**只提醒、不拦**。文案里出现「拦截」
- *   两个字，模型会以为要停下来交作业（长篇解释、反复确认）—— 那就变成了另一种拦。
- *
- * @param {string} [detail] 模型自己给的「哪里没达预期」（判定内核抽出来的）。
- * @returns {string}
- */
-export function selfAcceptReminderText(detail) {
-    const reason = String(detail ?? '').trim();
-    return [
-        '【轮次控制 · 软提示 · 提醒】',
-        `你上一轮自己输出了「${SELF_ACCEPT_FAIL_MARKER}」—— 这一条记一次了。`,
-        reason === '' ? '' : `你自己给的理由：${reason}`,
-        '这是提醒：这一轮照常做事，不会被停下。',
-        '请回看刚才那一条具体哪里没达预期，把它改对，而不是换个说法把同样的活再干一遍。',
-    ].filter((line) => line !== '').join('\n');
-}
-
-/**
- * 取软提示的阈值（**从配置读 + 默认回落**，字段不存在 / 类型不对也不许崩）。
- *
- * ★ 为什么必须回落：宿主按 schema 校验配置，字段不存在 / 类型不对 / 值非法都可能发生。
- *   照用一个非法值（比如 0）等于「一上来就达阈值」—— 软提示会变成拦人的东西，
- *   与它的定位正好相反；抛错则会让插件整个挂掉。回落 3 = 回到内核的默认口径。
- *
- * @param {any} config 插件配置（已 plainConfig 拆过）。
- * @returns {number} 生效的阈值（正整数）。
- */
-export function resolveShortfallThreshold(config) {
-    const raw = Number(config?.shortfall?.threshold);
-    if (Number.isInteger(raw) && raw > 0) return raw;
-    return DEFAULT_SHORTFALL_THRESHOLD;
-}
-
-/**
- * 读软提示的去重状态（**坏内容一律当空**，绝不抛错）。
- *
- * ★ 为什么坏内容当空而不是报错：落盘文件是**外部输入**（可能被截断、被手工改坏）。
- *   坏文件只该退化成「没去重」（多判一句），不该把插件搞崩。
- *
- * @param {string} dir 插件状态目录。
- * @returns {Set<string>} 已经判过的用户原话。
- */
-export function readShortfallSeen(dir) {
-    const empty = new Set();
-    let raw;
-    try {
-        raw = fs.readFileSync(path.join(String(dir ?? ''), SHORTFALL_SEEN_FILE_NAME), 'utf8');
-    } catch {
-     // degrade: ★ 没写过这个文件 = 还没去重过（不是错误，别 warn）。
-        // ★ 没写过这个文件 = 还没去重过（不是错误，别 warn）。
-        return empty;
-    }
-    try {
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return empty;
-        const out = new Set();
-        for (const item of parsed) {
-            if (typeof item === 'string' && item.trim() !== '') out.add(item.trim());
-        }
-        return out;
-    } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        return empty;
-    }
-}
-
-/**
- * 写软提示的去重状态（**写失败只返回 false**，绝不抛错）。
- *
- * ★★★ t100：**保留上限**（默认 2000 条）—— 超出时丢**最老的**（从头部丢），
- *   **刚加入的那条永远保留**（绝不做「静默丢新条目」那种上限）。
- *   ★ 为什么可以丢最老的：被丢掉的原话下次再出现时会**重新判一次**
- *     —— 代价是「可能多判一次」，不会崩、也不会永久重复刷屏。
- * ★ 写盘仍是**整份重写**（这个文件本来就小，允许）；写失败仍只返回 false、不抛。
- *
- * @param {string} dir 插件状态目录。
- * @param {Set<string>|string[]} seen 已经判过的用户原话。
- * @param {{limit?: number}} [options] limit —— 保留上限（测试可以传小值）。
- * @returns {boolean} 写成功没有。
- */
-export function writeShortfallSeen(dir, seen, { limit = DEFAULT_SHORTFALL_SEEN_LIMIT } = {}) {
-    try {
-        const raw = seen instanceof Set ? [...seen] : (Array.isArray(seen) ? seen : []);
-        const max = Number.isFinite(Number(limit)) && Number(limit) > 0
-            ? Math.floor(Number(limit))
-            : DEFAULT_SHORTFALL_SEEN_LIMIT;
-        // ★ 超出上限 ⇒ 只留**最后 max 条**（数组是插入顺序 ⇒ 头部是最老的）。
-        //   这样「刚加入的那条」（永远在末尾）一定保留。
-        const items = raw.length > max ? raw.slice(raw.length - max) : raw;
-        const file = path.join(String(dir ?? ''), SHORTFALL_SEEN_FILE_NAME);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, JSON.stringify(items, null, 2), 'utf8');
-        return true;
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        return false;
-    }
-}
-
-/**
- * 一条 assistant 消息的稳定标识（**同一条消息在多个模型步里算同一条**）。
- *
- * ★ 为什么必须有：pre-step **每个模型步**都跑一次，而模型上一轮说的话会一直待在
- *   上下文里 —— 不认「同一条」，一次自认会被数成好几次，第一轮就撞到阈值。
- * ★ 为什么优先用 id：宿主给的消息有稳定 id；没有 id 就退回正文哈希（同样稳定）。
- *
- * @param {any} message 那条消息。
- * @param {string} text 它的正文。
- * @returns {string}
- */
-function assistantMarkOf(message, text) {
-    const id = message?.id ?? message?.messageId;
-    if (id !== undefined && id !== null && String(id) !== '') return `id:${String(id)}`;
-    return `text:${createHash('sha256').update(text).digest('hex').slice(0, 32)}`;
-}
-
-/**
- * 软提示的**接线层**（每个插件实例一份）。
- *
- * ★ 为什么做成工厂而不是模块级状态：模块级状态在同一个进程里跨会话存活 ——
- *   DSH 重启后残留的旧计数会在新会话第一轮冒出来，凭空多记一次。
- *   （与内核 createShortfallCounter 同款口径。）
- *
- * ★ 去重（**同一句用户原话只判一次**）照 `createCaptureReminderStore` 的
- *   `loadSeen` / `saveSeen` 风格：两个都可以不给 ——
- *   不给 = 纯内存去重；给了 = 多一份磁盘副本（插件重载 / DSH 重启后同一句不再重复判）。
- *   读失败 / 写失败一律只 warn，**绝不因此让软提示整个不工作**：
- *   去重坏了最多多判一句，绝不能把这一轮搞崩。
- *
- * @param {{threshold?: number, loadSeen?: () => Set<string>|string[], saveSeen?: (seen: Set<string>) => unknown, logger?: any}} [options]
- * @returns {object} 接线句柄（形状见下面的注释）。
- */
-export function createShortfallWiring({ threshold = DEFAULT_SHORTFALL_THRESHOLD, loadSeen, saveSeen, logger = console } = {}) {
-    /** 每个会话一份状态（会话 → 状态）。 */
-    const sessions = new Map();
-    /** 生效的阈值（**可变**：面板改设置时要立刻生效，不用重启）。 */
-    let currentThreshold = counterThreshold(threshold);
-    /** 落盘的去重状态（已判过的用户原话）—— 没有 loadSeen 时它永远是空 Set。 */
-    let diskSeen = new Set();
-    /** 待模型判断的队列（下一单接抽取模型后取走）。 */
-    const pending = [];
-    /**
-     * 待判队列的**硬上限**（条）。
-     *
-     * ★ 为什么必须封顶：待判队列是**纯内存**的 —— 长会话里
-     *   「用户随口一句」与「模型上一轮输出」会一直堆着，不封顶就是无限增长；
-     *   而且越老的条目越没有判定价值（那几轮的上下文早滚过去了）。
-     */
-    const pendingCap = SHORTFALL_PENDING_CAP;
-
-    /**
-     * 取（并初始化）一个会话的状态。
-     *
-     * @param {string} sessionId 会话 id。
-     * @returns {object|null} 状态（没有会话 id 就 null）。
-     */
-    const stateOf = (sessionId) => {
-        const id = String(sessionId ?? '').trim();
-        if (id === '') return null;
-        let state = sessions.get(id);
-        if (!state) {
-            state = {
-                // ★ 用**当前**阈值建计数器（面板改设置后新建的会话立刻用新值）。
-                counter: createShortfallCounter({ threshold: currentThreshold }),
-                /** 已经判过的用户原话（键 = 原话 trim 串）—— 同一句只判一次。 */
-                seenQuotes: new Set(diskSeen),
-                /** 这一轮已经记过的用户原话（键 = 轮次标识 + 原话）—— 防同一模型步重复记。 */
-                countedUserTurns: new Set(),
-                /** 已经记过的 assistant 消息（键 = 消息标识）—— 同一条自认只记一次。 */
-                countedAssistant: new Set(),
-            };
-            sessions.set(id, state);
-        }
-        return state;
-    };
-
-    /**
-     * 读磁盘上的去重状态（**容错**：读不出来 / 抛错 → 保留已知副本，绝不崩）。
-     *
-     * @returns {void}
-     */
-    const loadDiskSeen = () => {
-        if (typeof loadSeen !== 'function') return;
-        try {
-            const loaded = loadSeen();
-            const items = loaded instanceof Set
-                ? [...loaded]
-                : (Array.isArray(loaded) ? loaded : []);
-            const next = new Set();
-            for (const item of items) {
-                if (typeof item === 'string' && item.trim() !== '') next.add(item.trim());
-            }
-            // 读出来是空的 / 形状不对 → 保留已知副本（不因为一次读失败把「已经判过」忘掉）。
-            if (next.size > 0) diskSeen = next;
-        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            logger?.warn?.(`[${name}] 软提示去重状态读不出来（按内存态处理）: ${error?.message ?? error}`);
-        }
-    };
-
-    /**
-     * 写磁盘上的去重状态（**容错**：写失败只 warn，不影响这一条登记）。
-     *
-     * @returns {void}
-     */
-    const saveDiskSeen = () => {
-        if (typeof saveSeen !== 'function') return;
-        const all = new Set(diskSeen);
-        for (const state of sessions.values()) {
-            for (const quote of state.seenQuotes) all.add(quote);
-        }
-        // ★★ t100：内存副本也按**同一个上限**裁（文件封顶了、内存却一直涨是假封顶）。
-        //   裁法一致：只留最后 N 条（插入顺序 ⇒ 头部是最老的，刚加入的永远在末尾）。
-        const ordered = [...all];
-        const kept = ordered.length > DEFAULT_SHORTFALL_SEEN_LIMIT
-            ? ordered.slice(ordered.length - DEFAULT_SHORTFALL_SEEN_LIMIT)
-            : ordered;
-        const toSave = new Set(kept);
-        try {
-            const ok = saveSeen(toSave);
-            // 返回 false = 写失败了（写函数自己已经 warn 过）→ 不更新内存副本。
-            if (ok === false) return;
-            diskSeen = toSave;
-        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            logger?.warn?.(`[${name}] 软提示去重状态写不进去（按内存态处理）: ${error?.message ?? error}`);
-        }
-    };
-
-    /**
-     * 达阈值时拼出那句提醒（**内核文案**，一个字都不改）。
-     *
-     * @param {object} state 会话状态。
-     * @returns {string} 提醒文案（没到阈值就是空串）。
-     */
-    const noticeOf = (state) => {
-        if (!state.counter.reached()) return '';
-        const text = shortfallNoticeText(state.counter.count(), state.counter.threshold);
-        state.counter.reset();
-        return text;
-    };
-
-    /**
-     * 喂一轮（**每个 pre-step 调一次**）。
-     *
-     * @param {string} sessionId 会话 id。
-     * @param {{messages?: any[], userQuote?: string}} input 这一轮的上下文与用户原话。
-     * @returns {{inject: string, counted: number, count: number, selfHit: boolean,
-     *            prescreen: string, queued: number, reason: string}}
-     *   inject = 这一轮该注入的文案（没有就是空串）；counted = 这一轮记了几次；
-     *   count = 当前累计；selfHit = 模型自认有没有命中；
-     *   prescreen = 词表预筛的结果（'explicit'|'vague'|'none'，**不是判据**）；
-     *   queued = 这一轮入待判队列的条数。
-     */
-    const step = (sessionId, input = {}) => {
-        // ★ 入参一律按「脏输入」处理：不是对象 → 当空；messages 不是数组 → 当空数组。
-        //   这一层是 fail-open 的：判错最多少提醒一句，绝不许把模型这一轮搞崩。
-        const source = (input === null || typeof input !== 'object') ? {} : input;
-        const messages = Array.isArray(source.messages) ? source.messages : [];
-        const rawQuote = source.userQuote;
-        const userQuote = rawQuote === null || rawQuote === undefined ? '' : String(rawQuote);
-        const state = stateOf(sessionId);
-        if (!state) {
-            return { inject: '', counted: 0, count: 0, selfHit: false, prescreen: 'none', queued: 0, reason: '没有会话 id' };
-        }
-        const quote = userQuote.trim();
-        const turnMark = userTurnMark(messages);
-        let counted = 0;
-        let queued = 0;
-        let selfHit = false;
-        let reason = '';
-
-        // ── A. 主代理自己承认没干好 ─────────────────────────────────────────
-        // ★ 为什么在这个时机判：pre-step 是「模型动手之前」那一刻，
-        //   decision.messages 里已经带着模型上一轮说的话 —— 判完把提醒塞回上下文，
-        //   模型**这一轮**就能看见（不用等下一圈）。
-        // ★ 为什么只看**最后一条** assistant：历史里讨论这个协议本身就会提到标记词，
-        //   扫全量会把讨论当成真自认，白记一次。
-        const lastAssistant = lastAssistantMessageOf(messages);
-        const assistantText = lastAssistant ? messageTextOf(lastAssistant) : '';
-        const selfJudge = judgeSelfAcceptFail(assistantText);
-        if (selfJudge.hit) {
-            const mark = assistantMarkOf(lastAssistant, assistantText);
-            // ★ 同一条 assistant 消息只记一次（pre-step 每个模型步都跑一次，
-            //   同一句话会一直待在上下文里 —— 不认「同一条」就会把一次自认数成好几次）。
-            if (!state.countedAssistant.has(mark)) {
-                state.countedAssistant.add(mark);
-                state.counter.hit();
-                counted += 1;
-                selfHit = true;
-                reason = '模型自认没干好';
-            }
-        }
-
-        // ── B. 用户这一轮的话（**词表只是快速路径，不是判据**）────────────────
-        const userJudge = judgeUserReject(quote);
-        const prescreen = userJudge.level;
-        if (prescreen === 'explicit') {
-            // ★ 高置信快速路径：明确否认几乎不可能是客套 → 直接记一次，
-            //   省掉一次抽取模型调用。
-            // ★ 同一轮同一句只记一次（pre-step 每个模型步都跑一次，用户那句话一直待在上下文里）。
-            const countedKey = `${turnMark}|${quote}`;
-            if (!state.countedUserTurns.has(countedKey)) {
-                state.countedUserTurns.add(countedKey);
-                state.counter.hit();
-                counted += 1;
-                reason = `用户明确驳回（${userJudge.reason}）`;
-            }
-        } else if (quote !== '') {
-            // ★ vague / none → **一律入待判队列**，交给下一单接抽取模型判。
-            //   （词表看不见「白做了」「跟你说的不一样」这类说法 —— 不能因为词表没命中就跳过。）
-            // ★ 同一句用户原话只入队一次（键 = 原话 trim 串）。
-            if (!state.seenQuotes.has(quote)) {
-                state.seenQuotes.add(quote);
-                pending.push({
-                    sessionId: String(sessionId ?? ''),
-                    speaker: 'user',
-                    text: quote,
-                    prescreen,
-                    mark: turnMark,
-                    at: Date.now(),
-                });
-                // ★ 队列封顶（超了丢最旧的）—— 不封顶就是无限增长。
-                trimPending();
-                queued += 1;
-                saveDiskSeen();
-                reason = reason === '' ? `用户话已入待判队列（词表：${prescreen}）` : reason;
-            }
-        }
-
-        // ── 模型的自我验收这一侧也要入队（交接文档：「用户说 / 主代理自己说完」）──
-        // ★ 但**已经自认过的那条不重复入队**：模型自己都输出标记词了，
-        //   再让模型判一遍「这算不算没达到预期」是同一件事判两遍（还会重复计数）。
-        if (assistantText !== '' && !selfHit) {
-            const mark = assistantMarkOf(lastAssistant, assistantText);
-            if (!state.countedAssistant.has(`queued:${mark}`)) {
-                state.countedAssistant.add(`queued:${mark}`);
-                pending.push({
-                    sessionId: String(sessionId ?? ''),
-                    speaker: 'assistant',
-                    text: assistantText,
-                    prescreen: 'none',
-                    mark: turnMark,
-                    at: Date.now(),
-                });
-                // ★ 队列封顶（超了丢最旧的）—— 不封顶就是无限增长。
-                trimPending();
-                queued += 1;
-                reason = reason === '' ? '模型上一轮输出已入待判队列' : reason;
-            }
-        }
-
-        // ── C. 达阈值 ─────────────────────────────────────────────────────
-        const notice = noticeOf(state);
-
-        // ── 同一轮最多注入一条 ─────────────────────────────────────────────
-        // ★ 优先级：阈值提醒 > 自我提醒。
-        //   阈值提醒排第一：它是「累计到头了」的那句总结，这一轮漏了它，前面积的那几次就白攒了。
-        const inject = notice || (selfHit ? selfAcceptReminderText(selfJudge.detail) : '');
-        if (inject !== '' && reason === '') reason = selfHit ? '模型自认没干好' : '达到阈值';
-
-        return {
-            inject,
-            counted,
-            count: state.counter.count(),
-            selfHit,
-            prescreen,
-            queued,
-            reason,
-        };
-    };
-
-    /**
-     * 记一次「没达到预期」（**下一单接抽取模型后调它**）。
-     *
-     * ★ 为什么单独暴露：真正的判据是模型；模型判「没达到预期」之后，
-     *   要记一次、要判有没有到阈值 —— 这两件事都在这一层里做，
-     *   下一单不许自己另数一遍（两套计数会对不上）。
-     *
-     * @param {string} sessionId 会话 id。
-     * @param {string} [reason] 判据说明（写进日志，方便排查）。
-     * @returns {{inject: string, count: number}} inject = 达阈值时该注入的提醒（没到就是空串）；
-     *   count = 这一次记完之后的**累计**（达阈值提醒之后计数器已归零，但这里的 count 留着那一刻的数）。
-     */
-    const hit = (sessionId, reason = '') => {
-        const state = stateOf(sessionId);
-        if (!state) return { inject: '', count: 0 };
-        const total = state.counter.hit();
-        const inject = noticeOf(state);
-        if (reason !== '') logger?.debug?.(`[${name}] 软提示记一次（${reason}），累计 ${total}`);
-        return { inject, count: total };
-    };
-
-    /**
-     * 取走待模型判断的队列（**取走 = 清空**：模型判过的就不该再判一遍）。
-     *
-     * ★ 这是**给下一单接抽取模型的接口**：把队列里的每一条喂给模型，
-     *   判「这条算不算交付没达到预期」；判「算」的调 {@link hit} 记一次。
-     *
-     * @param {string} [sessionId] 只取这个会话的（不给 = 全部会话）。
-     * @returns {Array<{sessionId: string, speaker: 'user'|'assistant', text: string,
-     *                  prescreen: 'explicit'|'vague'|'none', mark: string, at: number}>}
-     */
-    const takePending = (sessionId) => {
-        const id = sessionId === undefined || sessionId === null ? '' : String(sessionId).trim();
-        if (id === '') return pending.splice(0, pending.length);
-        const taken = pending.filter((item) => item.sessionId === id);
-        for (const item of taken) {
-            const index = pending.indexOf(item);
-            if (index >= 0) pending.splice(index, 1);
-        }
-        return taken;
-    };
-
-    /**
-     * 待判队列的**上限**：超了丢最旧的、留最近 N 条（记一条 debug）。
-     *
-     * ★ 为什么丢最旧的而不是丢最新的：越新的发言越可能还在讲这件事，
-     *   越老的那条对应的上下文早就滚过去了 —— 判它也判不出名堂。
-     *
-     * @returns {number} 丢掉的条数（没丢就是 0）。
-     */
-    const trimPending = () => {
-        if (pending.length <= pendingCap) return 0;
-        const dropped = pending.length - pendingCap;
-        pending.splice(0, dropped);
-        logger?.debug?.(`[${name}] 软提示待判队列超上限（${pendingCap} 条），丢掉最旧的 ${dropped} 条`);
-        return dropped;
-    };
-
-    /**
-     * 取走**一批**待判项（最多 max 条）—— **剩下的留在队列里**。
-     *
-     * ★ 为什么要有它（而不是直接用 takePending）：
-     *   takePending 是「取走即清空」；一轮只喂 10 条给模型时，
-     *   用 takePending 会把多出来的**一起清掉**（那几条就永远没人判了）。
-     *   takePendingBatch 只取走前 max 条，**其余留下一轮**。
-     *
-     * @param {string} [sessionId] 只取这个会话的（不给 = 全部会话）。
-     * @param {number} [max] 这一批最多取几条（非法值回落 SHORTFALL_MODEL_BATCH）。
-     * @returns {Array<object>} 取走的那一批（按入队顺序：旧的在前）。
-     */
-    const takePendingBatch = (sessionId, max = SHORTFALL_MODEL_BATCH) => {
-        const limit = Number.isInteger(max) && max > 0 ? max : SHORTFALL_MODEL_BATCH;
-        const id = sessionId === undefined || sessionId === null ? '' : String(sessionId).trim();
-        const taken = [];
-        for (let i = 0; i < pending.length; ) {
-            if (taken.length >= limit) break;
-            const item = pending[i];
-            if (id === '' || item.sessionId === id) {
-                taken.push(item);
-                pending.splice(i, 1);
-                // ★ 不 i++：splice 之后下一条已经挪到 i 上了。
-                continue;
-            }
-            i += 1;
-        }
-        return taken;
-    };
-
-    /**
-     * 只看队列、不取走（调试 / 面板用）。
-     *
-     * @param {string} [sessionId] 只看这个会话的（不给 = 全部）。
-     * @returns {Array<object>}
-     */
-    const peekPending = (sessionId) => {
-        const id = sessionId === undefined || sessionId === null ? '' : String(sessionId).trim();
-        if (id === '') return [...pending];
-        return pending.filter((item) => item.sessionId === id);
-    };
-
-    /**
-     * 清空待判队列（模型判完之后用不上就清掉）。
-     *
-     * @param {string} [sessionId] 只清这个会话的（不给 = 全部）。
-     * @returns {void}
-     */
-    const clearPending = (sessionId) => {
-        const id = sessionId === undefined || sessionId === null ? '' : String(sessionId).trim();
-        if (id === '') {
-            pending.length = 0;
-            return;
-        }
-        for (let i = pending.length - 1; i >= 0; i -= 1) {
-            if (pending[i].sessionId === id) pending.splice(i, 1);
-        }
-    };
-
-    /**
-     * 这个会话当前累计了几次「没干好」。
-     *
-     * @param {string} sessionId 会话 id。
-     * @returns {number}
-     */
-    const countOf = (sessionId) => sessions.get(String(sessionId ?? '').trim())?.counter.count() ?? 0;
-
-    /**
-     * 这个会话已经判过哪些用户原话（键 = 原话 trim 串）。
-     *
-     * @param {string} sessionId 会话 id。
-     * @returns {Set<string>}
-     */
-    const seenQuotesOf = (sessionId) => new Set(sessions.get(String(sessionId ?? '').trim())?.seenQuotes ?? []);
-
-    /**
-     * 改生效的阈值（**面板改设置时调它** —— 不用重启就能生效）。
-     *
-     * ★ 已有会话的计数器也换成新阈值，但**累计次数不丢**（按原次数补回去）。
-     *
-     * @param {number} value 新阈值（非法值回落 3 —— 与内核同一口径）。
-     * @returns {number} 生效的阈值。
-     */
-    const setThreshold = (value) => {
-        const next = counterThreshold(value);
-        if (next === currentThreshold) return currentThreshold;
-        currentThreshold = next;
-        for (const state of sessions.values()) {
-            const previous = state.counter.count();
-            const counter = createShortfallCounter({ threshold: next });
-            for (let i = 0; i < previous; i += 1) counter.hit();
-            state.counter = counter;
-        }
-        handle.threshold = next;
-        logger?.info?.(`[${name}] 软提示阈值已更新（${next} 次没干好就提醒一句）`);
-        return currentThreshold;
-    };
-
-    loadDiskSeen();
-
-    const handle = {
-        /** 生效的阈值（非法入参回落到 3 —— 与内核 createShortfallCounter 同款）。 */
-        threshold: currentThreshold,
-        step,
-        hit,
-        takePending,
-        takePendingBatch,
-        peekPending,
-        clearPending,
-        countOf,
-        seenQuotesOf,
-        /** 待判队列的硬上限（条）。 */
-        pendingCap: pendingCap,
-        /** 待判队列的长度（调试用）。 */
-        pendingCount: () => pending.length,
-        /** 改生效阈值（面板改设置时调它 —— 不用重启就生效）。 */
-        setThreshold,
-    };
-    return handle;
-}
-
-/**
- * 接线层实际生效的阈值（非法入参回落到 3 —— 与内核 createShortfallCounter 同款）。
- *
- * @param {any} threshold 传入的阈值。
- * @returns {number}
- */
-function counterThreshold(threshold = DEFAULT_SHORTFALL_THRESHOLD) {
-    const raw = Number(threshold);
-    return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_SHORTFALL_THRESHOLD;
-}
-
-/**
- * 当前挂载的软提示接线（**每个进程一个**）。
- *
- * ★ 为什么做成模块级：下一单要「把待判队列喂给抽取模型、判完再记一次」，
- *   那一步在别的函数里（不能是 apply() 内部的局部变量）。
- *   与本文件既有的模块级台账（USER_SPOKE_AT 等）同款口径。
- */
-let currentShortfallWiring = null;
-
-/**
- * 拿当前挂载的软提示接线（**下一单接抽取模型的入口**）。
- *
- * ★ 用法（下一单）：
- *   const wiring = shortfallWiringOf();
- *   if (!wiring) return;                                   // 插件没挂载
- *   const pending = wiring.takePending(sessionId);          // 取走待判队列
- *   ...喂给抽取模型...
- *   if (判定「没达到预期」) wiring.hit(sessionId, '模型判定');  // 记一次（达阈值时它会返回该注入的提醒）
- *
- * @returns {object|null} 接线句柄（没挂载就 null）。
- */
-export function shortfallWiringOf() {
-    return currentShortfallWiring;
-}
-
-/**
- * 记下当前挂载的软提示接线（apply() 里调；测试也能直接塞一个进去）。
- *
- * @param {object|null} wiring 接线句柄。
- * @returns {void}
- */
-export function setShortfallWiring(wiring) {
-    currentShortfallWiring = wiring ?? null;
-}
-
-/**
- * 把软提示提醒塞回 pre-step 的 decision（**独立成函数**，pre-step 里只留一行调用）。
- *
- * ★ 为什么不直接写在 pre-step 里：pre-step 那几段已经被若干条**源码级守卫**盯着
- *   （捕获提醒那一块只许有一处注入调用、只许有 turnEndTips 那一段……）。
- *   在那里再加一处注入调用会把那些守卫顶红 —— 守卫守的是「捕获提醒那一块」，
- *   软提示是**另一件事**，不该跟它挤在同一块源码里。功能代码放这里，pre-step 只调用。
- *
- * ★ 注入通道统一走 injectedSessionMessage（消息体带稳定 id；缺 id 会让整段会话被判 corrupt）。
- *
- * @param {any} decision pre-step 的 decision。
- * @param {string} sessionId 会话 id。
- * @param {object} wiring 软提示接线（createShortfallWiring 的返回值）。
- * @param {{info?: Function, debug?: Function}} [logger] 日志。
- * @param {{stateDir?: string, sessionId?: string, turn?: number, toggles?: any}} [injection] 注入上下文。
- * @returns {any} 新的 decision（没有要注入的东西就原样返回）。
- */
-export function injectShortfallReminder(decision, sessionId, wiring, logger = console, injection = null) {
-    if (!wiring || !decision || !Array.isArray(decision.messages)) return decision;
-    const step = wiring.step(sessionId, {
-        messages: decision.messages,
-        // ★ 用户这一轮的原话：**与捕获提醒同一来源**（extractUserText ——
-        //   宿主注入的消息不算真人原话）。
-        userQuote: extractUserText(decision.messages),
-    });
-    if (step.inject === '') return decision;
-    logger?.info?.(`[${name}] 软提示已注入：${step.reason}`);
-    // ★★ t41（t19 审查 F1 / F2）：走**统一注入出口**（开关 + 审计一处收口）。
-    if (injection && typeof injection === 'object') {
-        return injectWithAudit(decision, {
-            ...injection,
-            className: 'round-control',
-            text: step.inject,
-            reason: '轮次控制 · 软提示（词表那一侧，事件触发）',
-        }).decision;
-    }
-    return {
-        ...decision,
-        messages: [...decision.messages, injectedSessionMessage(step.inject)],
-    };
-}
-
-// ── ★★ 软提示 · 抽取模型的**语义判断**（词表之上那一层） ────────────────────────
-//
-// ★ 为什么要这一层：词表（judgeUserReject）只是**快速预筛** —— 它能省掉一次
-//   模型调用（「不对」「重做」这种明确否认几乎不可能是客套），但它**看不懂**
-//   用户换种说法抱怨（「白做了」「跟你说的不一样」「这根本不是我说的那个」）。
-//   交接文档 2.2 逐字要求「交给『抽取模型』判断」，用户原话是「通过语义判断」。
-//   ⇒ 这一层就是那个「抽取模型」：把待判项**一次**发给模型，要一个严格 JSON 数组。
-//
-// ★ 三条硬口径（缺一不可）：
-//   ① **只注入不拦截**：这一层只影响「记不记一次」，绝不影响这一轮能不能跑完。
-//   ② **模型调不动就静默降级**：取不到 llm / 配置缺失 / 请求失败 / 返回非 JSON
-//      —— 一律按「没判到」处理（false），只记一条 debug，**绝不抛到上层**。
-//      一个会炸的判断器比没有判断器更危险（它让整轮直接作废）。
-//   ③ **拿不准判 false**：误报一次的代价是多提醒一句（软提示只提醒、不拦）；
-//      漏报一次的代价是少提醒一句。误报更便宜，所以偏向 false —— 而且 prompt
-//      里也把这条写死给模型，让模型的默认口径与代码一致。
-//
-// ★ 为什么是**异步流水线**（这一轮发出去、下一轮开头再取回来）：
-//   pre-step 是**每一轮**都跑的主路径；模型调用动辄几秒到几十秒，
-//   在 pre-step 里 await = 每一轮都被拖住（用户体感是「模型每次动手前都卡一下」）。
-//   ⇒ 这一轮只把队列**交给**模型（fire-and-forget），结果存内存；
-//     **下一轮**开头取上一轮的结果来计数。模型调用**绝不许挡在 pre-step 的返回路径上**。
-
-/** 待判队列的硬上限（条）：超了丢最旧的、留最近 N 条。 */
-export const SHORTFALL_PENDING_CAP = 20;
-
-/** 一次喂给抽取模型的批量上限（条）：同一轮只发一批，剩下留下一轮。 */
-export const SHORTFALL_MODEL_BATCH = 10;
-
-/**
- * 判定结果的 JSON 字段名（**常量**：prompt 里写什么、解析时就认什么 ——
- * 两处各打一遍的话，改了一处就静默失效：模型判了 true、解析读成 undefined，
- * 表现是「模型明明判了，计数就是不涨」，极难排查）。
- */
-const SHORTFALL_VERDICT_KEY_INDEX = 'index';
-const SHORTFALL_VERDICT_KEY_SHORTFALL = 'shortfall';
-const SHORTFALL_VERDICT_KEY_WHY = 'why';
-
-/** 判定调用的超时（毫秒）：超时按「没判到」处理。 */
-const SHORTFALL_MODEL_TIMEOUT_MS = 30000;
-
-/** 判定调用的输出上限（token）：一批 10 条的 JSON 结果，够用。 */
-const SHORTFALL_MODEL_MAX_TOKENS = 1200;
-
-/**
- * 判定用的 system prompt（**逐字写定**：判据与「拿不准判 false」都在里面）。
- *
- * ★ 为什么 prompt 里也写「拿不准时判 false」：
- *   代码侧的默认口径（解析不到 / 非 JSON → false）只兜得住「模型没给答案」，
- *   兜不住「模型给了答案但自己不确定」—— 那时要靠 prompt 把口径**对齐**，
- *   否则代码说 false、模型说 true，两边对不上，判据就没了。
- */
-const SHORTFALL_JUDGE_SYSTEM_PROMPT = [
-    '你是一个「交付有没有达到预期」的判定器。',
-    '下面给你若干条发言（用户说的话，或主代理自己说的话），逐条判断：',
-    '这条发言是否表明**上一轮交付没达到预期**（用户驳回 / 用户指出没做对 / 主代理自认没做好）。',
-    '判据只有三条：① 用户明确驳回；② 用户指出哪里没做对；③ 主代理自己承认没做好。',
-    '拿不准时判 false。',
-    '只输出一个 JSON 数组，不要输出解释、不要用代码块。',
-].join('\n');
-
-/**
- * 拼出这一批的判定 prompt（**一次请求问完一批**，不许一条一次调用）。
- *
- * @param {Array<{speaker?: string, text?: string}>} items 待判项。
- * @returns {string}
- */
-function buildShortfallJudgePrompt(items) {
-    const lines = items.map((item, index) => {
-        const speaker = item?.speaker === 'assistant' ? '主代理' : '用户';
-        const text = String(item?.text ?? '').slice(0, 500);
-        return `${index}. [${speaker}] ${text}`;
-    });
-    return [
-        `下面 ${items.length} 条待判定的发言（每行前面的数字是它的序号）：`,
-        ...lines,
-        `请对每一条各输出一个 JSON 对象，字段名固定用 "${SHORTFALL_VERDICT_KEY_INDEX}"、`
-            + `"${SHORTFALL_VERDICT_KEY_SHORTFALL}"、"${SHORTFALL_VERDICT_KEY_WHY}"。`,
-        '输出格式（严格 JSON 数组，不要代码块、不要别的文字）：',
-        `[{"${SHORTFALL_VERDICT_KEY_INDEX}":0,"${SHORTFALL_VERDICT_KEY_SHORTFALL}":true,`
-            + `"${SHORTFALL_VERDICT_KEY_WHY}":"一句话说明"}]`,
-        `一共 ${items.length} 条，每一条都要出现在结果里；`
-            + `拿不准的那条把 "${SHORTFALL_VERDICT_KEY_SHORTFALL}" 写成 false。`,
-    ].join('\n');
-}
-
-/**
- * 解析模型给的判定结果（**严格 JSON 数组**）。
- *
- * ★ 为什么要这么严：模型返回的东西只要不是「一个 JSON 数组」，就**全部当 false** ——
- *   宁可漏判（少提醒一句）也不误判（冤枉模型说它没干好）。
- *   部分解析（解析出几条用几条、其余当 false）也是可以的 —— 所以缺失的条目补成 false。
- *
- * @param {unknown} text 模型返回的原文。
- * @param {number} count 这一批有多少条。
- * @returns {Array<{index: number, shortfall: boolean, why: string}>|null} 解析失败返回 null。
- */
-function parseShortfallVerdicts(text, count) {
-    const raw = typeof text === 'string' ? text.trim() : '';
-    if (raw === '') return null;
-    const start = raw.indexOf('[');
-    const end = raw.lastIndexOf(']');
-    if (start < 0 || end <= start) return null;
-    let parsed;
-    try {
-        parsed = JSON.parse(raw.slice(start, end + 1));
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
-        return null;
-    }
-    if (!Array.isArray(parsed)) return null;
-    // ★ 先把每一条都按「没判到」铺好（缺失的条目 = 没判 = false）。
-    const result = [];
-    for (let index = 0; index < count; index += 1) {
-        result.push({ index, shortfall: false, why: '' });
-    }
-    for (const entry of parsed) {
-        if (!entry || typeof entry !== 'object') continue;
-        const rawIndex = Number(entry[SHORTFALL_VERDICT_KEY_INDEX]);
-        if (!Number.isInteger(rawIndex) || rawIndex < 0 || rawIndex >= count) continue;
-        const flag = entry[SHORTFALL_VERDICT_KEY_SHORTFALL];
-        // ★ 只有明确的 true 才算「没达到预期」；其余（含字符串 'false'、缺字段）一律 false。
-        const shortfall = flag === true || flag === 'true';
-        const why = typeof entry[SHORTFALL_VERDICT_KEY_WHY] === 'string'
-            ? entry[SHORTFALL_VERDICT_KEY_WHY].trim()
-            : '';
-        result[rawIndex] = { index: rawIndex, shortfall, why };
-    }
-    return result;
-}
-
-/**
- * 批量判断「这一条发言算不算交付没达到预期」（**一次请求问完一批**）。
- *
- * ★ **绝不抛错**：取不到 llm / 配置缺失 / 请求失败 / 超时 / 返回非 JSON ——
- *   一律返回「全部 false」，只记一条 debug。
- *   这层挂在 pre-step 上，一个抛错就能把模型这一轮直接搞崩，代价远大于漏判。
- *
- * @param {{llm?: any, routeConfig?: {provider?: string, model?: string}, items?: Array<object>, logger?: any}} input
- *   routeConfig = 抽取模型那一栏（provider / model）。
- * @returns {Promise<Array<{index: number, shortfall: boolean, why: string}>>}
- */
-export async function judgeShortfallBatch({ llm, routeConfig = {}, items = [], logger = console } = {}) {
-    const list = Array.isArray(items) ? items : [];
-    if (list.length === 0) return [];
-    /** 「没判到」的默认结果（每一条都铺好，解析时按 index 覆盖）。 */
-    const none = list.map((_item, index) => ({ index, shortfall: false, why: '' }));
-    if (!llm || typeof llm.stream !== 'function') {
-        logger?.debug?.(`[${name}] 取不到 llm 服务，软提示语义判断降级成词表模式（${list.length} 条按没判到处理）`);
-        return none;
-    }
-    const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
-    const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
-    if (provider === '' || model === '') {
-        logger?.debug?.(`[${name}] 抽取模型配置缺失（provider/model 为空），软提示语义判断降级成词表模式（${list.length} 条按没判到处理）`);
-        return none;
-    }
-    let text = '';
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), SHORTFALL_MODEL_TIMEOUT_MS) : null;
-    try {
-        const stream = llm.stream({
-            provider,
-            model,
-            system: SHORTFALL_JUDGE_SYSTEM_PROMPT,
-            messages: [{
-                role: 'user',
-                content: [{ type: 'text', text: buildShortfallJudgePrompt(list) }],
-            }],
-            temperature: 0,
-            maxTokens: SHORTFALL_MODEL_MAX_TOKENS,
-            signal: controller?.signal,
-        });
-        for await (const chunk of stream) {
-            if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-                text += chunk.text;
-                continue;
-            }
-            if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
-                logger?.debug?.(`[${name}] 抽取模型返回错误，软提示语义判断按没判到处理（${list.length} 条）`);
-                return none;
-            }
-        }
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        logger?.debug?.(`[${name}] 抽取模型调用失败，软提示语义判断按没判到处理（不影响这一轮）：${error?.message ?? error}`);
-        return none;
-    } finally {
-        if (timer) clearTimeout(timer);
-    }
-    const parsed = parseShortfallVerdicts(text, list.length);
-    if (parsed === null) {
-        logger?.debug?.(`[${name}] 抽取模型返回的不是合法 JSON 数组，软提示语义判断按没判到处理（${list.length} 条）`);
-        return none;
-    }
-    return parsed;
-}
-
-/**
- * 上一轮模型判定结果（会话 id → [{item, verdict}]）。
- *
- * ★ 为什么是**内存态**：这一层记的是「这一场对话里刚刚判完的事」，
- *   落盘会把上一场对话的尾巴带进下一场（用户看到「你才第一次干就说我三次没干好」）。
- */
-const shortfallModelVerdicts = new Map();
-
-/** 正在飞的判定（会话 id）：同一会话同时只允许一个在飞。 */
-const shortfallModelInFlight = new Set();
-
-/**
- * 把这一轮的待判队列**交给抽取模型**（fire-and-forget，**不 await**）。
- *
- * ★★ 为什么这里**不许 await**（这一条是硬约束，不是风格问题）：
- *   ① pre-step 是**每一轮**都跑的主路径 —— await 模型 = 每一轮都被拖住
- *      （用户体感是「模型每次动手前都卡一下」，工具链越慢越明显）；
- *   ② 挂载主链（apply 里 warmup → done 那整段）里出现 await 会让 fiber 变 inactive
- *      （test/rules.test.mjs 有文本级守卫盯着这一条），所以模型调用**只能**放运行时；
- *   ③ 所以做成**异步流水线**：这一轮把队列交出去，结果存内存，
- *      **下一轮**开头（consumeShortfallModelVerdicts）再取回来计数。
- *
- * @param {string} sessionId 会话 id。
- * @param {object} wiring 软提示接线（createShortfallWiring 的返回值）。
- * @param {{llm?: any, routeConfig?: {provider?: string, model?: string}}} [options]
- * @param {{debug?: Function, info?: Function}} [logger] 日志。
- * @returns {{started: boolean, items: number, done: Promise|null}}
- *   done = 判定完成的 promise（**只是给测试等结果用的**；真机上没人 await 它）。
- */
-export function scheduleShortfallModelJudge(sessionId, wiring, { llm, routeConfig = {} } = {}, logger = console) {
-    const id = String(sessionId ?? '').trim();
-    if (id === '' || !wiring) return { started: false, items: 0, done: null };
-    // ★ 同一个会话同时只允许一个在飞：否则会同时发好几批，白烧模型调用。
-    if (shortfallModelInFlight.has(id)) return { started: false, items: 0, done: null };
-    // ★★ 模型调不动（取不到 llm / 抽取模型那一栏没配）→ **连队列都不取**，
-    //   静默降级成词表模式。
-    //   ★ 为什么不取走：取走了就等于「这批没人判了」—— 模型调不动时把队列原样留着，
-    //     等模型回来了还能补判（队列本身有 20 条上限封顶，不会无限增长）。
-    //     这也是「词表没命中 ≠ 不判」这条口径的兑现：待判项不会因为一次故障消失。
-    if (!llm || typeof llm.stream !== 'function') {
-        logger?.debug?.(`[${name}] 取不到 llm 服务，软提示语义判断降级成词表模式（待判队列原样留着）`);
-        return { started: false, items: 0, done: null };
-    }
-    const provider = typeof routeConfig?.provider === 'string' ? routeConfig.provider.trim() : '';
-    const model = typeof routeConfig?.model === 'string' ? routeConfig.model.trim() : '';
-    if (provider === '' || model === '') {
-        logger?.debug?.(`[${name}] 抽取模型配置缺失（provider/model 为空），软提示语义判断降级成词表模式（待判队列原样留着）`);
-        return { started: false, items: 0, done: null };
-    }
-    // ★ 一批最多 SHORTFALL_MODEL_BATCH 条；剩下的**留在队列里**给下一轮。
-    const items = typeof wiring.takePendingBatch === 'function'
-        ? wiring.takePendingBatch(id, SHORTFALL_MODEL_BATCH)
-        : [];
-    if (items.length === 0) return { started: false, items: 0, done: null };
-    shortfallModelInFlight.add(id);
-    const done = judgeShortfallBatch({ llm, routeConfig, items, logger })
-        .then((verdicts) => {
-            const list = Array.isArray(verdicts) ? verdicts : [];
-            const merged = list.map((verdict, position) => ({
-                item: items[verdict?.index ?? position] ?? items[position] ?? null,
-                verdict,
-            }));
-            shortfallModelVerdicts.set(id, merged);
-            logger?.debug?.(`[${name}] 抽取模型判完 ${merged.length} 条（会话 ${id}），结果留给下一轮消费`);
-        })
-        .catch((error) => {
-            // ★ 绝不冒泡：判定失败只影响「这一轮没记上」，不许把模型这一轮搞崩。
-            logger?.debug?.(`[${name}] 抽取模型判定异常（按没判到处理，不影响这一轮）：${error?.message ?? error}`);
-        })
-        .finally(() => {
-            shortfallModelInFlight.delete(id);
-        });
-    return { started: true, items: items.length, done };
-}
-
-/**
- * 消费**上一轮**的判定结果（下一轮开头调一次）。
- *
- * ★ 为什么取走就清空：同一条发言只该判一次（判两遍 = 记两次）。
- *
- * @param {string} sessionId 会话 id。
- * @param {object} wiring 软提示接线（记一次走 wiring.hit）。
- * @param {{debug?: Function, info?: Function}} [logger] 日志。
- * @returns {{inject: string, count: number}} inject = 达阈值时该注入的提醒（没到就是空串）；
- *   count = 这一次记完之后的累计。
- */
-export function consumeShortfallModelVerdicts(sessionId, wiring, logger = console) {
-    const id = String(sessionId ?? '').trim();
-    if (id === '') return { inject: '', count: 0 };
-    const verdicts = shortfallModelVerdicts.get(id);
-    shortfallModelVerdicts.delete(id);
-    if (!Array.isArray(verdicts) || verdicts.length === 0) return { inject: '', count: 0 };
-    let inject = '';
-    let count = 0;
-    for (const entry of verdicts) {
-        const verdict = entry?.verdict;
-        if (!verdict || verdict.shortfall !== true) continue;
-        // ★ 计数与阈值判定都在 wiring.hit 里（不许另数一遍 —— 两套计数会对不上）。
-        const hit = wiring?.hit?.(id, verdict.why || '模型判定没达到预期');
-        if (!hit) continue;
-        count = Number(hit.count ?? count);
-        if (inject === '' && typeof hit.inject === 'string') inject = hit.inject;
-    }
-    if (inject !== '') {
-        logger?.info?.(`[${name}] 软提示已注入（抽取模型判定没达到预期，累计 ${count}）`);
-    }
-    return { inject, count };
-}
-
-/**
- * 把「抽取模型判定没达到预期」导致的提醒塞回 pre-step 的 decision（**独立成函数**）。
- *
- * ★ 为什么要独立成函数（和 injectShortfallReminder 同款理由）：
- *   pre-step 里那一块已经被若干条**源码级守卫**盯着（捕获提醒只许有一处注入调用……），
- *   在那儿再加一处注入调用会把那些守卫顶红 —— 软提示是**另一件事**，
- *   不该跟它挤在同一块源码里。功能代码放这里，pre-step 只调用。
- *
- * ★ 注入通道统一走 injectedSessionMessage（消息体带稳定 id；缺 id 会让整段会话被判 corrupt）。
- *
- * ★★ t41（t19 审查 F1 / F2）：走**统一注入出口**（`injectWithAudit`）——
- *   ① 按类开关（class='round-control'）关掉 ⇒ **不注入**，但审计里记一行 injected=false；
- *   ② 不管注不注入，审计里都有一行（class / chars / reason / injected）。
- *   `injection` 不给（单元测试直接调本函数）⇒ 退回原来的裸注入（**不写审计**）。
- *
- * @param {any} decision pre-step 的 decision。
- * @param {string} sessionId 会话 id。
- * @param {object} wiring 软提示接线（createShortfallWiring 的返回值）。
- * @param {{info?: Function, debug?: Function}} [logger] 日志。
- * @param {{stateDir?: string, sessionId?: string, turn?: number, toggles?: any}} [injection] 注入上下文。
- * @returns {any} 新的 decision（没有要注入的东西就原样返回）。
- */
-export function injectShortfallModelReminder(decision, sessionId, wiring, logger = console, injection = null) {
-    if (!wiring || !decision || !Array.isArray(decision.messages)) return decision;
-    const consumed = consumeShortfallModelVerdicts(sessionId, wiring, logger);
-    if (consumed.inject === '') return decision;
-    if (injection && typeof injection === 'object') {
-        return injectWithAudit(decision, {
-            ...injection,
-            className: 'round-control',
-            text: consumed.inject,
-            reason: '轮次控制 · 软提示（抽取模型判定没达到预期，事件触发）',
-        }).decision;
-    }
-    return {
-        ...decision,
-        messages: [...decision.messages, injectedSessionMessage(consumed.inject)],
-    };
-}
-
 // ── 注入体量的硬预算（task-2）────────────────────────────────────────────────
 //
 // ★ 为什么必须有这一层（真机事故）：注入文本是**直接进 decision.messages** 的，
@@ -3214,7 +2093,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.5';
+export const PLUGIN_VERSION = '0.5.6';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -3928,11 +2807,186 @@ function stuckOverridePath(stateDir) {
     return path.join(dir, STUCK_OVERRIDE_FILE_NAME);
 }
 
+export const ROUND_CONTROL_CONFIG_VERSION = 2;
+
+export const ROUND_CONTROL_SOFT_DEFAULTS = Object.freeze({
+    toolFail: Object.freeze({ enabled: true, max: DEFAULT_TOOL_FAIL_MAX }),
+    loop: Object.freeze({ enabled: true, max: DEFAULT_LOOP_MAX }),
+    textRepeat: Object.freeze({ enabled: true }),
+    idle: Object.freeze({ enabled: true }),
+});
+
+export const ROUND_CONTROL_HARD_DEFAULTS = Object.freeze({
+    textRepeat: Object.freeze({ enabled: true, max: 30 }),
+});
+
+export const ROUND_CONTROL_DEFAULT_CONFIG = Object.freeze({
+    version: ROUND_CONTROL_CONFIG_VERSION,
+    soft: ROUND_CONTROL_SOFT_DEFAULTS,
+    hard: ROUND_CONTROL_HARD_DEFAULTS,
+});
+
+export const ROUND_CONTROL_LIMITS = Object.freeze({
+    toolFailMax: Object.freeze({ min: 3, max: 10, fallback: 6 }),
+    loopMax: Object.freeze({ min: 1, max: 6, fallback: 3 }),
+    hardTextRepeatMax: Object.freeze({ min: 1, max: 100, fallback: 30 }),
+});
+
+/** @param {any} value @returns {any|null} */
+function plainObjectOrNull(value) {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+/** @param {unknown} raw @param {{min:number,max:number,fallback:number}} range @returns {number} */
+function rangeOrFallback(raw, range) {
+    const n = typeof raw === 'number' ? raw : Number(raw);
+    if (Number.isInteger(n) && n >= range.min && n <= range.max) return n;
+    return range.fallback;
+}
+
+/** @param {any} raw @param {string} kind @returns {boolean|undefined} */
+function boolOrUndefined(raw) {
+    return typeof raw === 'boolean' ? raw : undefined;
+}
+
 /**
- * 读回面板改过的轮次控制配置（挂载时盖在宿主配置之上）。
- * @param {string} stateDir 插件状态目录。
- * @param {{logger?: any}} [options] 日志出口。
- * @returns {{threshold?: number, action?: string}|null} 读不到 / 形状不对 → null。
+ * Normalize (and migrate legacy) a round-control config to the v2 shape.
+ * Invalid values fall back to defaults; never throws.
+ */
+export function normalizeRoundControlConfig(raw, { legacyIdleEnabled } = {}) {
+    const src = plainObjectOrNull(raw) ?? {};
+    const softSrc = plainObjectOrNull(src.soft) ?? {};
+    const hardSrc = plainObjectOrNull(src.hard) ?? {};
+    const legacyInterrupt = plainObjectOrNull(src.interrupt) ?? {};
+    const legacyToolFail = plainObjectOrNull(legacyInterrupt.toolFail) ?? {};
+    const legacyLoop = plainObjectOrNull(legacyInterrupt.loop) ?? {};
+    const legacyTextRepeat = plainObjectOrNull(legacyInterrupt.textRepeat) ?? {};
+    const softToolFail = plainObjectOrNull(softSrc.toolFail) ?? legacyToolFail;
+    const softLoop = plainObjectOrNull(softSrc.loop) ?? legacyLoop;
+    const softTextRepeat = plainObjectOrNull(softSrc.textRepeat) ?? {};
+    const softIdle = plainObjectOrNull(softSrc.idle) ?? {};
+    const hardTextRepeat = plainObjectOrNull(hardSrc.textRepeat) ?? legacyTextRepeat;
+    return {
+        version: ROUND_CONTROL_CONFIG_VERSION,
+        soft: {
+            toolFail: {
+                enabled: boolOrUndefined(softToolFail.enabled) ?? ROUND_CONTROL_SOFT_DEFAULTS.toolFail.enabled,
+                max: rangeOrFallback(softToolFail.max, ROUND_CONTROL_LIMITS.toolFailMax),
+            },
+            loop: {
+                enabled: boolOrUndefined(softLoop.enabled) ?? ROUND_CONTROL_SOFT_DEFAULTS.loop.enabled,
+                max: rangeOrFallback(softLoop.max, ROUND_CONTROL_LIMITS.loopMax),
+            },
+            textRepeat: {
+                enabled: boolOrUndefined(softTextRepeat.enabled) ?? ROUND_CONTROL_SOFT_DEFAULTS.textRepeat.enabled,
+            },
+            idle: {
+                enabled: boolOrUndefined(softIdle.enabled)
+                    ?? boolOrUndefined(legacyIdleEnabled)
+                    ?? ROUND_CONTROL_SOFT_DEFAULTS.idle.enabled,
+            },
+        },
+        hard: {
+            textRepeat: {
+                enabled: boolOrUndefined(hardTextRepeat.enabled)
+                    ?? boolOrUndefined(legacyTextRepeat.enabled)
+                    ?? ROUND_CONTROL_HARD_DEFAULTS.textRepeat.enabled,
+                max: rangeOrFallback(hardTextRepeat.max, ROUND_CONTROL_LIMITS.hardTextRepeatMax),
+            },
+        },
+    };
+}
+
+/** Alias kept explicit for legacy-schema readers/tests. */
+export function migrateLegacyStuckConfig(raw, options = {}) {
+    return normalizeRoundControlConfig(raw, options);
+}
+
+/**
+ * Strictly merge a partial v2 patch into the current config.
+ * Invalid provided values reject the whole patch (null). Omitted fields keep current values.
+ */
+export function mergeRoundControlPatch(current, patch) {
+    let base;
+    try {
+        base = normalizeRoundControlConfig(current);
+    } catch {
+     // degrade: 归一化失败时退回内置默认配置，绝不阻断调用
+        base = normalizeRoundControlConfig({});
+    }
+    if (patch === undefined || patch === null) {
+        return normalizeRoundControlConfig(base);
+    }
+    const src = plainObjectOrNull(patch);
+    if (src === null) return null;
+    const next = normalizeRoundControlConfig(base);
+    const softPatch = src.soft;
+    if (softPatch !== undefined) {
+        const sp = plainObjectOrNull(softPatch);
+        if (sp === null) return null;
+        for (const name of ['toolFail', 'loop']) {
+            if (!Object.prototype.hasOwnProperty.call(sp, name)) continue;
+            const entry = plainObjectOrNull(sp[name]);
+            if (entry === null) return null;
+            if (entry.enabled !== undefined) {
+                if (typeof entry.enabled !== 'boolean') return null;
+                next.soft[name].enabled = entry.enabled;
+            }
+            if (entry.max !== undefined) {
+                const range = name === 'toolFail' ? ROUND_CONTROL_LIMITS.toolFailMax : ROUND_CONTROL_LIMITS.loopMax;
+                if (typeof entry.max !== 'number' || !Number.isInteger(entry.max)
+                    || entry.max < range.min || entry.max > range.max) return null;
+                next.soft[name].max = entry.max;
+            }
+        }
+        for (const name of ['textRepeat', 'idle']) {
+            if (!Object.prototype.hasOwnProperty.call(sp, name)) continue;
+            const entry = plainObjectOrNull(sp[name]);
+            if (entry === null) return null;
+            if (entry.enabled !== undefined) {
+                if (typeof entry.enabled !== 'boolean') return null;
+                next.soft[name].enabled = entry.enabled;
+            }
+        }
+    }
+    const hardPatch = src.hard;
+    if (hardPatch !== undefined) {
+        const hp = plainObjectOrNull(hardPatch);
+        if (hp === null) return null;
+        if (Object.prototype.hasOwnProperty.call(hp, 'textRepeat')) {
+            const entry = plainObjectOrNull(hp.textRepeat);
+            if (entry === null) return null;
+            if (entry.enabled !== undefined) {
+                if (typeof entry.enabled !== 'boolean') return null;
+                next.hard.textRepeat.enabled = entry.enabled;
+            }
+            if (entry.max !== undefined) {
+                const range = ROUND_CONTROL_LIMITS.hardTextRepeatMax;
+                if (typeof entry.max !== 'number' || !Number.isInteger(entry.max)
+                    || entry.max < range.min || entry.max > range.max) return null;
+                next.hard.textRepeat.max = entry.max;
+            }
+        }
+    }
+    return next;
+}
+
+function readLegacyIdleRhythmEnabled(stateDir) {
+    try {
+        const file = path.join(String(stateDir ?? ''), 'idle-rhythm.json');
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return typeof parsed?.enabled === 'boolean' ? parsed.enabled : undefined;
+    } catch {
+     // degrade: 旧空转配置文件不存在或损坏时按未配置处理
+        return undefined;
+    }
+}
+
+/**
+ * Read persisted round-control config (v2; legacy files are migrated in memory).
+ * @param {string} stateDir
+ * @param {{logger?: any}} [options]
+ * @returns {object|null} normalized v2 config or null when missing/unreadable.
  */
 export function readStuckOverride(stateDir, { logger = console } = {}) {
     const file = stuckOverridePath(stateDir);
@@ -3941,116 +2995,45 @@ export function readStuckOverride(stateDir, { logger = console } = {}) {
     try {
         raw = fs.readFileSync(file, 'utf8');
     } catch {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
+     // degrade: 配置文件不存在或读不到时按未配置处理
         return null;
     }
     let parsed;
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成空值（降级）
+     // degrade: 配置 JSON 损坏时记警告并按默认值处理
         logger?.warn?.(`[${name}] 轮次控制配置读不出来（按默认值处理）: ${file} — ${error?.message ?? error}`);
         return null;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const out = {};
-    if (typeof parsed.enabled === 'boolean') out.enabled = parsed.enabled;
-    const threshold = Number(parsed.threshold);
-    if (Number.isInteger(threshold)) out.threshold = threshold;
-    if (typeof parsed.action === 'string' && parsed.action.trim() !== '') out.action = parsed.action.trim();
-    // ★ 2026-11-07：同回合内判据的两个字段也要读回来，否则重启后配置丢失。
-    const sameTurnMax = Number(parsed.sameTurnMax);
-    if (Number.isInteger(sameTurnMax)) out.sameTurnMax = sameTurnMax;
-    if (typeof parsed.sameTurnAction === 'string' && parsed.sameTurnAction.trim() !== '') {
-        out.sameTurnAction = parsed.sameTurnAction.trim();
-    }
-    // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
-    //   形状与配置 schema 一致：`{shortfall:{threshold:N}}` —— 落盘也是这个形状。
-    const shortfallThreshold = Number(parsed?.shortfall?.threshold);
-    if (Number.isInteger(shortfallThreshold)) out.shortfall = { threshold: shortfallThreshold };
-    // ★★ 2026-11-26：强制打断的三个检测器（各自独立、各自可调）—— **也要读回来**。
-    //   不读 = 面板改的值在重启 / 刷新后全丢（存进去了、读不回来，最难查的一类 bug）。
-    //   形状：`{interrupt:{toolFail:{enabled,max}, loop:{...}, textRepeat:{...}}}`。
-    const rawInterrupt = parsed?.interrupt;
-    if (rawInterrupt && typeof rawInterrupt === 'object' && !Array.isArray(rawInterrupt)) {
-        const kinds = {};
-        for (const kind of INTERRUPT_KINDS) {
-            const one = rawInterrupt[kind];
-            if (!one || typeof one !== 'object' || Array.isArray(one)) continue;
-            const entry = {};
-            if (typeof one.enabled === 'boolean') entry.enabled = one.enabled;
-            const max = Number(one.max);
-            if (Number.isInteger(max)) entry.max = max;
-            if (Object.keys(entry).length > 0) kinds[kind] = entry;
-        }
-        if (Object.keys(kinds).length > 0) out.interrupt = kinds;
-    }
-    return out;
+    return normalizeRoundControlConfig(parsed, { legacyIdleEnabled: readLegacyIdleRhythmEnabled(stateDir) });
 }
 
 /**
- * 写面板改过的轮次控制配置（**先落盘、再改内存**，与二审同一口径）。
- * @param {string} stateDir 插件状态目录。
- * @param {{threshold?: number, action?: string}} patch 要写的项。
- * @param {{logger?: any}} [options] 日志出口。
- * @returns {boolean} 写成功没有。
+ * Write round-control config as v2 (atomic tmp + rename). Returns false on failure.
+ * @param {string} stateDir
+ * @param {object} config full v2 config
+ * @param {{logger?: any}} [options]
+ * @returns {boolean}
  */
-export function writeStuckOverride(stateDir, patch, { logger = console } = {}) {
+export function writeStuckOverride(stateDir, config, { logger = console } = {}) {
     const file = stuckOverridePath(stateDir);
     if (file === '') return false;
-    const payload = {};
-    if (typeof patch?.enabled === 'boolean') payload.enabled = patch.enabled;
-    const threshold = Number(patch?.threshold);
-    if (Number.isInteger(threshold)) payload.threshold = threshold;
-    const action = typeof patch?.action === 'string' ? patch.action.trim() : '';
-    if (action !== '') payload.action = action;
-    // ★ 2026-11-07：同回合内判据的两个字段也要落盘，否则重启后配置丢失。
-    const sameTurnMax = Number(patch?.sameTurnMax);
-    if (Number.isInteger(sameTurnMax)) payload.sameTurnMax = sameTurnMax;
-    const sameTurnAction = typeof patch?.sameTurnAction === 'string' ? patch.sameTurnAction.trim() : '';
-    if (sameTurnAction !== '') payload.sameTurnAction = sameTurnAction;
-    // ★★ 2026-11-26：软提示的阈值（只提醒，不拦）→ 落盘成 `{shortfall:{threshold:N}}`。
-    const shortfallThreshold = Number(patch?.shortfallThreshold);
-    if (Number.isInteger(shortfallThreshold)) payload.shortfall = { threshold: shortfallThreshold };
-    // ★★ 2026-11-26：强制打断的三个检测器 → 落盘成 `{interrupt:{kind:{enabled,max}}}`。
-    //   不落盘就等于「保存成功、刷新后回到默认值」（本单的真病灶）。
-    const rawInterrupt = patch?.interrupt;
-    if (rawInterrupt && typeof rawInterrupt === 'object' && !Array.isArray(rawInterrupt)) {
-        const kinds = {};
-        for (const kind of INTERRUPT_KINDS) {
-            const one = rawInterrupt[kind];
-            if (!one || typeof one !== 'object' || Array.isArray(one)) continue;
-            const entry = {};
-            if (typeof one.enabled === 'boolean') entry.enabled = one.enabled;
-            const max = Number(one.max);
-            if (Number.isInteger(max)) entry.max = max;
-            if (Object.keys(entry).length > 0) kinds[kind] = entry;
-        }
-        if (Object.keys(kinds).length > 0) payload.interrupt = kinds;
-    }
+    const normalized = normalizeRoundControlConfig(config);
     try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         const tmp = `${file}.tmp`;
-        fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+        fs.writeFileSync(tmp, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
         fs.renameSync(tmp, file);
         return true;
     } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
+     // degrade: 写盘失败时记警告并返回 false，由调用方按没改处理
         logger?.warn?.(`[${name}] 轮次控制配置写不进去（按没改处理）: ${file} — ${error?.message ?? error}`);
         return false;
     }
 }
 
-/**
- * 本插件的配置声明（宿主设置页据此渲染表单）。
- *
- * ★ 六个字段（默认值全部与现状一致 —— 声明只是让它们**可见可改**，
- *   **不改任何判定逻辑**）：
- *   - `requireContract`：无目标契约时是否硬拦改东西的动作（**默认 false = 不拦**；显式传 true 才恢复旧行为）。
- *   - `critic.enabled / provider / model / timeoutMs / rounds`：LLM 二审的开关与参数。
- *
- * @type {any}
- */
 export const Config = schemastery.object({
     requireContract: schemastery.boolean()
         .default(false)
@@ -4116,55 +3099,33 @@ export const Config = schemastery.object({
             .volatile()
             .description('自动目标卡调模型的最大输出 token（模型只回 quote/hint/near/conf 四个字段）'),
     }).description('自动目标卡：模型只抽取四个字段，路由全在代码；objective 永不自动改写'),
-    // ── 空转哨兵（t57）──────────────────────────────────────────────────
-    //
-    // ★ stop 模式**默认开启**（用户要的是「能拦住」）—— 不是照抄 unwedge 的默认关闭。
-    //   关掉 = 哨兵只提示、不停止目标（检测还在，拦截没了）；只有用户本人能关。
-    idle: schemastery.object({
-        stop: schemastery.boolean()
-            .default(true)
-            .volatile()
-            .description('空转哨兵的停止模式：默认开启（先提示 2 次，仍在空转才停）；关掉 = 只提示不停止'),
-    }).description('空转哨兵（idle guard）：先提示后停的策略参数'),
-    // ── 轮次控制（契约第⑩条）─────────────────────────────────────────────
-    //
-    // ★ 为什么要有：AGENTS.md 第 9 条写了「同一个问题试两轮没结果就查资料」，
-    //   但那条只靠模型自觉。2026-11-06 我在第⑥条上连续试了 18 轮才去调研，
-    //   期间一直在「换个参数再试一次」——正是这条要防的行为。
-    //
-    // ★ 设置页会按这个 schema 自动渲染控件：
-    //   · threshold 的 .min(1).max(10) → 带范围的数字输入（用户拍板：最小 1、最大 10）
-    //   · action 的 union([const(...)]) → **三选一下拉框**
-    stuck: schemastery.object({
-        threshold: schemastery.number()
-            .min(1)
-            .max(10)
-            .default(2)
-            .volatile()
-            .description('同一个问题连续几轮没进展就算「卡住」（最小 1、最大 10，默认 2）'),
-        action: schemastery.union([
-            schemastery.const('report-only'),
-            schemastery.const('research'),
-            schemastery.const('research-after'),
-        ])
-            .default('research-after')
-            .volatile()
-            .description('卡住之后强制做什么：report-only=停下汇报 / research=去调研 / research-after=调研后汇报（默认）'),
-    }),
-    // ── 轮次控制 · 软提示（语义软提示，**只提醒不拦**）────────────────────────
-    //
-    // ★ 为什么要有：交接文档 §2.2 ——「连着几次没干好 → 提醒一句」是**只提醒**的一层
-    //   （真拦截是另一条路：强制打断）。
-    // ★ 阈值为什么放这里：用户能在设置页自己调（默认 3 次）；字段不存在时
-    //   接线层回落 3（见 resolveShortfallThreshold）。
-    shortfall: schemastery.object({
-        threshold: schemastery.number()
-            .min(1)
-            .max(10)
-            .default(3)
-            .volatile()
-            .description('连着几次「没干好」算到阈值（最小 1、最大 10，默认 3）'),
-    }).description('轮次控制 · 软提示：连着几次没干好就提醒一句（只提醒，不拦）'),
+    // ── 轮次控制 v2（2026-12-19 v4 注入整改）──────────────────────────────
+    // 唯一真相：stuck-config.json（v2）→ 本 schema（宿主配置）→ 内置默认。
+    roundControl: schemastery.object({
+        version: schemastery.number().default(2).volatile().description('轮次控制配置版本（固定 2）'),
+        soft: schemastery.object({
+            toolFail: schemastery.object({
+                enabled: schemastery.boolean().default(true).volatile().description('工具连续报同一个错只提醒：开关'),
+                max: schemastery.number().min(3).max(10).default(6).volatile().description('工具连续报同一个错提醒阈值（3-10，默认 6）'),
+            }).description('工具连续报同一个错（只提醒，不拦）'),
+            loop: schemastery.object({
+                enabled: schemastery.boolean().default(true).volatile().description('循环检测只提醒：开关'),
+                max: schemastery.number().min(1).max(6).default(3).volatile().description('循环检测提醒阈值（1-6，默认 3）'),
+            }).description('循环检测（只提醒，不拦）'),
+            textRepeat: schemastery.object({
+                enabled: schemastery.boolean().default(true).volatile().description('文本重复提前/事后提醒开关（不影响硬截断）'),
+            }).description('文本重复提醒'),
+            idle: schemastery.object({
+                enabled: schemastery.boolean().default(true).volatile().description('空转提醒开关（只提醒，不拦；连续一段只提醒一次）'),
+            }).description('空转提醒'),
+        }).description('只提醒（不拦）组'),
+        hard: schemastery.object({
+            textRepeat: schemastery.object({
+                enabled: schemastery.boolean().default(true).volatile().description('文本重复硬截断开关（唯一会停的项）'),
+                max: schemastery.number().min(1).max(100).default(30).volatile().description('文本重复硬截断阈值（默认 30；界面档位 15/30/50/75/100）'),
+            }).description('文本重复硬截断'),
+        }).description('强制打断（会停）'),
+    }).description('轮次控制 v2：只提醒（不拦）与唯一硬截断（文本重复）'),
 });
 
 // ── 挂载自诊断 ──────────────────────────────────────────────────────────────
@@ -4396,15 +3357,6 @@ export {
 } from './state-route.js';
 
 /**
- * ★★ v5（P3-3）：**会话开始状态行**的去重文件（<stateDir>/session-status-seen.json）。
- *
- * ★ 落盘去重 ⇒ **重启不重复**（同一会话只出现一次）。
- *
- * @type {string}
- */
-export const SESSION_STATUS_SEEN_FILE_NAME = 'session-status-seen.json';
-
-/**
  * 注入审计日志的完整路径。
  * @param {string} [stateDir] 状态目录（默认 ~/.dsh/storages/dsh-goal-contract'）。
  * @returns {string}
@@ -4519,57 +3471,6 @@ export function injectWithAudit(decision, input = {}) {
         injected: true,
         audited,
     };
-}
-
-/**
- * 这个会话的**状态行**注入过了没有（落盘去重 ⇒ 重启也不重复）。
- *
- * @param {string} [stateDir] 状态目录。
- * @param {string} sessionId 会话 id。
- * @returns {boolean}
- */
-export function sessionStatusSeen(stateDir, sessionId) {
-    const sid = String(sessionId ?? '').trim();
-    if (sid === '') return false;
-    try {
-        const file = path.join(resolveStateDir(stateDir), SESSION_STATUS_SEEN_FILE_NAME);
-        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-        return parsed[sid] === true;
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        return false;
-    }
-}
-
-/**
- * 标记「这个会话的状态行注入过了」（落盘 ⇒ 重启不重复）。
- *
- * @param {string} [stateDir] 状态目录。
- * @param {string} sessionId 会话 id。
- * @returns {boolean} 写成功没有。
- */
-export function markSessionStatusSeen(stateDir, sessionId) {
-    const sid = String(sessionId ?? '').trim();
-    if (sid === '') return false;
-    try {
-        const file = path.join(resolveStateDir(stateDir), SESSION_STATUS_SEEN_FILE_NAME);
-        let parsed = {};
-        try {
-            const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
-            if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) parsed = loaded;
-        } catch {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            parsed = {};
-        }
-        parsed[sid] = true;
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
-        return true;
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        return false;
-    }
 }
 
 /**
@@ -5641,7 +4542,7 @@ export const objectiveOverLimitText = (contract) => {
  *   输出是「要不要提醒 + 提醒文案」。**没有副作用** —— 判定口径不随调用次数漂移。
  *
  * ★ 判据四条（缺一不可）：
- *   ① 本会话已汇总过 → 不再重复（进程内会话态，见 apply 里的 debtSummaryReminded）。
+ *   ① 本会话已汇总过 → 不再重复（历史口径；v4 起该注入由收尾清单一次性承担）。
  *   ② 没有契约 → 没有「目标」，也就没有「目标做完」那一刻 → 不提醒。
  *   ③ 目标还没全部做完 → **任务进行中不冒**（这一条是本次改动的核心）。
  *   ④ 一条欠账都没有 → 「还有 0 条没清」没人想看 → 不提醒。
@@ -5761,162 +4662,16 @@ export function buildTextRepeatSoftWarningRecord(detail) {
 }
 
 /**
- * 造**给模型看**的那条软提醒文案（纯函数，零依赖）。
+ * Build the model-facing text-repeat advance warning (v4 wording, single source
+ * in src/round-control-soft.js).
  *
- * ★ 这段话会进模型的上下文（下一轮 pre-step 注入），所以按「原则 → 后果 → 可执行判据」写：
- *   ① 事实：已经连续重复多少次了、还差几次会被截断；
- *   ② 后果：继续重复 ⇒ 这一轮被截断；
- *   ③ 动作：现在就收住；必须保留的内容换个说法或只留一份。
- * ★ **不许**写「已打断本轮」「已强制打断」—— 软提醒时什么都没打断，
- *   说没发生的事会让模型以为自己已经被拦了（真机口径：提示必须与事实一致）。
- *
- * @param {{count?: number, unit?: string, kind?: string, soft?: number, limit?: number}} [detail]
+ * @param {{count?: number, limit?: number}} [detail]
  * @returns {string}
  */
 export function buildTextRepeatSoftWarningNote(detail) {
-    const rawCount = Number(detail?.count);
-    const countText = Number.isFinite(rawCount) && rawCount > 0 ? String(Math.floor(rawCount)) : '?';
-    const rawLimit = Number(detail?.limit);
-    const limitText = Number.isFinite(rawLimit) && rawLimit > 0 ? String(Math.floor(rawLimit)) : '?';
-    const rawUnit = typeof detail?.unit === 'string' ? detail.unit : '';
-    const unitText = rawUnit.trim() === '' ? '' : rawUnit.slice(0, 40);
-    const remaining = (Number.isFinite(rawLimit) && Number.isFinite(rawCount) && rawLimit > rawCount)
-        ? String(Math.floor(rawLimit - rawCount))
-        : '';
-    return `【轮次控制·预警】刚才那段输出已经连续重复 ${countText} 次了`
-        + (limitText !== '?' ? `（上限 ${limitText} 次` + (remaining !== '' ? `，再重复 ${remaining} 次这一轮就会被截断` : '') + '）' : '')
-        + (unitText !== '' ? `，重复的内容是「${unitText}」` : '')
-        + '。\n'
-        + '★ 现在就收住：不要再重复同一段内容。\n'
-        + '★ 如果那是必须保留的内容（贴表格 / 贴日志 / 改前改后对照），换个说法或只留一份，不要原样再贴一遍。\n'
-        + '★ 继续重复到上限 ⇒ 这一轮的输出会被直接截断。';
+    return textRepeatWarningSoftText({ count: detail?.count, limit: detail?.limit });
 }
 
-/**
- * 造「同一个工具连续报同一个错被拦下」那条**异常提醒**的载荷（纯函数，不碰宿主）。
- *
- * ★ 为什么要补这条（2026-12-02，用户原话「强制打断是完全没有提示的」）：
- *   三种强制打断里，textRepeat 早就在写异常提醒，toolFail / loop 却只返回
- *   `{kind:'deny', reason}` —— 那个 reason 是**给模型看**的，用户在界面上
- *   看不到自己被拦了 ⇒ 对用户是静默的。写进账本（type=anomaly）之后，它落在
- *   面板「异常提醒（纯提醒，不用处理）」那一组，前端的常驻状态条读得到。
- *
- * ★ count 是真实的连续同错次数（来自检测器判定结果，不写死）。
- * ★ detail 的字段**可能缺**（`toolName` / `count` 都可能没有）——
- *   一律容错，绝不因为字段缺失抛错（抛错会连累流内截断）。
- *
- * @param {{toolName?: string, count?: number}} [detail] 命中详情。
- * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
- */
-export function buildToolFailInterruptRecord(detail) {
-    const rawCount = Number(detail?.count);
-    const countText = Number.isFinite(rawCount) && rawCount > 0
-        ? String(Math.floor(rawCount))
-        : '?';
-    const rawTool = typeof detail?.toolName === 'string' ? detail.toolName : '';
-    const toolText = rawTool.trim() === '' ? '' : rawTool.trim().slice(0, 60);
-    const content = `同一个工具连续报同一个错被拦截：连续 ${countText} 次`
-        + (toolText !== '' ? `（工具「${toolText}」）` : '')
-        + '。'
-        + '可能是参数传错了，也可能是环境没准备好——先别急着让它重试。'
-        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
-    const evidence = `tools/pre-execute（工具连续失败检测）：同一个工具连续 ${countText} 次报同一个错（配置阈值）`
-        + (toolText !== '' ? `，工具「${toolText}」` : '');
-    return {
-        type: ANOMALY_KIND,
-        content,
-        evidence,
-        dueHint: '',
-        check: TOOL_FAIL_ANOMALY_CHECK_ID,
-    };
-}
-
-/**
- * 造「循环检测（原地打转）被拦下」那条**异常提醒**的载荷（纯函数，零依赖）。
- *
- * ★ 与 {@link buildToolFailInterruptRecord} 同源：让第二种强制打断也对用户可见。
- * ★ detail 的字段**可能缺**（`count` 可能没有）—— 一律容错，绝不抛错。
- *
- * @param {{count?: number}} [detail] 命中详情。
- * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
- */
-export function buildLoopInterruptRecord(detail) {
-    const rawCount = Number(detail?.count);
-    const countText = Number.isFinite(rawCount) && rawCount > 0
-        ? String(Math.floor(rawCount))
-        : '?';
-    const content = `循环检测被拦截（原地打转）：最近 ${countText} 次调用的「参数 + 结果」完全一样（或者来回 A→B→A→B）。`
-        + '需要你介入判断模型是不是思维链卡住了，避免空耗 token。'
-        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
-    const evidence = `tools/pre-execute（循环检测）：最近 ${countText} 次「调用参数 + 结果」重复（配置阈值）`;
-    return {
-        type: ANOMALY_KIND,
-        content,
-        evidence,
-        dueHint: '',
-        check: LOOP_ANOMALY_CHECK_ID,
-    };
-}
-
-/**
- * 「空转被拦截」那条**异常提醒**的 check id（task-175）。
- *
- * ★ 这个字符串与客户端那张单**约定一致**，一个字都不许改。
- * ★ 身份靠 `check` 认（见 src/debts.js 的 isAnomalyDebt / reduceDebts）。
- */
-export const IDLE_INTERRUPT_CHECK_ID = 'idle-interrupted';
-
-/**
- * 造「空转被拦截」那条**异常提醒**的载荷（纯函数，零依赖）。
- *
- * ★ 为什么要补这条（task-175）：空转拦截命中（提示阶段与拦截阶段）以前只
- *   `logger.info` + 内存 Map，**不写任何账本记录** ⇒ 前端那条「常驻红条」
- *   永远读不到它（用户根本不知道自己被拦了）。
- * ★ **只在「拦截（stop）」那一刻**写 —— 提示阶段（第 3/4 轮）**不写**
- *   （那是给模型的提醒，不是给用户看的拦截）。
- * ★ detail 的字段**可能缺**（why / reason / confirmation / evidence 都可能没有）——
- *   一律容错，绝不因为字段缺失抛错（抛错会连累拦截）。
- *
- * @param {{why?: string, reason?: string, confirmation?: string, evidence?: string[]}} [detail] 命中详情。
- * @returns {{type: string, content: string, evidence: string, dueHint: string, check: string}}
- */
-export function buildIdleInterruptedRecord(detail) {
-    const whyText = String(detail?.why ?? '').trim().slice(0, 120) || '(判据没写出来)';
-    const reasonText = String(detail?.reason ?? '').trim().slice(0, 120);
-    const confirmationText = String(detail?.confirmation ?? '').trim().slice(0, 20);
-    const signals = (Array.isArray(detail?.evidence) ? detail.evidence : [])
-        .map((one) => String(one ?? '').trim().slice(0, 60))
-        .filter((one) => one !== '')
-        .slice(0, 5);
-    const content = `空转被拦截（这一轮已经停下来了）：判定理由「${whyText}」`
-        + (reasonText !== '' ? `；${reasonText}` : '')
-        + '。这一轮没有新产出，继续空转只是白烧 token，所以先停下来。'
-        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
-    const evidence = `空转哨兵（idle-guard）：判定理由「${whyText}」`
-        + (confirmationText !== '' ? `，判定确认=${confirmationText}` : '')
-        + (signals.length > 0 ? `，代码层证据=${signals.join(' / ')}` : '');
-    return {
-        type: ANOMALY_KIND,
-        content,
-        evidence,
-        dueHint: '',
-        check: IDLE_INTERRUPT_CHECK_ID,
-    };
-}
-
-/**
- * 把「空转被拦截」那条记录**写进账本**（task-175）。
- *
- * ★ 与另三种强制打断**同一套地方**：`debts.add`（type=anomaly）⇒ 账本里多一条
- *   `check='idle-interrupted'` 的记录 ⇒ 前端 `collectInterruptRecords` 能从
- *   账本条目里捞到 ⇒ 那条「常驻红条」读得到。
- * ★ 写失败**绝不能连累拦截**：整段 try/catch，失败只 warn。
- * ★ 去重**按账本条目**判（不按 `debts.list`）—— 那条记录的 check 还没在
- *   src/debts.js 的白名单里登记，归约后的清单里看不见它 ⇒ 按清单去重会漏。
- *
- * @param {{ledger?: any, debts?: any, logger?: any, sessionId?: string, detail?: any}} input
- * @returns {Promise<boolean>} 写上了 ⇒ true。
- */
 /**
  * 这条自动检查项是不是**临时物**（总纲 §3.2 的 temp-artifact 那一路）。
  *
@@ -6141,62 +4896,6 @@ export async function captureNote({ notes, ledger = null, sessionId, text, cue, 
     } catch (error) {
         logger?.warn?.('[dsh-goal-contract] 捕获未完结事项失败（不影响别的）: ' + String(error?.message ?? error));
         return { ok: false, error: String(error?.message ?? error) };
-    }
-}
-
-export async function writeIdleInterruptAnomaly({ ledger, debts, logger = console, sessionId, detail } = {}) {
-    try {
-        const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-        if (sid === '') {
-            logger?.warn?.('[dsh-goal-contract] 空转拦截已命中，但拿不到会话 id，没能记异常提醒（不影响拦截）');
-            return false;
-        }
-        if (!debts || typeof debts.add !== 'function') {
-            logger?.warn?.('[dsh-goal-contract] 欠账服务不可用，没能记异常提醒（不影响拦截）');
-            return false;
-        }
-        const record = buildIdleInterruptedRecord(detail);
-        // ★ 同一会话里**一模一样**的那条不重复记（免得刷屏）——
-        //   读账本失败时**照写不误**（读失败只是没法去重，不许因此丢掉这条提醒）。
-        try {
-            const history = typeof ledger?.history === 'function' ? await ledger.history(sid, 200) : [];
-            const duplicated = (Array.isArray(history) ? history : []).some((entry) => {
-                if (!entry || typeof entry !== 'object') return false;
-                if (String(entry?.kind ?? '') !== 'owe') return false;
-                const debt = entry?.debt && typeof entry.debt === 'object' ? entry.debt : null;
-                if (!debt) return false;
-                return String(debt.check ?? '') === record.check
-                    && String(debt.content ?? '') === record.content
-                    && String(debt.status ?? 'open') !== 'done';
-            });
-            if (duplicated) {
-                logger?.info?.(`[dsh-goal-contract] 同一条空转拦截提醒已经在账本里，不重复记（${record.check}）`);
-                return false;
-            }
-        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            logger?.debug?.(`[dsh-goal-contract] 读账本去重失败（照写不误）：${error?.message ?? error}`);
-        }
-        const result = await debts.add({
-            sessionId: sid,
-            type: record.type,
-            content: record.content,
-            evidence: record.evidence,
-            dueHint: record.dueHint,
-            check: record.check,
-            source: 'auto',
-            anchor: null,
-        });
-        if (result?.ok === true) {
-            logger?.info?.(`[dsh-goal-contract] 已记一条异常提醒（${record.check}）：${record.content}`);
-            return true;
-        }
-        logger?.warn?.(`[dsh-goal-contract] 异常提醒没记上（不影响拦截）：${result?.error ?? '未知原因'}`);
-        return false;
-    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        logger?.warn?.(`[dsh-goal-contract] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
-        return false;
     }
 }
 
@@ -7343,10 +6042,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     /** 运行层实例（懒建；建好就一直用 —— 老判定已下架，没有「换模式要重建」这回事）。 */
     let sentinelRuntime = null;
 
-    /** 这一轮**要注入**的提醒（turn-stopping 判定 → 下一个 pre-step 注入；取走即删）。 */
-    const sentinelNoticePending = new Map();
-    /** 本模型步**已经注入过**的来源（会话 → 来源）。pre-step 开头清空。 */
-    const sentinelStepInjection = new Map();
     /**
      * 账本增量读数的游标（会话 → `{ mark: 已见过的最大序号, established: 基线是否已建立 }`）。
      *
@@ -7405,10 +6100,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
           ledgerRead: () => sentinelLedgerDelta,
           // ★ 只读：本轮的里程碑（层2「终态」要用；没有就不判终态 —— 少判，不误判）。
           milestones: () => sentinelMilestones,
-          // ★★ t12：**stop 开关**（配置项 `idle.stop`）—— 与老路径**同一个旋钮**。
-          //   老路径把 `plain.idle.stop` 传给 `decideIdleAction`；新检测器也照传，
-          //   否则「关掉拦截」就会失灵（一个决定只留一条路）。
-          stopEnabled: plain?.idle?.stop !== false,
         });
         logger.info?.(
           `[${name}] 新检测器已就绪（状态目录 ${path.join(diagnosticDir, 'sentinel')}）`,
@@ -7419,59 +6110,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         // ★ fail-open：造不出来就当「没有新检测器」—— 老路径照旧，绝不把回合弄崩。
         logger.warn?.(`[${name}] 新检测器创建失败（老路径照旧）: ${error?.message ?? error}`);
         return null;
-      }
-    };
-
-    /**
-     * 本模型步的注入权：问一句「这一步还能不能注入」。
-     *
-     * @param {string} sessionId 会话 id。
-     * @param {string} source 想注入的来源（`sentinel` / 别的来源自己起的名字）。
-     * @returns {boolean} true = 允许注入。
-     */
-    const canInjectThisStep = (sessionId, source) => {
-      const owner = String(sentinelStepInjection.get(String(sessionId ?? '')) ?? '');
-      if (owner === '') return true;
-      return owner === source;
-    };
-
-    /**
-     * 记下「这一步由谁注入了」。
-     *
-     * @param {string} sessionId 会话 id。
-     * @param {string} source 来源。
-     * @returns {void}
-     */
-    const noteStepInjection = (sessionId, source) => {
-      sentinelStepInjection.set(String(sessionId ?? ''), String(source ?? ''));
-    };
-
-    /**
-     * 「等你拍板」那条提示要注入之前，**必须先问这一句**（施工总纲 §5.2「注入权唯一」）。
-     *
-     * ★ 两道锁都要过（缺一道就会双注入，真机上已经见过）：
-     *   ① **步级锁**（{@link canInjectThisStep}）：同一个 pre-step 里新检测已经注入过了 ⇒ 让路；
-     *   ② **回合级门**（运行层的 `noteInjection(sessionId, source)`）：
-     *      本回合已经由 `sentinel` 认领过注入权 ⇒ 返回 false ⇒ **不许注入**。
-     *   ★ 顺序硬性：**先 onTurnEnd、再问这一句**（本文件就是按这个顺序写的：
-     *     turn-stopping 里先跑 `runSentinelTurnEnd`，pre-step 里才问这条提示要不要注入）。
-     *     写反了就会出现「两条提醒同时插进会话」—— 那正是这套门要挡的东西。
-     * ★ fail-open 的方向：问不到（运行层没就绪 / 抛错）⇒ **按「不许注入」处理**
-     *   （宁可少一条提醒，也绝不让会话里出现两份互相矛盾的提示）。
-     *
-     * @param {string} sessionId 会话 id。
-     * @returns {boolean} true = 允许注入这条提示。
-     */
-    const canInjectWaitingNotice = (sessionId) => {
-      if (!canInjectThisStep(sessionId, INJECT_SOURCE_WAITING_HUMAN)) return false;
-      try {
-        const runtime = getSentinelRuntime();
-        if (runtime === null) return true;
-        return runtime.noteInjection(sessionId, INJECT_SOURCE_WAITING_HUMAN) !== false;
-      } catch (error) {
-     // degrade: 读不到 ⇒ 这一格退成 false（降级）
-        logger.debug?.(`[${name}] 注入门问失败（按「不许注入」处理）: ${error?.message ?? error}`);
-        return false;
       }
     };
 
@@ -7699,68 +6337,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
      * @returns {Promise<void>}
      */
     /**
-     * ★★ t12：默认模式（active）下的**空转 stop** —— 动作与老路径**同一套**。
-     *
-     * ★ 为什么要有这一段：
-     *   老路径在 active 模式下**只记审计、不拦**（施工总纲 §5.2：动作交给新检测器），
-     *   而新检测器当时**只有 hint / escalate、没有 stop 分支** ⇒ 默认模式下
-     *   「空转就停」这条路径**整个不可达**（插件简介里写的「stop the agent」不成立）。
-     *   现在新检测器把「老节奏判成 stop 了」报过来（`decision.idle.stop`），
-     *   本段负责**动作** —— 与老路径逐条对齐：
-     *   disarm 原生目标 → 排下一轮的暂停提示 → 记异常提醒 → 通知主代理。
-     *
-     * ★ 判据**一个字都没新造**：还是老 `decideIdleAction` 的四个条件
-     *   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），运行层只负责判、这里只负责做。
-     *
-     * @param {any} payload 宿主事件负载。
-     * @param {string} sessionId 会话 id。
-     * @param {object} decision 运行层的判定结果。
-     * @returns {Promise<void>}
-     */
-    const handleSentinelIdleStop = async (payload, sessionId, decision) => {
-      const verdict = decision?.idle?.verdict ?? null;
-      const why = String(verdict?.reason ?? '').trim();
-      const reason = String(decision?.idle?.reason ?? '').trim();
-      const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
-      // ★ 下一轮开头念这句（与老路径同一句、同一时序：判定发生在收尾，正文已经发出去了）。
-      sentinelNoticePending.set(sessionId, {
-        text: String(decision?.idle?.stopText ?? IDLE_STOP_MESSAGE),
-        kind: DETECT_KIND_IDLE,
-      });
-      // ★★ 与老路径同款：拦截这一刻记一条异常提醒（check id 固定 `idle-interrupted`）。
-      try {
-        void writeIdleInterruptAnomaly({
-          ledger,
-          debts,
-          logger,
-          sessionId,
-          detail: {
-            why,
-            reason,
-            confirmation: String(verdict?.confirmation ?? ''),
-            evidence: Array.isArray(verdict?.codeEvidence?.signals) ? verdict.codeEvidence.signals : [],
-          },
-        });
-      } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        logger?.warn?.(`[${name}] 空转拦截记录写入失败（不影响拦截）: ${error?.message ?? error}`);
-      }
-      // ★ 子代理被空转拦截 ⇒ 给主代理留一条待通知（与老路径同款）。
-      try {
-        noteInterruptToRoot(sessionId, {
-          check: IDLE_INTERRUPT_CHECK_ID,
-          content: `空转被拦截：${why || '(无理由)'}`,
-        });
-      } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-        logger?.debug?.(`[${name}] 空转拦截通知主代理失败（不影响拦截）: ${error?.message ?? error}`);
-      }
-      logger?.info?.(`[${name}] 空转命中（默认模式 stop）：` + (why || '(无理由)')
-        + '｜' + reason
-        + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason));
-    };
-
-    /**
      * ★★ t17：空转判定的「正在运行的子代理数」——**唯一读取入口**（正常收尾 + 打断补记共用）。
      *
      * 口径完全沿用 `readRunningSubagents`：宿主子代理树 + 实时 running 状态；只有树根会话采用、
@@ -7831,24 +6407,12 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
           runningSubagents,
         });
         if (!decision || typeof decision !== 'object') return;
-        const text = String(decision.text ?? '').trim();
-        if (decision.injected === true && text !== '') {
-          // ④ 记下来，下一个 pre-step 注入（与老哨兵「上一轮判完、下一轮开头念」同一时序）。
-          // ★★ t41（t19 审查 F2 / F6）：**连 kind 一起记** ——
-          //   「这一轮没处理用户说的话」（kind=message）与「你空转了」（kind=idle）
-          //   语义完全不同 ⇒ 审计里必须分两类（unhandled-message / detector-notice），
-          //   开关也才关得掉其中一类。以前只记文本 ⇒ 审计里只能借用别人的类名。
-          sentinelNoticePending.set(sessionId, { text, kind: String(decision.kind ?? '') });
-          logger.info?.(`[${name}] 新检测器要注入一条提醒（kind=${String(decision.kind ?? '')}，下一个模型步注入）`);
-        } else {
-          sentinelNoticePending.delete(sessionId);
-        }
-        // ★★ t12：**stop 分支**（「空转就停」必须真的停）。
-        //   判据在运行层（老 decideIdleAction 的四个条件），这里只做**动作**：
-        //   disarm 原生目标 + 下一轮念暂停提示 + 记异常提醒 + 通知主代理。
-        //   ★★ t34：老判定已下架 ⇒ 这一段**无条件**走（不再有「legacy 那一侧自己会拦」的说法）。
-        if (decision?.idle?.stop === true) {
-          await handleSentinelIdleStop(payload, sessionId, decision);
+        // v4: only the first idle of a continuous idle segment produces idleReminder.
+        // v4: unhandled-message and idle stop/escalate are retired; never disarm or write red alerts here.
+        const idleReminder = String(decision.idleReminder ?? '').trim();
+        if (idleReminder !== '' && stuckState?.soft?.idle?.enabled !== false) {
+          pendingIdleSoft.set(sessionId, true);
+          logger.info?.(`[${name}] 新检测器空转提醒待注入（下一个模型步）`);
         }
       } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
@@ -7922,22 +6486,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         loadSeen: () => readCaptureSeen(diagnosticDir, { logger }),
         saveSeen: (seen) => writeCaptureSeen(diagnosticDir, seen, { logger }),
     });
-    /**
-     * ★★ 轮次控制 · 软提示的接线（每个插件实例一份）。
-     *   判定内核在 src/shortfall.js（纯函数）；这里只做「喂一轮 → 要不要注入」的接线，
-     *   外加**给下一单接抽取模型留的待判队列**（takePending / hit）。
-     * ★ 阈值从配置读（默认 3，字段不存在也回落，见 resolveShortfallThreshold）。
-     */
-    const shortfallWiring = createShortfallWiring({
-        threshold: resolveShortfallThreshold(plain),
-        // ★ 去重状态**落盘**（口径照 createCaptureReminderStore）：插件重载 / DSH 重启后
-        //   同一句用户原话不再重复判。状态目录**同一个 diagnosticDir**，不另起口径。
-        loadSeen: () => readShortfallSeen(diagnosticDir),
-        saveSeen: (seen) => writeShortfallSeen(diagnosticDir, seen),
-        logger,
-    });
-    // ★ 记下当前挂载的接线（下一单接抽取模型时从 shortfallWiringOf() 拿）。
-    setShortfallWiring(shortfallWiring);
     /**
      * ★★ 2026-11-25 用户口径：汇报格式**不再每个用户回合都念**。
      *
@@ -9179,9 +7727,9 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
      *   **不是**给用户看的红条 ⇒ 写进账本会被前端的 `collectInterruptRecords` 捞走、
      *   在面板上冒出一条用户没要求的东西。
      * ★ 键 = **主代理会话 id**；值 = 待通知的记录数组。
-     * ★ 为什么要放这一层（不在更内层的块里）：三个打断检测器
-     *   （工具连续失败 / 循环检测 / 文本重复）都在这一层，
-     *   空转拦截那一处在更里面 —— 放这里三处都能看见。
+     * ★ 为什么要放这一层（不在更内层的块里）：v4 起唯一会打断的是文本重复
+     *   （在更里面的 `noteTextRepeatAnomaly` 留待通知）；工具连续失败 / 循环检测 / 空转
+     *   只提醒、不停轮，不再产生这里的打断通知。
      */
     const rootInterruptNotices = new Map();
 
@@ -9331,156 +7879,65 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     //   与二审同一口径：**先落盘、再改内存**；落盘失败就什么都不改。
     //   面板改过的值读回来盖在宿主配置之上（不然重启就丢，用户调过的参数白调）。
     const stuckOverride = readStuckOverride(diagnosticDir, { logger });
-    let stuckState = normalizeStuckConfig({
-        ...(plain?.stuck && typeof plain.stuck === 'object' ? plain.stuck : {}),
-        ...(stuckOverride ?? {}),
-    });
-    // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
-    //   生效顺序：面板存下来的（stuck-config.json）→ 宿主配置 `shortfall.threshold` → 回落 3。
-    //   ★ 仍然交给 resolveShortfallThreshold 读（它负责校验：非法值一律回落 3）。
-    const shortfallThreshold = resolveShortfallThreshold({
-        shortfall: {
-            threshold: stuckOverride?.shortfall?.threshold ?? plain?.shortfall?.threshold,
-        },
-    });
-    // ★ 面板看得见的生效值（面板从状态路由拿 `stuck.shortfallThreshold` 填下拉框）。
-    stuckState.shortfallThreshold = shortfallThreshold;
-    // ★ 立刻生效（不用重启）：软提示接线换成这个阈值。
-    shortfallWiring.setThreshold(shortfallThreshold);
+    const hostRoundControl = normalizeRoundControlConfig(plain?.roundControl ?? {});
+    let stuckState = stuckOverride ?? hostRoundControl;
     service.stuckConfig = stuckState;
-    // ── ★★ 强制打断 · 追踪器（**每个会话一份**）────────────────────────────────
-    //
-    // ★ 为什么**按会话**而不是按轮次（2026-11-26 用户拍板改过的口径）：
-    //   turn 边界清空 → loop 的「最近 N 次」窗口被切碎 → **跨轮次的原地打转抓不到**，
-    //   而「每轮都跑同一条命令」正是最典型的卡死。
-    //   ⇒ **不在 agent/turn-stopping 里 reset**。
-    //     · toolFail 靠「成功一次即清零 / 换一个错旧链断掉」自己收敛；
-    //     · loop 靠定长窗口自动老化。
-    //   reset() 留作会话销毁 / 插件卸载时的兜底清理；**找不到合适钩子就不接**
-    //   （方法留着不用也比接错好）。
-    //
-    // ★ 为什么是**两个** tracker：
-    //   src/interrupt.js 的 record() 一次喂两个检测器，而口径要求
-    //   「只读工具**排除** toolFail、但 loop **不排除**」——
-    //   判定内核里没有只读白名单（本单不许改它），所以在**接线侧**用两个实例分开：
-    //     · fail —— 只用它的 kind==='toolFail' 判定；
-    //     · loop —— 只用它的 kind==='loop' 判定。
-    //   两个实例**记同一份数据**，判定时各取各的 kind —— 一套数据、一把尺子两遍量。
+
+    // Pending soft reminders for the next pre-step (per session, memory only).
+    /** @type {Map<string, Array<{kind:string,toolName:string,count:number,threshold:number,at:number}>>} */
+    const pendingRoundControlSoft = new Map();
+    /** @type {Map<string, boolean>} */
+    const pendingIdleSoft = new Map();
+
+    // Per-session interrupt trackers (one tracker per session, see interrupt.js v4).
     const interruptTrackers = new Map();
-    /**
-     * 读**当前生效**的「强制打断」配置（实时读 stuckState.interrupt —— 改设置不用重启）。
-     *
-     * ★ 只有**显式 false** 才算关（与 normalizeStuckConfig 同一口径）。
-     * @returns {{ toolFailEnabled: boolean, toolFailMax: number, loopEnabled: boolean, loopMax: number }}
-     */
     const interruptConfigOf = () => {
-        // ★★★ 2026-11-27：三种「强制打断」各自独立开关，**默认全部关闭**
-        //   （默认值在 src/stuck.js 的 DEFAULT_STUCK_INTERRUPT 里，全为 enabled:false）。
-        //
-        //   为什么要三个独立开关而不是一个总开关：命中后这一轮会被**真的停掉**，
-        //   而三种判据误报率不一样 —— 在界面上逐个打开，才能定位到底哪一种在误杀。
-        //
-        //   ★ 口径：只有**显式 true** 才算开。下面两行把「undefined / 缺值 / 老配置」
-        //     一律当**关**（与默认值一致）；不再沿用「只有显式 false 才算关」那套。
-        const raw = (stuckState && typeof stuckState.interrupt === 'object' && stuckState.interrupt) ? stuckState.interrupt : {};
-        const toolFail = (raw.toolFail && typeof raw.toolFail === 'object') ? raw.toolFail : {};
-        const loop = (raw.loop && typeof raw.loop === 'object') ? raw.loop : {};
-        const maxOf = (value, fallback) => {
-            const n = Number(value);
-            return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
-        };
+        const soft = stuckState?.soft ?? {};
         return {
-            // ★ 2026-11-28：口径改成与 normalizeStuckConfig 的「总开关」一致 ——
-            //   **只有显式 false 才算关**，undefined / 缺字段 / 老配置一律当**开**
-            //   （与 DEFAULT_STUCK_CONFIG.interrupt 里三处 enabled:true 对齐）。
-            //   之前是「只认显式 true」，会和默认值 true 打架：缺值时明明默认为开，
-            //   这里却判成关 —— 用户 2026-11-28 拍板「三检测器全开」，口径必须两边一致。
-            toolFailEnabled: toolFail.enabled !== false,
-            toolFailMax: maxOf(toolFail.max, DEFAULT_TOOL_FAIL_MAX),
-            loopEnabled: loop.enabled !== false,
-            loopMax: maxOf(loop.max, DEFAULT_LOOP_MAX),
+            toolFailEnabled: soft.toolFail?.enabled !== false,
+            toolFailMax: Number.isInteger(Number(soft.toolFail?.max)) ? Number(soft.toolFail.max) : DEFAULT_TOOL_FAIL_MAX,
+            loopEnabled: soft.loop?.enabled !== false,
+            loopMax: Number.isInteger(Number(soft.loop?.max)) ? Number(soft.loop.max) : DEFAULT_LOOP_MAX,
         };
     };
-    /**
-     * 取（必要时重建）这个会话的追踪器。
-     *
-     * ★ 配置变了就**重建**：阈值 / 开关改了 → 旧计数作废
-     *   （不拿旧口径数出来的数去判新口径 —— 那等于「刚改完设置就被旧账拦下」）。
-     * @param {string} sessionId 会话 id。
-     * @returns {{ signature: string, fail: object, loop: object }|null}
-     */
     const interruptTrackerOf = (sessionId) => {
         if (sessionId === '') return null;
         const cfg = interruptConfigOf();
-        const signature = `${cfg.toolFailEnabled ? 1 : 0}|${cfg.toolFailMax}|${cfg.loopEnabled ? 1 : 0}|${cfg.loopMax}`;
+        const signature = `${cfg.toolFailMax}|${cfg.loopMax}`;
         const existing = interruptTrackers.get(sessionId);
         if (existing && existing.signature === signature) return existing;
-        const trackerConfig = { toolFail: { max: cfg.toolFailMax }, loop: { max: cfg.loopMax } };
         const fresh = {
             signature,
-            fail: createInterruptTracker(trackerConfig),
-            loop: createInterruptTracker(trackerConfig),
+            tracker: createInterruptTracker({
+                toolFail: { max: cfg.toolFailMax },
+                loop: { max: cfg.loopMax },
+            }),
         };
         interruptTrackers.set(sessionId, fresh);
         return fresh;
     };
+
     /**
-     * 面板写轮次控制配置（连续几轮没进展算卡住 / 卡住后做什么）：先落盘、再改内存。
-     *
-     * ★ 合法性判别用 normalizeStuckConfig 的 `note`：它会静默把非法值回落到默认值，
-     *   如果直接用它就不报错 —— 用户填了 99 却「保存成功」，实际存的是 10。
-     *   note 非空 = 原值被回落过 = 不合法 → 按没改处理（返回 null，路由回 400）。
-     *
-     * @param {{threshold?: number, action?: string}} patch 要改的项。
-     * @returns {object|null} 改完后的状态（写失败 / 值非法 → null）。
+     * Update round-control config (v2 partial patch): validate -> write disk -> swap memory.
+     * Omitted fields keep current values; invalid values reject the whole patch (null).
+     * @param {any} patch v2 partial patch {soft?, hard?}
+     * @returns {object|null} full v2 config or null
      */
     const updateStuckConfig = (patch) => {
-        // ★ 支持**只改开关**：没传 threshold / action 时沿用当前值，
-        //   否则用户在面板上只点一下「启用」也会因为缺字段被判参数不合法。
-        const enabled = patch?.enabled === undefined ? stuckState.enabled : patch.enabled !== false;
-        const threshold = patch?.threshold === undefined ? stuckState.threshold : Number(patch.threshold);
-        const action = patch?.action === undefined ? stuckState.action : String(patch.action).trim();
-        // ★ 2026-11-07：同回合内判据的两个字段，同样支持「没传就沿用当前值」。
-        const sameTurnMax = patch?.sameTurnMax === undefined
-            ? stuckState.sameTurnMax
-            : Number(patch.sameTurnMax);
-        const sameTurnAction = patch?.sameTurnAction === undefined
-            ? stuckState.sameTurnAction
-            : String(patch.sameTurnAction).trim();
-        // ★ 2026-11-26：强制打断的三个检测器（交接文档 2.3）。没传就沿用当前值，
-        //   与其它字段同一口径；每一项的归一化交给 normalizeStuckConfig。
-        // ★ 传了 = 面板送来的那几项：**逐项合并**（parseInterruptPatch），
-        //   不能整包替换 —— 只改「循环检测」时，另外两个检测器会被悄悄清成默认值。
-        //   parseInterruptPatch 与路由层用的是同一个函数：直调与走路由结果一致。
-        const interrupt = patch?.interrupt === undefined
-            ? stuckState.interrupt
-            : parseInterruptPatch(patch.interrupt, stuckState.interrupt);
-        const probe = normalizeStuckConfig({ enabled, threshold, action, sameTurnMax, sameTurnAction, interrupt });
-        if (probe.note !== '') {
-            logger?.warn?.(`[${name}] 轮次控制参数不合法（按没改处理）: ${probe.note}`);
+        const merged = mergeRoundControlPatch(stuckState, patch);
+        if (merged === null) {
+            logger?.warn?.(`[${name}] 轮次控制配置不合法（按没改处理）`);
             return null;
         }
-        // ★★ 2026-11-26：软提示阈值（**只提醒，不拦**）—— 1~10 的整数；
-        //   没传就沿用当前值（与其它字段同一口径）。
-        const shortfallThreshold = patch?.shortfallThreshold === undefined
-            ? stuckState.shortfallThreshold
-            : Number(patch.shortfallThreshold);
-        if (!Number.isInteger(shortfallThreshold) || shortfallThreshold < 1 || shortfallThreshold > 10) {
-            logger?.warn?.(`[${name}] 软提示阈值不合法（按没改处理）: ${shortfallThreshold}`);
-            return null;
-        }
-        if (!writeStuckOverride(diagnosticDir, { enabled, threshold, action, sameTurnMax, sameTurnAction, shortfallThreshold, interrupt }, { logger })) return null;
-        // ★ probe 里已经带 interrupt（normalizeStuckConfig 的返回值）—— 不必再显式补。
-        stuckState = { ...probe, shortfallThreshold };
+        if (!writeStuckOverride(diagnosticDir, merged, { logger })) return null;
+        stuckState = merged;
         service.stuckConfig = stuckState;
-        // ★ 立刻生效（不用重启）：软提示接线换阈值，已有的累计次数不丢。
-        shortfallWiringOf()?.setThreshold?.(shortfallThreshold);
-        // ★ 2026-11-26：强制打断开了几项（只读，不改判定逻辑）。
-        const interruptOn = INTERRUPT_KINDS.filter((kind) => probe.interrupt?.[kind]?.enabled !== false).length;
         logger.info?.(
-            `[${name}] 轮次控制已更新（连续 ${probe.threshold} 轮没进展算卡住 → ${probe.action}；软提示 ${shortfallThreshold} 次提醒一句；强制打断 ${interruptOn} 项开启）`,
+            `[${name}] 轮次控制已更新（只提醒：toolFail ${stuckState.soft.toolFail.enabled ? stuckState.soft.toolFail.max : '关'} / `
+            + `loop ${stuckState.soft.loop.enabled ? stuckState.soft.loop.max : '关'}；`
+            + `硬截断 textRepeat ${stuckState.hard.textRepeat.enabled ? stuckState.hard.textRepeat.max : '关'}）`,
         );
-        return { ...stuckState };
+        return normalizeRoundControlConfig(stuckState);
     };
 
     const updateCriticConfig = (patch) => {
@@ -10015,8 +8472,6 @@ const actionLandedAt = new Map();
         //   ★ 中英文都记（不许按语言过滤）—— 用户 2026-12-06 拍板：
         //     「不必区分中文或者英文，因为我们这个插件也有可能有英文用户啊！」
         const assistantReplyBuffers = new Map();
-        /** ★ 空转哨兵：命中后要在**下一轮开头**显示的提示（会话 id → 提示语）。 */
-        const idleNoticePending = new Map();
         // ★★★ t34：老判定（legacy）已下架 ⇒ 「先提示后停」的策略状态、ask 卡「本段给过了」
         //   的标记、stop 模式这三样**只服务老引擎** ⇒ 一并删掉（名字一起删）。
         //   节奏档位（r3-hint2-stop5 等）与 stop 开关现在归**新判定**（运行层 + `plain.idle.stop`）。
@@ -10031,8 +8486,6 @@ const actionLandedAt = new Map();
         //
         //   key 形如 `185:3`（turn 185 的第 3 步）。step 一变就换桶，
         //   所以「上一步说过的话」不会被算进这一步的重复计数。
-        /** @type {Map<string, { key: string, text: string }>} */
-        const textRepeatBuffers = new Map();
     // ★★ 「代理驱动的会话」台账（2026-11-06，来自成员会话的真机报障）。
     //
     //   有一类会话（被派活的成员、子代理）其输入**只有任务消息**，没有人可以「说一句话」。
@@ -10189,16 +8642,6 @@ const actionLandedAt = new Map();
      *   （窗口从「10 分钟」变成「无限」）。现在过期就作废：要重新问。
      */
     const GOAL_CHANGE_ASK_TTL_MS = 10 * 60 * 1000;
-    /** 已经注入过开工简报的会话（同一会话只注入一次）。 */
-    // ★ 会话 → **上次注入的欠账指纹**（Map，不是 Set）：
-//   指纹变了才重新注入；「这一步没有欠账」**不消耗额度**。
-const briefedSessions = new Map();
-/**
- * ★★ 2026-11-26：欠账汇总提醒的**会话态**（同会话只提醒一次）。
- *   进程内内存（跟 briefedSessions 同一个生命周期）。
- *   ★ 只在**真的注入过**之后才记 —— 判据失败 / 没注入成功都不算「已提醒」。
- */
-const debtSummaryReminded = new Map();
 /**
  * ★★ t48：**待确认区**（会话 → 命中但没过六道闸的疑似承诺）。
  *
@@ -10214,146 +8657,6 @@ const debtSummaryReminded = new Map();
  */
 const promisePending = new Map();
 
-/**
- * ★★ t52：跨会话写锁的锁仓（**进程内**）。
- *
- * 为什么不落盘：锁表示「此刻谁在写」，进程一没锁就该没了（天然释放）；
- * 落盘反而会留下「最后一把锁永远不放」的假历史，也与「不新增账本 kind」冲突。
- */
-const writeLocks = createLockStore();
-
-/**
- * ★★ t52：给工具层用的一次写入裁决（申请 / 放行 / 拒绝 + 排队）。
- *
- * @param {{repoRoot: string, sessionId: string, taskId: string, member?: string, toolName: string, args?: object, scope?: string[]}} request 一次写入。
- * @returns {{allowed: boolean, notice?: string, hold?: object}} 裁决。
- */
-function decideWriteLock(request = {}) {
-    // ★★ t53：pre-execute 那边已经有算好的 `file_path`（`writePathOf(execution)`），
-    //   直接收 `filePath` 就够；只有从「工具名 + 参数」这一侧调用时才回退去解析。
-    const filePath = typeof request.filePath === 'string' && request.filePath !== ''
-        ? request.filePath
-        : writeToolPathOf(request.toolName, request.args ?? {});
-    // ★ 只有 write / edit 这类带 file_path 的工具能被拦；bash / pwsh 绕得过（README 与面板都写清了）。
-    if (filePath === '') return { ok: true };
-    // ★★ t53：没给 inScope 时，这把锁**只覆盖它自己这次要写的那个文件**（归一化成仓库相对路径）。
-    //   为什么要兜这一层：范围为空等于「不覆盖任何东西」，锁会形同虚设；而拿不到任务 inScope 时，
-    //   退化成「逐文件锁」是安全的（同会话不互锁，所以不会自己卡自己）。
-    const scope = Array.isArray(request.scope) && request.scope.length > 0
-        ? request.scope
-        : [normalizeWriteRepoPath(request.repoRoot, filePath).rel];
-    const result = acquireWriteLock(writeLocks, { ...request, filePath, scope });
-    if (result.ok) return { ok: true, hold: result.hold };
-    // ★ 拒绝时把 `notice` 同时挂成 `reason`：pre-execute 要的就是 `{ kind:'deny', reason }`。
-    return { ok: false, reason: result.notice, notice: result.notice, holder: result.holder };
-}
-
-/**
- * ★★ t52：任务终结 → 立刻释放它那把锁，并把「已释放，可以继续」的通知交给宿主注入。
- *
- * @param {string} taskId 任务。
- * @param {string} reason 原因（completed / failed / cancelled）。
- * @returns {object[]} 要给排队方注入的通知。
- */
-function releaseTaskWriteLock(taskId, reason = '任务已终结') {
-    const notices = releaseByTask(writeLocks, taskId, reason);
-    injectLockNotices(notices); // ★★ t54：通知真的进会话（不再只 return）
-    return notices;
-}
-
-/**
- * ★★ t52：会话结束 → 放掉它所有锁；顺便做一次**孤儿清扫**（心跳判活，不限制持有时间）。
- *
- * @param {Iterable<string>|null} aliveSessions 当前还活着的会话（null = 不按会话判）。
- * @returns {object[]} 要注入的通知。
- */
-// ★★★ t150/t154：原来这里还有一个「观察到的跨会话写冲突次数」计数器 ——
-//   它只增不减、也没有任何读者（面板与用例都不读），属死变量，随看板残留一起删。
-//   写锁 release/sweep 那套仍在（管的是「持有者还在不在」，与占用无关）。
-
-// ★★★ t150/t154：原来这里还有两个「看板闸」计数（活跃会话表 + 拦过几次），
-//   以及一个「派活时自动登记占用」的函数 —— 看板整套删掉之后它们**没有任何消费者**
-//   （tools.js 里的看板读侧也随 t148 删了），本单把最后的死代码一起删。
-//   ★ 写文件/派活现在**不做占用登记、也不提示「别人在改」**：只按既有权限判定放行
-//     （写锁 release/sweep 那套仍在，管的是「持有者还在不在」，与占用无关）。
-
-function sweepWriteLocks(aliveSessions = null) {
-    const bySession = aliveSessions === null ? [] : [...aliveSessions].flatMap((id) => releaseBySession(writeLocks, id, ''));
-    const swept = sweepOrphanHolds(writeLocks, { aliveSessions });
-    const notices = [...bySession, ...swept.notices];
-    // ★★ t54：安全阀**真的每轮跑**（`sweepCount` 让用例能证明它不是死代码），
-    //   释放出来的通知立刻注入既有简报通道 —— 排队方下一轮就能看到「可以继续」。
-    lockSweepCount += 1;
-    lockSweepReleased += notices.length;
-    injectLockNotices(notices);
-    return notices;
-}
-
-/** ★★ t54：安全阀跑过几次 / 放掉过几条（面板与用例都看得到 —— 防止它再变回死代码）。 */
-let lockSweepCount = 0;
-let lockSweepReleased = 0;
-
-// ★★ t54：模块加载时就把读取器交给路由层（`/api/dsh-goal-contract/locks` 才拿得到真数据）。
-setLocksReader(() => readWriteLockStatus());
-
-/**
- * ★★ t54：把「锁已释放」的通知塞进**既有**的简报通道（`pendingBriefs`）。
- *
- * ★ 为什么用 pendingBriefs：本仓一直用它把**上一轮的过程性简报**注入进下一轮上下文
- *   （那一路失败摘要已于 2026-11-26 按用户要求删除；通道本身留着给别的简报用），
- *   我只需要往同一个 Map 里追加一行 —— **绝不新起第二个 ctx.on**。
- *
- * @param {object[]} notices 释放通知。
- * @returns {number} 真正注入了几条。
- */
-function injectLockNotices(notices) {
-    if (!Array.isArray(notices) || notices.length === 0) return 0;
-    let injected = 0;
-    for (const notice of notices) {
-        const target = String(notice?.toSessionId ?? '');
-        const text = String(notice?.text ?? '');
-        if (target === '' || text === '') continue;
-        const previous = pendingBriefs.get(target) ?? '';
-        pendingBriefs.set(target, previous === '' ? text : `${previous}\n${text}`);
-        injected += 1;
-    }
-    return injected;
-}
-
-/** ★★ t52：锁状态快照（面板 / 路由用）。 */
-function readWriteLockStatus() {
-    return {
-        ...readLockStatusOf(writeLocks),
-        // ★★ t54：安全阀的运行证据（面板能看、用例能断言它不是死代码）。
-        sweepCount: lockSweepCount,
-        sweepReleased: lockSweepReleased,
-    };
-}
-/**
- * 同一批未清欠账**每几轮**重复提醒一次（2026-11-07 用户拍板方案 C）。
- *
- * ★ 为什么是 3：刚记下的欠账当轮就提醒过了；连着 3 轮还没清，说明真在拖或者忘了，
- *   再提醒一次是合理的。1 轮 = 每轮都吵（费 token），太大 = 契约要求的「持续提醒」做不到。
- */
-const REMIND_EVERY_N_TURNS = 3;
-    /**
-     * 上一次写 brief 时的「欠账数」。
-     *
-     * ★ 2026-11-07：brief 原来是**每轮追一条**，真机 279 轮 = 279 条，
-     *   3.5 MB 账本里占 55%。而它只写不读（client.js 的 LEDGER_HIDDEN_KINDS 把它排除在面板外）。
-     *   改成「欠账数变了才写」——留痕价值（这一轮发生过注入）保留，噪音砍掉。
-     *   重启后这个 Map 是空的，所以每个会话重启后第一条一定会写，可接受。
-     */
-    const lastBriefKeys = new Map();
-/**
- * 下一轮要注入的**过程性简报**（一个会话一段，注入一次就清）。
- *
- * ★ 2026-11-26：这里原来还装「上一轮失败摘要」（工具失败**不进账本**、只在简报里点名那一路）
- *   —— 已按用户要求整段删除。**通道本身留着**：写锁释放通知（t54）还走它。
- * ★ turn-stopping 时写进来，下一次 pre-step 注入进上下文（模型能看见上一轮出了什么事）。
- * ★ 注入过一次就清掉（同一段简报不重复注入）。
- */
-const pendingBriefs = new Map();
 /**
  * 下一轮要注入的**文本重复纠偏文案**（一个会话一条，注入一次就清）。
  *
@@ -10390,17 +8693,11 @@ const pendingTextRepeatWarnings = new Map();
  *   ★ 达到阈值（硬截断）后也就不再软提醒了 —— 那一轮已经停了，预警没有意义。
  */
 const softWarnedSessions = new Set();
-// ★ 轮次控制（契约第⑩条）的三张表：
-//   stuckRecords —— 每次工具失败的 {fingerprint, turn}，用来判「同一问题连续几轮没进展」
-//   currentTurns  —— 这个会话当前在第几轮（工具失败事件本身不带 turn，只能靠 pre-step 记）
-//   stuckFiredIn  —— 已经因为哪个指纹触发过（同一个指纹只触发一次，不刷屏）
-const stuckRecords = new Map();
 const currentTurns = new Map();
 // ★ 2026-11-06：pre-step 的调用次数（拿不到 payload.turn 时用它当轮次）。
 //   为什么需要：真机上轮次显示成 -1，说明 payload.turn 在某些路径下不存在。
 //   pre-step 每轮必然调用一次，这个计数在语义上就是轮次，且一定拿得到。
 const turnCounters = new Map();
-const stuckFiredIn = new Map();
 
     /**
      * 从各种宿主载荷里取会话 id（**尽力而为**：取不到就是空串）。
@@ -10454,17 +8751,22 @@ const stuckFiredIn = new Map();
         return `${visible} ${valueText}`;
     };
 
+    // cua_run_code internal subtools (at least cua.scroll) may surface as separate
+    // post-execute calls; never feed them into the top-level loop/toolFail tracker.
+    const CUA_INTERNAL_TOOL_NAMES = new Set(['cua.scroll']);
+    const isCuaInternalToolCall = (toolName) => {
+        const name = String(toolName ?? '').trim();
+        if (name === '') return false;
+        if (CUA_INTERNAL_TOOL_NAMES.has(name)) return true;
+        return name.startsWith('cua.');
+    };
+
     /**
-     * 记一次工具调用（tools/post-execute 里调一次）。
+     * Record one real tool execution (tools/post-execute). The tracker returns one
+     * reminder event on threshold (own counter reset); enabled switches decide queueing.
      *
-     * ★ 两个 tracker **都记同一份数据**（循环指纹照记所有调用，不靠 isError 判断拦不拦）；
-     *   只读工具的 toolFail 判定是在**判的时候**排除的（计数照记、只是不据此拦截）。
-     * ★ 被拒绝 / 拦下的调用（用户拒绝审批、各道闸的拒绝回执、插件自己的强制打断回执）：
-     *   工具体没有执行 ⇒ **不算工具失败**，以 `rejected: true` 告诉失败追踪器整格跳过——
-     *   既不累计，也不在命中清零后把计数重新加成 1。
-     *
-     * @param {any} execution 这次调用的执行对象。
-     * @param {any} result 这次调用的结果。
+     * @param {any} execution
+     * @param {any} result
      * @returns {void}
      */
     const recordInterruptCall = (execution, result) => {
@@ -10472,8 +8774,9 @@ const stuckFiredIn = new Map();
         if (sessionId === '') return;
         const toolName = String(execution?.name ?? execution?.tool ?? '').trim();
         if (toolName === '') return;
-        const trackers = interruptTrackerOf(sessionId);
-        if (!trackers) return;
+        if (isCuaInternalToolCall(toolName)) return;
+        const holder = interruptTrackerOf(sessionId);
+        if (!holder || !holder.tracker) return;
         const isError = interruptResultIsError(result);
         const rejected = isError && interruptResultIsRejection(result);
         const entry = {
@@ -10481,198 +8784,33 @@ const stuckFiredIn = new Map();
             args: argsOfExecution(execution),
             isError,
             rejected,
+            readonly: READONLY_TOOL_NAME_SET.has(toolName),
             errorText: (isError && !rejected) ? interruptResultErrorText(result) : '',
             resultText: interruptResultText(result),
         };
-        trackers.fail.record(entry);
-        trackers.loop.record(entry);
-    };
-
-    /**
-     * 判这一次调用**该不该被拦**（tools/pre-execute 里调）。
-     *
-     * ★ ① 工具连续失败（toolFail）：**只读工具排除**（白名单 READONLY_TOOL_NAMES）——
-     *   读文件失败只说明「这次没找到」，没有把任何状态改坏，不该拦。
-     * ★ ② 循环检测（loop）：**不受白名单限制** ——
-     *   read 同一个不存在的文件 3 次、结果都一样，那就是真在原地打转，该拦。
-     *
-     * @param {any} execution 这次调用的执行对象。
-     * @returns {{kind: 'toolFail'|'loop', reason: string, count: number}|null} 不该拦 → null。
-     */
-    const judgeInterruptCall = (execution) => {
-        const sessionId = sessionIdOf(execution);
-        if (sessionId === '') return null;
-        const toolName = String(execution?.name ?? execution?.tool ?? '').trim();
-        if (toolName === '') return null;
+        let event = null;
+        try {
+            event = holder.tracker.record(entry);
+        } catch (error) {
+     // degrade: tracker never throws by contract; guard anyway so tools still run.
+            logger.debug?.(`[${name}] 轮次控制记录失败（不影响工具执行）: ${error?.message ?? error}`);
+            return;
+        }
+        if (!event || typeof event !== 'object') return;
+        const kind = String(event.kind ?? '');
+        if (kind !== 'toolFail' && kind !== 'loop') return;
         const cfg = interruptConfigOf();
-        const trackers = interruptTrackerOf(sessionId);
-        if (!trackers) return null;
-        const call = { toolName, args: argsOfExecution(execution) };
-        if (cfg.toolFailEnabled && !READONLY_TOOL_NAME_SET.has(toolName)) {
-            const verdict = trackers.fail.judge(call);
-            if (verdict && verdict.kind === 'toolFail') return verdict;
-        }
-        if (cfg.loopEnabled) {
-            const verdict = trackers.loop.judge(call);
-            if (verdict && verdict.kind === 'loop') return verdict;
-        }
-        return null;
-    };
-
-    /**
-     * 强制打断（toolFail / loop）被拦下 → 写一条**异常提醒**（用户看得见；纯提醒，不用清账）。
-     *
-     * ★ 为什么要补这个（2026-12-02，用户原话「强制打断是完全没有提示的，这是两个功能，不要搞混」）：
-     *   三种强制打断里，textRepeat 早就在写异常提醒（见 noteTextRepeatAnomaly），
-     *   但 toolFail / loop 只返回 `{kind:'deny', reason}` —— 那个 reason 是**给模型看**的，
-     *   用户在界面上看不到自己被拦了 ⇒ 强制打断对用户是**静默**的。
-     *   写进账本（type=anomaly）之后，它落在面板「异常提醒（纯提醒，不用处理）」那一组，
-     *   前端的常驻状态条读得到（前端那张单负责渲染）。
-     *
-     * ★ ★★ **sessionId 在这一层拿得到**：`sessionIdOf(execution)` ——
-     *   与「拦下之后清零计数」用的是**同一个**取法（rules.js 的 sessionIdFrom）。
-     *   所以**不需要** onBreak 那条「拿 agent 再反查 sessionId」的路径
-     *   （那一层只有 agent，没有 execution —— 两者不是一回事，别混）。
-     *
-     * ★ 写失败**绝不能连累拦截**：整段 try/catch，失败只 warn。
-     *
-     * @param {any} execution 这次被拦下的调用（用来取会话 id 与工具名）。
-     * @param {{kind?: string, count?: number}} verdict 判定结果（字段可能缺）。
-     * @returns {Promise<void>}
-     */
-    const noteInterruptAnomaly = async (execution, verdict) => {
-        try {
-            const kind = String(verdict?.kind ?? '');
-            if (kind !== 'toolFail' && kind !== 'loop') return;
-            const sid = sessionIdOf(execution);
-            if (sid === '') {
-                logger.warn?.(`[${name}] 强制打断已命中，但拿不到会话 id，没能记异常提醒（不影响拦截）`);
-                return;
-            }
-            if (!debts || typeof debts.add !== 'function') {
-                logger.warn?.(`[${name}] 欠账服务不可用，没能记异常提醒（不影响拦截）`);
-                return;
-            }
-            const toolName = String(execution?.name ?? execution?.tool ?? '').trim();
-            // ★ 载荷怎么写见 {@link buildToolFailInterruptRecord} / {@link buildLoopInterruptRecord}
-            //   （纯函数；字段缺失也容错，不许抛错）。
-            const record = kind === 'toolFail'
-                ? buildToolFailInterruptRecord({ toolName, count: verdict?.count })
-                : buildLoopInterruptRecord({ count: verdict?.count });
-            const content = record.content;
-            // ★ 同一会话里**一模一样**的那条不重复记（免得刷屏）——
-            //   读清单失败时**照写不误**（读失败只是没法去重，不许因此丢掉这条提醒）。
-            try {
-                const existing = await debts.list(sid);
-                const duplicated = (Array.isArray(existing) ? existing : []).some((one) => one
-                    && String(one.check ?? '') === record.check
-                    && String(one.content ?? '') === content
-                    && String(one.status ?? 'open') !== 'done');
-                if (duplicated) {
-                    logger.info?.(`[${name}] 同一条强制打断提醒已经在账本里，不重复记（${record.check}）`);
-                    return;
-                }
-            } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                logger.debug?.(`[${name}] 读账本去重失败（照写不误）：${error?.message ?? error}`);
-            }
-            const result = await debts.add({
-                sessionId: sid,
-                type: record.type,
-                content: record.content,
-                evidence: record.evidence,
-                dueHint: record.dueHint,
-                check: record.check,
-                source: 'auto',
-                anchor: null,
-            });
-            if (result?.ok === true) {
-                logger.info?.(`[${name}] 已记一条异常提醒（${record.check}）：${content}`);
-            } else {
-                logger.warn?.(`[${name}] 异常提醒没记上（不影响拦截）：${result?.error ?? '未知原因'}`);
-            }
-            // ★★ task-175：**子代理**被打断 ⇒ 给主代理留一条待通知（下一轮 pre-step 念一句）。
-            //   ★ 主代理自己被打断 ⇒ 这句一句都不记（那条是给用户看红条的，不是给模型看的）。
-            //   ★ 写进账本与否**不影响**通知（打断这件事本身发生了）。
-            noteInterruptToRoot(sid, { check: record.check, content });
-        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-            logger.warn?.(`[${name}] 异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
-        }
-    };
-
-    /**
-     * 「强制打断」（toolFail / loop）命中 → **真停掉这一轮**（不只是拒一次调用）。
-     *
-     * ★ 为什么必须真停（2026-12-08 用户拍板「对外宣传是强制打断，就得真打断」）：
-     *   以前命中后只 `return {kind:'deny', reason}` ⇒ 模型收到拒绝后**换个参数再试**
-     *   ⇒ 「强制打断」实际是「每隔几次拒一次」，永远停不下来（而且拦完还清零计数
-     *   ⇒ 变成「拦一次、重新起算」，连拦的节奏都没有了）。
-     *
-     * ★ 宿主契约（app.asar 里 `@deepseek-ai/dsh-agent/src/runtime-types.ts`）：
-     *   `cancel(cause: AgentCancelCause, options?: CancelOptions): void`
-     *   · AgentCancelCause = {kind:'user'} | {kind:'parent'} | {kind:'hook', reason} | {kind:'disposed'}
-     *   · CancelOptions     = { keepInbox?: boolean }    ← **keepInbox 在第二个参数里**
-     *   ★ 历史写法 `cancel({kind:'user', keepInbox:true})` 把 keepInbox 塞进了 **cause**
-     *     ⇒ 宿主读不到（它只看 `options.keepInbox`）⇒ 收件箱照样被清空
-     *     ⇒ 用户排队的话会被丢掉。这里用**两段式**。
-     *   ★ 用 'hook' 而不是 'user'：'user' 的语义是「用户按了停止键」，
-     *     我们是插件自己判的停 ⇒ 'hook' + reason 才说得清
-     *     （宿主自己的 `dsh-deepseek-account` 就是这么用的：
-     *      `agent.cancel({kind:'hook', reason:'deepseek-account/signed-out'}, {keepInbox:true})`）。
-     *   ★ 客户端显示（`dsh-client-ui-chat/.../conversation-nodes/turn-error.ts`）：
-     *     `case 'aborted'` 只有那一个特判（签出）才显示一行提示，
-     *     其余（含 'hook'）**只显示「这一轮已停止」的摘要、不弹错误行** ⇒ 界面干净。
-     *
-     * ★ 为什么在 `tools/pre-execute` 里停（**不是** `agent/turn-stopping`）：
-     *   `agent/turn-stopping` 是「这一轮**正要结束**」时才发的
-     *   （宿主 `dsh-agent-loop/src/agent.ts`：
-     *    `if (turnEnds && this.inbox.nextStep.length === 0) await this.dispatch.serial('agent/turn-stopping', {turn, signal})`）
-     *   —— 那一刻**已经没有下一步**了；在那里 cancel 只能把「正常结束」改成「中止」，
-     *   **拦不住正在原地打转的那一轮**（原地打转发生在 step 里，还没走到 turn 边界）。
-     *   真要停的是「这一步」⇒ 就在这一步的闸里停。
-     *   ★ 宿主对闸的要求（`tools/pre-execute` 事件说明）：
-     *     「Async gates must observe `exec.signal`; the registry rechecks cancellation after they settle
-     *     but never abandons their promise」⇒ 闸里 abort 掉这一轮后，宿主会在闸落定后
-     *     复查取消状态 ⇒ **这一次工具调用的工具体不会被派发**（不会真的写文件 / 跑命令）。
-     *
-     * @param {any} execution 这次被拦下的调用（用来取 agent 与会话 id）。
-     * @param {{kind?: string, count?: number}} verdict 判定结果（字段可能缺）。
-     * @returns {boolean} 有没有真的停掉这一轮（false = 只拒了这一次调用）。
-     */
-    const stopTurnOnInterrupt = (execution, verdict) => {
-        try {
-            const sid = sessionIdOf(execution);
-            // ★ 拿 agent 的两条路（先近后远）：
-            //   ① `execution.agent` —— 宿主契约：`ToolExecutionInput.agent` 就是**驱动这一轮**的 agent；
-            //   ② agents 服务按会话 id 取（`execution.agent` 拿不到时的兜底）。
-            const agents = resolveAgentsService();
-            const candidates = [
-                execution?.agent,
-                (agents && typeof agents.get === 'function') ? agents.get(sid) : null,
-            ];
-            const agent = candidates.find((one) => one && typeof one.cancel === 'function');
-            if (!agent) {
-                logger.warn?.(
-                    `[${name}] 强制打断已命中，但拿不到可取消的 agent（execution.agent 与 agents 服务都没有），`
-                    + '这一轮只被拒了这一次调用，没能停掉',
-                );
-                return false;
-            }
-            const kind = String(verdict?.kind ?? '') === 'loop' ? 'loop' : 'toolFail';
-            // ★ 两段式：cause 与 options 分开（见上面的宿主契约注释）。
-            agent.cancel(
-                { kind: 'hook', reason: `goal-contract/forced-interrupt-${kind}` },
-                { keepInbox: true },
-            );
-            logger.info?.(`[${name}] 强制打断（${kind}）已停掉这一轮（agent.cancel · hook · keepInbox=true）`);
-            return true;
-        } catch (error) {
-     // degrade: ★ 停轮失败**绝不能连累拦截**：deny 照旧返回（闸不得有解不开的状态）。
-            // ★ 停轮失败**绝不能连累拦截**：deny 照旧返回（闸不得有解不开的状态）。
-            logger.warn?.(`[${name}] 强制打断停轮失败（不影响拦截）：${error?.message ?? error}`);
-            return false;
-        }
+        const enabled = kind === 'toolFail' ? cfg.toolFailEnabled : cfg.loopEnabled;
+        if (!enabled) return;
+        const list = pendingRoundControlSoft.get(sessionId) ?? [];
+        list.push({
+            kind,
+            toolName: String(event.toolName ?? toolName),
+            count: Number(event.count) || 0,
+            threshold: Number(event.threshold) || 0,
+            at: Date.now(),
+        });
+        pendingRoundControlSoft.set(sessionId, list.slice(-20));
     };
 
     /**
@@ -11335,7 +9473,7 @@ const rememberAction = (sessionId, execution) => {
             function guardImpl(execution) {
               const toolName = String(execution?.name ?? execution?.tool ?? '');
               // ★ 工具连续失败（toolFail）的拦截**只在 tools/pre-execute 的同一个检测器里做**
-              //   （judgeInterruptCall → interruptDenyText），受「轮次控制」同一套配置开关管理；
+              //   （v4：旧 pre-execute deny + cancel 路径已删除；改为真实执行后下一 pre-step 软提醒）
               //   这里不再有第二套失败计数器 —— guard 只负责越界 / 无契约等漂移守卫自身的闸。
               // ★★ 目标变更硬闸挂**这里**，不挂 `tools/pre-execute`。
               //   依据就是本文件第 1996 行自己写的注释：guard 是**单调**的（谁拒了就是拒了），
@@ -11792,23 +9930,14 @@ const rememberAction = (sessionId, execution) => {
                         if (willBackfill) {
                             runningSubagentsForBackfill = await readRunningSubagentsForSentinel(payload, sessionIdOf(payload));
                         }
-                        const backfilled = willBackfill
-                            ? runtimeForStep.onUserMessage(payloadForSentinel, {
+                        if (willBackfill) {
+                            runtimeForStep.onUserMessage(payloadForSentinel, {
                                 runningSubagents: runningSubagentsForBackfill,
-                            })
-                            : runtimeForStep.onUserMessage(payloadForSentinel);
-                        const backfillText = String(backfilled?.text ?? '').trim();
-                        if (backfilled?.injected === true && backfillText !== '') {
-                            // ★★ t41：kind 一起记（审计要分「未处理消息」与「空转」两类）。
-                            sentinelNoticePending.set(String(backfilled.sessionId ?? ''), {
-                                text: backfillText,
-                                kind: String(backfilled?.kind ?? ''),
                             });
-                            logger.info?.(`[${name}] 新检测器补记了被用户打断的那一轮（提醒这一轮就注入）`);
+                        } else {
+                            runtimeForStep.onUserMessage(payloadForSentinel);
                         }
                     }
-                    const sidForStep = sessionIdOf(payload);
-                    if (sidForStep !== '') sentinelStepInjection.delete(sidForStep);
                 } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器采集用户消息失败（不影响这一轮）: ${error?.message ?? error}`);
@@ -11861,7 +9990,7 @@ const rememberAction = (sessionId, execution) => {
                     //   ★ 读失败 / 文件不在 ⇒ 按 v5 处置表的默认值（全是 true），不会误关。
                     const injectionToggles = readInjectionToggles(diagnosticDir);
                     // ★★ t41：**注入上下文**（给那些模块级注入函数用）。
-                    //   为什么要单独造一个：模块级函数（injectShortfallReminder / handlePendingCompanion…）
+                    //   为什么要单独造一个：模块级函数（如 handlePendingCompanion…）
                     //   拿不到 pre-step 的局部变量 ⇒ 把「这一轮注入要用的四样东西」打包递进去。
                     //   ★ 里面只有四样：状态目录 / 会话 id / 轮次 / 开关表 —— 没有别的。
                     const injectionContext = {
@@ -11946,19 +10075,20 @@ const rememberAction = (sessionId, execution) => {
                     const repeatNote = pendingTextRepeatNotes.get(sessionId) ?? '';
                     if (repeatNote !== '') {
                         pendingTextRepeatNotes.delete(sessionId);
-                        // ★★ t41：走统一注入出口（开关 + 审计一处收口）。
-                        const repeatInjected = injectWithAudit(decision, {
-                            stateDir: diagnosticDir,
-                            sessionId,
-                            turn: currentTurns.get(sessionId) ?? 0,
-                            toggles: injectionToggles,
-                            className: 'repeat-correction',
-                            text: repeatNote,
-                            reason: '上一轮文本重复被截断（事件触发）',
-                        });
-                        decision = repeatInjected.decision;
-                        if (repeatInjected.injected) {
-                            logger.info?.(`[${name}] 文本重复纠偏文案已注入（上一轮被截断，这一轮知道原因）`);
+                        if (stuckState?.soft?.textRepeat?.enabled !== false) {
+                            const repeatInjected = injectWithAudit(decision, {
+                                stateDir: diagnosticDir,
+                                sessionId,
+                                turn: currentTurns.get(sessionId) ?? 0,
+                                toggles: injectionToggles,
+                                className: ROUND_CONTROL_SOFT_CLASS,
+                                text: repeatNote,
+                                reason: '轮次控制 · 软提示（文本重复已截断，事件触发）',
+                            });
+                            decision = repeatInjected.decision;
+                            if (repeatInjected.injected) {
+                                logger.info?.(`[${name}] 文本重复截断后软提示已注入`);
+                            }
                         }
                     }
                     // ── ★★ 文本重复**软提醒**（2026-12-08 用户口径「提前 5 次提醒」）────
@@ -11974,20 +10104,20 @@ const rememberAction = (sessionId, execution) => {
                     const softWarningNote = pendingTextRepeatWarnings.get(sessionId) ?? '';
                     if (softWarningNote !== '') {
                         pendingTextRepeatWarnings.delete(sessionId);
-                        // ★★ t41：走统一注入出口。**这一条才是真正的 `repeat-soft`**
-                        //   （以前 sentinel 也借用这个类名 ⇒ 审计里分不清是谁在说话）。
-                        const softInjected = injectWithAudit(decision, {
-                            stateDir: diagnosticDir,
-                            sessionId,
-                            turn: currentTurns.get(sessionId) ?? 0,
-                            toggles: injectionToggles,
-                            className: 'repeat-soft',
-                            text: softWarningNote,
-                            reason: '重复但未达纠偏阈值（事件触发）',
-                        });
-                        decision = softInjected.decision;
-                        if (softInjected.injected) {
-                            logger.info?.(`[${name}] 文本重复软提醒已注入（模型知道「再重复就要被截断」）`);
+                        if (stuckState?.soft?.textRepeat?.enabled !== false) {
+                            const softInjected = injectWithAudit(decision, {
+                                stateDir: diagnosticDir,
+                                sessionId,
+                                turn: currentTurns.get(sessionId) ?? 0,
+                                toggles: injectionToggles,
+                                className: ROUND_CONTROL_SOFT_CLASS,
+                                text: softWarningNote,
+                                reason: '轮次控制 · 软提示（文本重复预警，事件触发）',
+                            });
+                            decision = softInjected.decision;
+                            if (softInjected.injected) {
+                                logger.info?.(`[${name}] 文本重复软提醒已注入`);
+                            }
                         }
                     }
                     // ★★ 承诺自动取证（契约第⑥条，2026-11-06）：**宿主**扫模型自己说过的话，
@@ -12210,68 +10340,6 @@ const rememberAction = (sessionId, execution) => {
                     // ★ **只注入、不拦**：这是引导层，不是闸；模型自己决定要不要记。
                     // ★ 位置：紧跟 ask 短唤起那一段。**不能**放进「捕获提醒」那一块 ——
                     //   那一块有源码级守卫守着「只许有一处注入调用」。
-                    // ★ 空转哨兵：上一轮判成空转时记下的那句提示，在本轮正文里显示一次（取一次就删）。
-                    //   ★ 位置有讲究：这一段**不能**放进「捕获提醒」区（那里有断言守着「N 条只合并成 1 条注入」），
-                    //     也不能放进「回合末提醒」区之后（那里有断言守着「旧的单独提醒已删除」）。
-                    if (Array.isArray(decision?.messages)) {
-                        // ★ 测试入口（真机验证注入链用）：状态目录放一个
-                        //   `idle-notice-inject.request`（内容 {"sessionId":"..."}），
-                        //   命中本会话就**真的把暂停提示注入本轮正文**，然后删掉请求文件。
-                        //   为什么需要它：判定能离线验，但「提示到底进没进正文」只有在宿主里
-                        //   真注入一次才看得到——这条命令就是让那次注入可复现。
-                        try {
-                            const seamPath = path.join(diagnosticDir, 'idle-notice-inject.request');
-                            if (fs.existsSync(seamPath)) {
-                                const raw = JSON.parse(fs.readFileSync(seamPath, 'utf8') || '{}');
-                                const want = String(raw?.sessionId ?? '').trim();
-                                if (want === '' || want === sessionId) {
-                                    // ★★ t41：测试入口的注入也走统一出口（否则审计里会凭空多一条注入）。
-                                    const seamInjected = injectWithAudit(decision, {
-                                        stateDir: diagnosticDir,
-                                        sessionId,
-                                        turn: currentTurns.get(sessionId) ?? 0,
-                                        toggles: injectionToggles,
-                                        className: 'idle-guard',
-                                        text: IDLE_STOP_MESSAGE,
-                                        reason: '空转哨兵测试入口（idle-notice-inject.request）',
-                                    });
-                                    decision = seamInjected.decision;
-                                    fs.unlinkSync(seamPath);
-                                    logger?.info?.('[空转哨兵] 测试入口：已注入暂停提示（本回合正文可见）');
-                                }
-                            }
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger?.debug?.('[空转哨兵] 测试入口失败: ' + (error?.message ?? error));
-                        }
-                        const idleNote = takeIdleNotice(idleNoticePending, sessionId);
-                        if (idleNote !== '') {
-                            // ★★★ t41：老判定（legacy）已下架 ⇒ 这个队列里**只剩「等你拍板」那一条**
-                            //   （唯一写入点就是回合收尾那条分支；老引擎自己的空转提示已不再接线）。
-                            //   ★ 它属于「等人类拍板」那条独立的早退分支（任务书要求「保留不变」），
-                            //   不是空转提示 —— 被吞掉的话，原生目标被 disarm 了却没人告诉模型为什么，
-                            //   等于把一个既有功能悄悄弄坏。
-                            //   ★ 注意 `takeIdleNotice` 是「取一次就删」—— 所以这里**先取后判**：
-                            //     即便不注入，这一条也已经被消费掉（不会过一会儿突然冒出一条旧提示）。
-                            if (canInjectWaitingNotice(sessionId)) {
-                                // ★★ t41（t19 审查 F1）：走统一出口 ⇒ 开关能关掉它，审计必定有一行。
-                                const idleInjected = injectWithAudit(decision, {
-                                    stateDir: diagnosticDir,
-                                    sessionId,
-                                    turn: currentTurns.get(sessionId) ?? 0,
-                                    toggles: injectionToggles,
-                                    className: 'idle-guard',
-                                    text: idleNote,
-                                    reason: '等人类拍板（安全模块 · 事件触发）',
-                                });
-                                decision = idleInjected.decision;
-                                noteStepInjection(sessionId, INJECT_SOURCE_WAITING_HUMAN);
-                                if (idleInjected.injected) {
-                                    logger?.info?.('[等你拍板] 已把暂停提示注入本轮正文');
-                                }
-                            }
-                        }
-                    }
                     // ── ★★ v5（P3-3）：**收尾清单**（一次，≤300 字）──────────────────
                     //
                     // ★ §5.2 第 4 条：目标完成 + 欠账汇总 + 未结 note **并成一份**，收尾时给一次。
@@ -12313,119 +10381,56 @@ const rememberAction = (sessionId, execution) => {
                         logger.debug?.(`[${name}] 收尾清单注入失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
 
-                    // ── ★★ v5（P3-3）：**会话开始状态行**（一次，≤80 字）────────────
-                    //
-                    // ★ 触发：**会话第一轮**且**已有契约**（没契约就不注入 —— 别拿「还没建目标」当开场白）。
-                    // ★★ t41（t19 审查 F3）：这里的「第一轮」判据以前**只有落盘去重**
-                    //   （`sessionStatusSeen`）—— 那只保证「一个会话只出现一次」，保证不了
-                    //   「出现在第一轮」：契约在第 5 轮才声明的话，状态行会在第 5 轮冒出来，
-                    //   而§5.3 要的是「会话第一轮」。
-                    //   ⇒ 现在补一道**第一轮判据**：本会话**首个模型步**（`turnCounters === 1`），
-                    //     或者宿主给的 `turn <= 1`。
-                    //   ★ 取舍（写在这里，也写进任务 output）：会话开头没有契约 ⇒ **这条状态行就不出现了**
-                    //     （不是「等到有契约那一轮再补」）。理由：状态行是**开场白**，
-                    //     在第 5 轮突然冒一句「目标：…｜进度 0/3」反而像系统抽风；
-                    //     而「目标是什么」在那一轮模型自己刚读过契约，不需要再念一遍。
-                    //   ★ 落盘去重（`sessionStatusSeen`）**保留**：插件重载后 `turnCounters` 会重置成 1，
-                    //     只有它才能保证重启不重复。
-                    // ★ 开关：session-status-line 关掉 ⇒ 不注入（但审计里记一行 injected=false）。
+                    // ── v4: unified soft reminders (toolFail / loop / idle), class round-control ──
                     try {
-                        const statusContract = await ledger.read(sessionId);
-                        const lastCountedStep = turnCounters.get(sessionId) ?? 0;
-                        const isSessionFirstStep = lastCountedStep === 1
-                            || Number(payload?.turn) <= 1;
-                        if (!contractIsEmpty(statusContract)
-                            && isSessionFirstStep
-                            && !sessionStatusSeen(diagnosticDir, sessionId)) {
-                            const statusHistory = await ledger.history(sessionId);
-                            const statusState = reduceAcceptanceState(statusHistory, statusContract.acceptance ?? null);
-                            const statusLine = buildSessionStatusLine({
-                                objective: String(statusContract.objective ?? '').trim(),
-                                done: statusState?.done ?? 0,
-                                total: statusState?.total ?? 0,
-                                notesOpen: actionableOpenNotes(await notes.list(sessionId)).filter((one) => one?.legacy !== true).length,
-                            });
-                            if (statusLine !== '') {
-                                // ★★ t41：走统一出口。**先注入再标记**（注不进去就不算「已经给过」）——
-                                //   开关关掉时不该消费掉这一次机会（用户下次打开还能看到）。
-                                const statusInjected = injectWithAudit(decision, {
+                        const pendingEvents = pendingRoundControlSoft.get(sessionId) ?? [];
+                        if (pendingEvents.length > 0) {
+                            pendingRoundControlSoft.delete(sessionId);
+                            const lastToolFail = [...pendingEvents].reverse().find((one) => one.kind === 'toolFail');
+                            const lastLoop = [...pendingEvents].reverse().find((one) => one.kind === 'loop');
+                            const chosen = lastToolFail ?? lastLoop;
+                            if (chosen) {
+                                const isToolFail = chosen.kind === 'toolFail';
+                                const enabled = isToolFail
+                                    ? stuckState?.soft?.toolFail?.enabled !== false
+                                    : stuckState?.soft?.loop?.enabled !== false;
+                                if (enabled) {
+                                    const text = isToolFail
+                                        ? toolFailSoftText({ toolName: chosen.toolName, count: chosen.count })
+                                        : loopSoftText({ toolName: chosen.toolName, count: chosen.count });
+                                    const softInjected = injectWithAudit(decision, {
+                                        stateDir: diagnosticDir,
+                                        sessionId,
+                                        turn: currentTurns.get(sessionId) ?? 0,
+                                        toggles: injectionToggles,
+                                        className: ROUND_CONTROL_SOFT_CLASS,
+                                        text,
+                                        reason: isToolFail
+                                            ? '轮次控制 · 软提示（工具连续同错，事件触发）'
+                                            : '轮次控制 · 软提示（循环检测，事件触发）',
+                                    });
+                                    decision = softInjected.decision;
+                                }
+                            }
+                        }
+                        if (pendingIdleSoft.get(sessionId) === true) {
+                            pendingIdleSoft.delete(sessionId);
+                            if (stuckState?.soft?.idle?.enabled !== false) {
+                                const idleInjected = injectWithAudit(decision, {
                                     stateDir: diagnosticDir,
                                     sessionId,
                                     turn: currentTurns.get(sessionId) ?? 0,
                                     toggles: injectionToggles,
-                                    className: 'session-status-line',
-                                    text: statusLine,
-                                    reason: '会话第一轮且已有契约',
+                                    className: ROUND_CONTROL_SOFT_CLASS,
+                                    text: idleSoftText(),
+                                    reason: '轮次控制 · 软提示（空转，事件触发）',
                                 });
-                                decision = statusInjected.decision;
-                                if (statusInjected.injected) {
-                                    markSessionStatusSeen(diagnosticDir, sessionId);
-                                }
+                                decision = idleInjected.decision;
                             }
                         }
                     } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger.debug?.('[dsh-goal-contract] 会话开始状态行判定失败（不影响这一轮）: ' + String(error?.message ?? error));
-                    }
-
-                    // ── ★★★ t31：新检测器（sentinel）的提醒 ─────────────────────────
-                    //   ★ 时序：上一轮 turn-stopping 判出来 → 记进 `sentinelNoticePending`
-                    //     → **这一轮 pre-step** 注入（与老哨兵「上一轮判完、下一轮开头念」同一节奏）。
-                    //   ★ 位置：在「空转哨兵暂停提示」之后、「捕获提醒」之前 ——
-                    //     既不挤进捕获提醒那块（那里有源码级守卫守着「只许有一处注入调用」），
-                    //     也不排在其他短唤起之后。
-                    //   ★ **t34**：老判定已下架 ⇒ 这里**无条件**注入（新判定是唯一那套判定）；
-                    //     别的来源（等你拍板那条）若已注入，就在这里让路（见 `canInjectThisStep`）。
-                    try {
-                        // ★★ t41：pending 里存的是 `{text, kind}`（kind 决定审计类名）。
-                        //   （认不出 kind ⇒ 归 detector-notice —— 新检测器说的话都归它。）
-                        const sentinelPending = sentinelNoticePending.get(sessionId);
-                        const sentinelText = String(
-                            typeof sentinelPending === 'string' ? sentinelPending : (sentinelPending?.text ?? ''),
-                        ).trim();
-                        const sentinelKind = String(
-                            typeof sentinelPending === 'string' ? '' : (sentinelPending?.kind ?? ''),
-                        );
-                        if (sentinelText !== '') {
-                            // ★ 注入唯一性：同一个模型步只许有一个来源注入（谁先谁占）。
-                            if (canInjectThisStep(sessionId, 'sentinel')) {
-                                sentinelNoticePending.delete(sessionId);
-                                // ★★ t41（t19 审查 F2 / F6）：走**统一注入出口** ——
-                                //   ① 类名按 kind 分（message ⇒ unhandled-message；idle ⇒ detector-notice），
-                                //      不再借用 `repeat-soft`（那是「文本重复软提醒」的类）；
-                                //   ② 开关能关掉它（关掉 ⇒ 不注入 + 审计记一行 injected=false）。
-                                const sentinelClass = injectionClassOfDetectKind(sentinelKind);
-                                const sentinelInjected = injectWithAudit(decision, {
-                                    stateDir: diagnosticDir,
-                                    sessionId,
-                                    turn: currentTurns.get(sessionId) ?? 0,
-                                    toggles: injectionToggles,
-                                    className: sentinelClass,
-                                    text: sentinelText,
-                                    reason: `新检测器命中（kind=${sentinelKind === '' ? '（未标）' : sentinelKind}，事件触发）`,
-                                });
-                                decision = sentinelInjected.decision;
-                                noteStepInjection(sessionId, 'sentinel');
-                                // ★ 同时向运行层的**回合级注入门**登记：
-                                //   老检测器若在本回合的后半段还想注入，`noteInjection` 会拒它。
-                                try {
-                                    getSentinelRuntime()?.noteInjection?.(sessionId, 'sentinel');
-                                } catch {
- // degrade: 登记失败不影响这次注入（步级锁已经占住了）
-                                    // 登记失败不影响这次注入（步级锁已经占住了）
-                                }
-                                if (sentinelInjected.injected) {
-                                    logger.info?.(`[${name}] 新检测器提醒已注入（class=${sentinelClass}）`);
-                                }
-                            } else {
-                                logger.debug?.(
-                                    `[${name}] 新检测器提醒让路（本步已由「${String(sentinelStepInjection.get(sessionId) ?? '')}」注入过）`,
-                                );
-                            }
-                        }
-                    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger.debug?.(`[${name}] 新检测器提醒注入失败（不影响这一轮）: ${error?.message ?? error}`);
+                        logger.debug?.(`[${name}] 统一软提示注入失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ★★ task-175：子代理被打断 ⇒ 主代理下一轮开工时念一句。
                     //   ★ 待办按**主代理会话 id**存 ⇒ 子代理自己的 pre-step 取不到（那是给模型的，不是给它的）。
@@ -12487,75 +10492,9 @@ const rememberAction = (sessionId, execution) => {
                         for (const item of captureStep.flow) {
                             await recordCaptureAutoFlow(sessionId, item);
                         }
-                        // ② 捕获提醒 → 注入会话（走既有通道，消息体带稳定 id）。
-                        //
-                        // ★★ 2026-11-26：**同一轮捕获到几句都合并成一条**注入。
-                        //   以前这里是 `for (const item of captureStep.remind)` —— 每条各造一条
-                        //   system message：三句捕获就是三条【捕获】连着刷屏 → 模型直接当噪音，
-                        //   一条都不判。合并是为了**少刷屏**，不是为了**少管事**：
-                        //   合并后的文案里 C1 模板那四条判据一个字都不少（逐字取自同一个模板）。
-                        // ★ 单句捕获时文案与以前**逐字一致**（判定能力一点没少）。
-                        const captureQuotes = captureStep.remind
-                            .map((item) => String(item?.quote ?? '').trim())
-                            .filter((quote) => quote !== '');
-                        // ★ 兜底：万一某条捕获没有原话（不该发生）→ 用它自己那条已拼好的文案，
-                        //   **不许把提醒弄丢**（提醒丢了 = 用户那句话永远没人判）。
-                        const captureText = captureQuotes.length > 0
-                            ? captureMergedNoticeText(captureQuotes)
-                            : String(captureStep.remind[0]?.text ?? '');
-                        // ★★ v5（P3-3）：**捕获提醒不再注入**（§5.1 #11 ⇒ 改静默 note）。
-                        //   ★ 台账侧的两件事**一个字都不动**：`captureStore.step` 的去重、
-                        //     以及「未裁决自动流转」（用户原话一个字节都不丢）。
-                        //   ★ 这里只是**不再往会话里塞那段话** —— 捕获到的东西已经落成 note，
-                        //     模型要想起它时走**按线索召回**（t11 的 recall），不是每轮被念一遍。
-                        if (captureText !== '') {
-                            logger.debug?.(
-                                `[${name}] 捕获提醒不注入（v5：改静默 note + 按线索召回；这一轮 ${captureQuotes.length} 句已落台账）`,
-                            );
-                        }
                     } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 捕获提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
-                    }
-                    // ── ★★ 轮次控制 · 软提示（语义层：模型自认 / 用户驳回 / 达阈值）────────
-                    //
-                    // ★ 为什么放在 pre-step（而不是工具失败回调里）：
-                    //   ① 这是「模型动手之前」那一刻 —— 判完把提醒塞回上下文，
-                    //      模型**这一轮**就能看见（不用等下一圈）；
-                    //   ② pre-step 的 decision.messages 里已经带着模型上一轮说的话，
-                    //      「模型自己承认没干好」这一侧在这里才判得出来。
-                    //
-                    // ★ 只注入、不拦：这一段永远不拦任何工具调用，也不取消这一轮。
-                    //   软提示 = 只提醒；真拦截是另一条路（强制打断）。
-                    //
-                    // ★ 整块 try/catch：判错不许把这一轮搞崩（漏记一次只是少提醒一句）。
-                    // ★ 注入的**实现**在 injectShortfallReminder（模块级）：
-                    //   这一块已经有多条源码级守卫盯着（捕获提醒只许有一处注入调用……），
-                    //   在这儿再加一处注入调用会把那些守卫顶红 —— 软提示是另一件事。
-                    try {
-                        // ── ① 上一轮抽取模型的判定结果 → **这一轮开头**消费 ──
-                        //   （模型判「没达到预期」的逐条记一次；达阈值才注入提醒 —— 只注入不拦截）
-                        // ★★ t41：第 5 个参数是**注入上下文**（开关 + 审计）——
-                        //   走统一注入出口 ⇒ 关掉 round-control 这一类就不注入（审计仍留一行）。
-                        decision = injectShortfallModelReminder(decision, sessionId, shortfallWiring, logger, injectionContext);
-                        // ── ② 把**上一轮攒下的**待判项交给抽取模型（fire-and-forget）──
-                        //   ★ 这一轮**不 await**：模型调用绝不许挡在 pre-step 的返回路径上
-                        //     （每一轮都 await = 每一轮都被拖住）；结果留给下一轮开头消费。
-                        //   ★ 顺序要紧：这一步在 ③ 之前 —— 队列此刻装的是**上一轮**攒下的，
-                        //     本轮刚说的话要等下一轮才交给模型（判据要「隔一轮」看才准）。
-                        //   ★ 取 llm 必须走 serviceOf：直接 `ctx.llm` 会抛
-                        //     `cannot get property "llm" without inject`（2026-11-06 真机踩过）。
-                        //   ★ 复用「抽取模型」那一栏的配置（resolveRouteExtractConfig）。
-                        scheduleShortfallModelJudge(sessionId, shortfallWiring, {
-                            llm: serviceOf(ctx, 'llm'),
-                            routeConfig: resolveRouteExtractConfig(criticState, plain?.card ?? {}),
-                            fallbackRoute: criticState?.fallback ?? plain?.card ?? null,
-                        }, logger);
-                        // ── ③ 词表那一侧（模型自认 / 用户明确驳回 / 达阈值）──
-                        decision = injectShortfallReminder(decision, sessionId, shortfallWiring, logger, injectionContext);
-                    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger.debug?.(`[${name}] 轮次控制 · 软提示处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★★ T43 陪伴逻辑 ────────────────────────────────────────
                     //
@@ -12586,14 +10525,10 @@ const rememberAction = (sessionId, execution) => {
                                 // ★ 结算落**插件状态目录**里的旁挂文件（不再写会话事件）。
                                 { stateDir: diagnosticDir, logger },
                             ),
-                            // ★★ t41（t19 审查 F2）：陪伴提醒也走**统一注入出口** ——
-                            //   按类开关（class='pending-question'）+ 审计一行（注入与否都留痕）。
-                            inject: (decisionNow, text, reason) => injectWithAudit(decisionNow, {
-                                ...injectionContext,
-                                className: 'pending-question',
-                                text,
-                                reason: String(reason ?? '待答问题陪伴提醒（事件触发）'),
-                            }).decision,
+                            // v4: pending-question companion reminders are retired.
+                            // Keep pending state settlement (appendSettle / answer recognition);
+                            // inject is an identity sink so no message/audit is produced.
+                            inject: (decisionNow) => decisionNow,
                         });
                         if (companion && companion.decision !== decision) decision = companion.decision;
                     } catch (error) {
@@ -12940,345 +10875,10 @@ const rememberAction = (sessionId, execution) => {
                     if (pendingRoutes.has(sessionId)) {
                         await settlePendingRoute(sessionId, { humanTurn, mark: routeMark, turnIdentity: routeTurnId });
                     }
-                    // ★★ 2026-11-26：pendingOpen = 真实未清欠账（**始终**是全量）；
-                    //   pending = 这一轮**允许**贴进上下文的清单（门控后，见下面那一段）。
-                    const pendingOpen = openDebts(await debts.list(sessionId));
-                    // ★ 轮次控制（契约第⑩条）：同一指纹连续 N 轮没进展 → 按配置强制一个动作。
-                    //
-                    //   判定放在这里（pre-step）而不是工具失败回调里，原因有两个：
-                    //     ① 只有这里知道配置（threshold / action）；
-                    //     ② 这里才有 turn（工具失败事件不带），而「轮」是判定的核心单位。
-                    //
-                    //   ★ 同一个指纹**只触发一次**（stuckFiredIn）：
-                    //     否则模型每轮都看到同一句提醒，会当成噪音直接忽略。
-                    //     指纹变了（换了问题）或欠账被清掉后，重新允许触发。
-                    let stuckTip = '';
-                    try {
-                        const stuckConfig = stuckState;
-                        // ★ 总开关：关掉就**整套不动作** —— 不算指纹、不注入提示、不记欠账。
-                        //   用户要的是「要不要用这个轮次控制功能」，不是「阈值调大当关闭」。
-                        const verdict = stuckConfig.enabled === false
-                            ? { hit: false }
-                            : detectStuck(stuckRecords.get(sessionId) ?? [], {
-                                threshold: stuckConfig.threshold,
-                                // ★ 同回合内判据（一次修复里原地重试几次算卡住）。
-                                maxPerTurn: stuckConfig.sameTurnMax,
-                            });
-                        if (verdict.hit) {
-                            const fired = stuckFiredIn.get(sessionId) ?? '';
-                            if (fired !== verdict.fingerprint) {
-                                stuckFiredIn.set(sessionId, verdict.fingerprint);
-                                // ★ 2026-11-07 用户拍板：两种卡住**各有各的动作配置** ——
-                                //   跨轮用 `action`（三选一：只汇报 / 调研后执行 / 调研后汇报），
-                                //   同回合内用 `sameTurnAction`（二选一：只汇报 / 查 DSH 文档）。
-                                const effectiveAction = verdict.reason === 'same-turn'
-                                    ? stuckConfig.sameTurnAction
-                                    : stuckConfig.action;
-                                stuckTip = stuckInstruction(effectiveAction, {
-                                    count: verdict.streak,
-                                    toolName: verdict.fingerprint.split('::')[0],
-                                    // ★ 2026-11-07：区分「跨轮」与「同一轮内原地重试」，
-                                    //   后者正是用户说的「子代理自己一直重试了几十次」。
-                                    reason: verdict.reason,
-                                });
-                                // ★ 记一条**可见欠账**：光注入一句提醒还不够 ——
-                                //   下一轮上下文一变，模型可能就忘掉了。欠账会让它一直挂在面板上，
-                                //   直到被清掉（note）或被豁免。
-                                if (stuckTip !== '') {
-                                    await debts.add({
-                                        sessionId,
-                                        type: 'loose-end',
-                                        // ★ 2026-11-07：两种卡住分开写 —— 「同一回合内重试 N 次」
-                                        //   和「连续 N 轮没进展」不是一回事，混着写会误导人。
-                                        content: verdict.reason === 'same-turn'
-                                            ? `轮次控制触发：同一回合里同一个错误连续失败 ${verdict.streak} 次（${effectiveAction}）`
-                                            : `轮次控制触发：同一问题已连续 ${verdict.streak} 轮没进展（${effectiveAction}）`,
-                                        evidence: `指纹 ${verdict.fingerprint}；轮次 ${verdict.turns.join(',')}`,
-                                        source: 'auto',
-                                    });
-                                }
-                            }
-                        }
-
-                    // ★★ 2026-11-07 新增（用户批准）：第二种判据 —— **同一动作反复重试**。
-                    //
-                    //   为什么需要它：原判据只看「工具报错」，而真机上大量卡住是
-                    //   「工具都成功、但同一个动作反复做」。用户实测那个会话
-                    //   （b498a98a，13:00-13:21）里**同一个工具、同一份参数**调了 3 次，
-                    //   第 4 次才换签名 —— 工具一次都没报错，原判据完全看不见。
-                    //
-                    //   数据源是**账本**（不是内存），所以跨重启也成立。
-                    //
-                    // ★★★ t79：旧判据（工具签名重复）**停用**——不再驱动拦截。
-                    //   函数本体仍保留在 stuck.js（有测试/留档），这里只把开关关掉。
-                    const LEGACY_SIGNATURE_JUDGE = false;
-                    if (LEGACY_SIGNATURE_JUDGE && stuckTip === '' && stuckConfig.enabled !== false) {
-                        const recentActions = (await ledger.history(sessionId, 400))
-                            .filter((entry) => String(entry?.kind ?? '') === 'action')
-                            .map((entry) => ({ turn: entry?.turn, tools: entry?.tools }))
-                            .slice(-10);
-                        // ★★ t36：**这一层必须自己 catch**。以前它被最外层一并吞成「未触发」，
-                        //   连错误原文都没有 —— 正是「吞异常而不区分」让这条缝活了下来。
-                        let rep = { hit: false };
-                        try {
-                            rep = detectRepetition(recentActions, { threshold: 3, window: 10 });
-                        } catch (error) {
-     // degrade: 行为不变（仍按未触发处理），但**日志必须说明这是缺陷、并带错误原文**。
-                            // 行为不变（仍按未触发处理），但**日志必须说明这是缺陷、并带错误原文**。
-                            logger.warn?.(`[${name}] 重复动作判据**抛错**（本轮按未触发处理，但这是缺陷，不是正常未触发）：${error?.message ?? error}`);
-                        }
-                        if (rep.hit === true) {
-                            // 同一个签名只触发一次（跟跨轮判据同一个防刷屏机制）
-                            const firedKey = `rep:${rep.signature}`;
-                            if ((stuckFiredIn.get(sessionId) ?? '') !== firedKey) {
-                                stuckFiredIn.set(sessionId, firedKey);
-                                stuckTip = stuckInstruction(stuckConfig.action, {
-                                    count: rep.count,
-                                    toolName: String(rep.signature).split(':')[0],
-                                    reason: 'repeat',
-                                });
-                                if (stuckTip !== '') {
-                                    await debts.add({
-                                        sessionId,
-                                        type: 'loose-end',
-                                        content: `轮次控制触发：同一个动作「${rep.signature}」重复了 ${rep.count} 轮`
-                                            + `（第 ${rep.thinTurns.join('、')} 轮只干了它）— ${stuckConfig.action}`,
-                                        evidence: '账本 action 记录（窗口 10 轮）',
-                                        source: 'auto',
-                                    });
-                                }
-                            }
-                        }
-                    }
-
-                    } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger.warn?.(`[${name}] 轮次控制判定**抛错**（本轮按未触发处理；正常「未触发」不会走到这条日志）：${error?.message ?? error}`);
-                    }
-                    // ★ 2026-11-26：原来这行指的是「上一轮失败摘要」的注入（工具失败不进账本、只点名那一路），
-                    //   已按用户要求删除；下面的 pendingBriefs 通道留着给写锁释放通知用。
-                    // ★★ t54 安全阀（每轮一次）：会话结束 / 进程消失的锁当场放掉，
-                //   释放通知走既有简报通道（`pendingBriefs`）注入给排队方 —— **没有新起 ctx.on**。
-                //   ★ 判据只有「活不活」（心跳 + 会话存在性），**永不因为「等太久」抢锁**。
-                try {
-                    sweepWriteLocks(null);
-                } catch (sweepError) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger.debug?.(`[${name}] 写锁安全阀清扫失败（不影响本轮）: ${sweepError?.message ?? sweepError}`);
-                }
-                // ★★★ t64：这里原本还有一段 pre-step 看板闸 —— 它引用了**这个作用域里不存在的
-                //   `execution`**（pre-step 拿的是 payload，没有 execution），所以永远 ReferenceError，
-                //   再被 catch 吞成「按放行」：**一条死闸**（真机账本里 reason='board-gate' 0 条即为铁证）。
-                //   活的看板闸在 pre-execute 里（带父子会话判定），这一段删掉，不留第二道。
-                //   ★ 别把它"修好"复活：两道闸并存会凭空多拦一次。
-                // ★★★ t150：看板**整套**已删（用户 2026-12-11 拍板）—— pre-execute 那一道也一起删了，
-                //   所以这里不再有任何「活跃会话登记」/「拦一次计数」的写入（那些名字已随机制删除）。
-                const toolBrief = pendingBriefs.get(sessionId) ?? '';
-                    // ★★ t48：待确认区 —— 上一轮命中**但没过六道闸**的疑似承诺。
-                    //   这里只做三件事：每轮 +1 岁、过期的丢掉、剩下的拼成一段注入文字。
-                    //   ★ 不落账、不调模型、不新增 kind；主模型自己决定要不要 note。
+                    // Pending promise queue aging stays for the panel; no injection is produced here.
                     const promiseQueue = agePromisePending(promisePending.get(sessionId) ?? []);
                     if (promiseQueue.length > 0) promisePending.set(sessionId, promiseQueue);
                     else promisePending.delete(sessionId);
-                    // ★★ 2026-11-25 用户口径：待确认承诺与「捕获提醒」合并，**不再单独注入**。
-                    //   原话：「捕获提醒、回合末提醒、待确认承诺应该是一个东西，合并了它……
-                    //   保留捕获提醒那个文案就可以了。」
-                    //   ★ 采集与老化**保留**（promiseQueue 照旧维护，面板与排障要看），
-                    //     只是不再往上下文里单独塞一段 —— 那句话如果真的没被处理，
-                    //     兜底会走「捕获提醒」把用户原话逐字带给模型。
-                    const promiseTip = '';
-                    // ★★ t31（C1）：**拿不到 note 的成员不该被告知欠账清单** ——
-                    //   它清不掉，只会一直看着一条永远挂着的尾巴（这也是「互相喂」的来源）。
-                    //   ★ 口径同上：查不到 / 抛错 → 照旧注入。
-                    //   ★ 拆成两行是**故意的**：上面那行原文一个字不动（既有源码级断言认它）。
-                    // ★★ 2026-11-26（用户决策）：欠账提醒**不再每轮冒** ——
-                    //   原话：「现在它每轮都冒出来很烦，应该只在『目标全部做完』那一刻汇总一次。」
-                    //   判据（纯函数，模块级）：buildDebtCompletionReminder。
-                    //   ★ pending 是「这一轮**允许**贴进上下文的欠账清单」：门控不通过就置空
-                    //     （一条都不贴）；pendingOpen 始终是真实未清欠账（账本留痕用它 ——
-                    //     留痕说的是事实，与贴不贴无关）。
-                    //   ★ 完成度口径：goalCompletion（ledger.js 里「全仓唯一的判据」）——
-                    //     状态是 complete **或** 每一条验收（含其里程碑）都做完。
-                    let debtReminder = { remind: false, reason: 'not-evaluated', count: 0, text: '' };
-                    if (pendingOpen.length > 0 && debtSummaryReminded.get(sessionId) !== true) {
-                        try {
-                            const debtContract = await ledger.read(sessionId);
-                            const debtCompletion = debtContract
-                                ? goalCompletion(await ledger.history(sessionId), debtContract.acceptance ?? null)
-                                : null;
-                            debtReminder = buildDebtCompletionReminder({
-                                contract: debtContract,
-                                completion: debtCompletion,
-                                debts: pendingOpen,
-                                alreadyReminded: debtSummaryReminded.get(sessionId) === true,
-                            });
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger.debug?.(`[${name}] 欠账汇总提醒判定失败（按不提醒处理）: ${error?.message ?? error}`);
-                        }
-                    }
-                    const pending = debtReminder.remind ? pendingOpen : [];
-                    // ★★ t41（t19 审查 F4 / AC4）：`canSettleNow` / `settleToolExec` 在 P3-3
-                    //   删掉「欠账汇总」那条每回合注入（§5.1 #15）之后**再没人用** ⇒ 死常量，删掉。
-                    // ★★ v5（P3-3）：**欠账汇总不再每轮注入**（§5.1 #15 ⇒ 并入收尾清单，一次）。
-                    //   判据（账本、面板都能查）一个字没动 —— 只是不再往上下文里贴。
-                    const debtText = '';
-                    // ★ 四样都没有 → **什么都不做**（不消耗额度，也不动指纹）。
-                    //   ★ t15/t16 复核结论：这条注入通道**不能**用来传「正文写了计划就要落里程碑」——
-                    //   它有空返回 + 指纹去重 → 普通回合（没欠账 / 没卡住 / 没承诺）模型看不到。
-                    //   ★ 那条硬要求现在挂在 **goal_milestone 的工具描述**上（src/tools.js）
-                    //   —— 工具表是模型**每一轮**都看得见的通道。
-                    if (toolBrief === '' && debtText === '' && stuckTip === ''
-                        && promiseTip === '') return decision;
-                    // ★ 轮次分桶（方案 C）：先算出来再拼 —— 别直接写进数组字面量，
-                //   那会跨行把常量名切开，源码级断言就匹配不到了（今天踩过一次）。
-                const turnBucketIndex = Math.floor(
-                    Math.max(0, (currentTurns.get(sessionId) ?? 1) - 1) / REMIND_EVERY_N_TURNS,
-                );
-                const fingerprint = [
-                        ...pending.map((debt) => `${debt.id}:${debt.status}`).sort(),
-                        `tool:${toolBrief}`,
-                        // ★ 轮次控制的提醒同理：它必须每轮都出现，直到模型真的改变做法。
-                        `stuck:${stuckTip}`,
-                        // ★★ t48：待确认区也要进指纹 —— 它是「每轮都要提醒一次」的东西，
-                        //   指纹不变就会被当成「已经提醒过」而静默丢掉（过期机制那边还在数轮次）。
-                        `promise:${promiseTip}`,
-                        // ★★ t33：「你还没有目标」的提醒也进指纹（它只该出现一次）。
-                        // ★ v5（P3-3）：「该建目标」提醒已删除（§5.1 #14）⇒ 不再进指纹。
-                        // ★★ 未清的欠账必须**持续提醒**，不能贴一次就永远沉默。
-                        //   （2026-11-06 验收员指出：只验证了「贴一次」，没验证「不清就一直提醒」。）
-                        //   办法：指纹里加一个「小时」粗粒度 —— 同一小时内不重复（省 token），
-                        //   跨小时就重新贴一次，直到欠账被清掉或者用户把它 waive 掉。
-                        // ★★ 2026-11-07 用户拍板**方案 C**：同一欠账**连续 3 轮没清**就再提醒一次。
-                    //   原来往指纹里塞 `hour:<小时数>`（跨小时才重贴）——机器跑得快，
-                    //   一小时几百轮，等于只提醒一次；而且「小时」跟契约说的「轮」不是一回事。
-                    //   现在按**轮次分桶**：轮数除以 3 取整，满 3 轮指纹变一次。
-                    //   ★ 注意：用 `(turn - 1) / 3` 而不是 `turn / 3` —— 否则第 3 轮
-                    //     `floor(3/3)=1` 就换桶了，变成「每 2 轮提醒一次」（差一位）。
-                    `turnBucket:${turnBucketIndex}`,
-                    ].join('|');
-                    if (briefedSessions.get(sessionId) === fingerprint) return decision;
-                                        // ★★ 注入体量的硬预算（task-2）：注入文本直接进 decision.messages，
-                    //   撑爆会把整轮请求顶掉（真机：maximum context length is 1048576 tokens）。
-                    //   所以这里过一道硬闸：超预算只保留最近 N 条 + 文本写明被截断 + WARN 留痕。
-                    // ★★ 2026-11-25 用户口径：「每步注入的两条长提醒合并成一条」。
-                    //   原来「失败摘要」和「欠账清单」是**两段各自开头**的正文
-                    //   （一段以「本轮工具失败…」起、一段以「【欠账提醒】…」起），
-                    //   模型每轮都读两遍「这里有一堆事」的架势。现在合成一段
-                    //   （label 统一叫「开工前提醒」）。
-                    //   ★ 2026-11-26：失败摘要那一路已按用户要求删除，这里只剩欠账清单这一路。
-                    //   ★ 顺序仍有意义：fitInjectionBudget 超预算时**从尾往前**保留，
-                    //     所以这段放最后 = 欠账/失败这类「会丢东西」的内容优先保住。
-                    // ★★ v5（P3-3）：「开工前简报」已删除（§5.1 #16）⇒ 这里只留**事件型**通知（写锁释放）。
-                    const preworkText = toolBrief;
-                    // ★★ t41（t19 审查 F1 / F2）：**按类拆开**再注入。
-                    //   以前是把「卡住提醒 + 任务通知」合成**一条**文本注入 ——
-                    //   合成一条就分不出类名 ⇒ ① 开关关不掉其中任何一类；
-                    //   ② 审计里只能记一个含糊的类名（「到底是谁在说话」看不出来）。
-                    //   现在两条各自成类：卡住提醒 = round-control（轮次控制，安全模块）、
-                    //   任务通知 = task-notice（写锁释放等）。
-                    //   ★ 「待确认承诺」那一项恒为空（promiseTip = ''，§5.1 #7 已删）⇒ 不进清单。
-                    const preworkParts = [
-                        {
-                            label: '卡住提醒',
-                            text: stuckTip,
-                            className: 'round-control',
-                            reason: '轮次控制触发（事件触发 · 安全模块）',
-                        },
-                        {
-                            label: '任务通知',
-                            text: preworkText,
-                            className: 'task-notice',
-                            reason: '任务通知（写锁释放等，事件触发）',
-                        },
-                    ];
-                    // ★ 硬预算：拆成两条以后，**两条加起来**仍然不许超 INJECTION_BUDGET_CHARS
-                    //   （原来是一条合并文本共用一个预算；拆开不拆开，预算口径不许松）。
-                    let preworkBudget = INJECTION_BUDGET_CHARS;
-                    const preworkTexts = [];
-                    for (const part of preworkParts) {
-                        if (String(part.text ?? '') === '') continue;
-                        const one = fitInjectionBudget([{ label: part.label, text: part.text }], {
-                            budget: preworkBudget,
-                            keepRecent: INJECTION_KEEP_RECENT,
-                            logger,
-                            label: '开工前注入',
-                            prefix: `[${name}]`,
-                        });
-                        if (one.text === '') continue;
-                        preworkBudget -= Array.from(one.text).length;
-                        preworkTexts.push({ ...part, text: one.text });
-                    }
-                    if (preworkTexts.length === 0) return decision;
-                    // ★ 2026-11-07 改：**欠账数没变就不写**。
-                    //   原来每轮都追一条 brief，真机实测 279 轮 = 279 条、3.5 MB 账本里占 55%。
-                    //   而 brief 只写不读（client.js 的 LEDGER_HIDDEN_KINDS 明确把它排除在面板外），
-                    //   唯一价值是「这一轮发生过注入」的留痕 —— 欠账数一样时，那条留痕没有新信息。
-                    const briefKey = String(pendingOpen.length);
-                    // ★ 2026-11-07（欠账 d49）：**重启后也不重复写**。
-                    //   lastBriefKeys 是进程内 Map，DSH 每重启一次就清空 → 重启后第一轮必定再写一条。
-                    //   真机验证过：18:38:42 写了「8 条」，18:39:26 重启，18:40:06 又写「8 条」。
-                    //   所以第一次用到时**从账本读**最后一条 brief 的欠账数，把它当成初始值。
-                    if (!lastBriefKeys.has(sessionId)) {
-                        let seed = '';
-                        try {
-                            const hist = await ledger.history(sessionId, 200);
-                            const prev = [...hist].reverse().find((entry) => String(entry?.kind ?? '') === 'brief'
-                                && String(entry?.reason ?? '').includes('开工前提醒'));
-                            const matched = prev ? String(prev.reason ?? '').match(/(\d+) 条/) : null;
-                            if (matched) seed = matched[1];
-                        } catch {
-     // degrade: 读账本失败就当作没有历史（退化成「这一轮写一条」），不抛错。
-                            // 读账本失败就当作没有历史（退化成「这一轮写一条」），不抛错。
-                        }
-                        lastBriefKeys.set(sessionId, seed);
-                    }
-                    if (lastBriefKeys.get(sessionId) !== briefKey) {
-                        lastBriefKeys.set(sessionId, briefKey);
-                    await ledger.append({
-                        goalId: sessionId,
-                        revision: await ledger.currentRevision(sessionId),
-                        at: Date.now(),
-                        kind: 'brief',
-                        reason: `开工前提醒：这个会话还有 ${pendingOpen.length} 条欠账`,
-                        by: 'model',
-                        debt: {
-                            id: `brief-${Date.now().toString(36)}`,
-                            type: '',
-                            content: `开工前提醒（${pendingOpen.length} 条欠账）`,
-                            evidence: pendingOpen.map((debt) => debt.id).join(','),
-                            status: 'open',
-                            source: 'brief',
-                        },
-                    });
-                    logger.info?.(
-                        `[${name}] 开工前注入：这个会话还有 ${pendingOpen.length} 条未清欠账`,
-                    );
-                        }
-                    // ★ 指纹**注入之后**才记（注入失败不算「已提醒」）。
-                    briefedSessions.set(sessionId, fingerprint);
-                    // ★★ 2026-11-26：欠账汇总**同会话只提醒一次** —— 真的注入过了才记。
-                    //   （判据没通过 / 没注入成功 → 不记，下一轮还能再提醒。）
-                    if (debtReminder.remind) debtSummaryReminded.set(sessionId, true);
-                    // ★ 简报注入过一次就清掉（同一段不重复注入）。
-                    pendingBriefs.delete(sessionId);
-                    // ★★ t41：逐条注入（每条走**统一注入出口** ⇒ 开关 + 审计一处收口）。
-                    for (const part of preworkTexts) {
-                        const text = part.text;
-                        const preworkInjected = injectWithAudit(decision, {
-                            stateDir: diagnosticDir,
-                            sessionId,
-                            turn: currentTurns.get(sessionId) ?? 0,
-                            toggles: injectionToggles,
-                            className: part.className,
-                            text,
-                            reason: part.reason,
-                        });
-                        decision = preworkInjected.decision;
-                        if (preworkInjected.injected) {
-                            logger.info?.(`[${name}] 开工前注入（${part.className}）：已通知模型`);
-                        }
-                    }
                     return decision;
                 } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
@@ -13879,70 +11479,6 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[dsh-goal-contract] 路由出口结算失败（不影响这次调用）: ${error?.message ?? error}`);
                 }
-                // ── ★★ 强制打断（2026-11-26 交接文档 2.3）：命中就**拒这一条调用 + 停掉这一轮** ──
-                //
-                // ★ 位置：在**契约闸（下面的审批卡片闸）判断之前** ——
-                //   契约闸那段现有逻辑（file_changed / 路径匹配等）**一行没动**，
-                //   这里是**插入**的一段，不改任何既有判定。
-                // ★ 形态：返回 `{kind:'deny', reason}` —— 先挡住这次危险调用（工具体不执行）；
-                //   ★★ 2026-12-08 起**另外真停这一轮**（`stopTurnOnInterrupt` → 宿主 `agent.cancel`）：
-                //   以前只拒一次调用，模型换个参数再试 ⇒ 「强制打断」名不副实（用户已拍板要真打断）。
-                // ★ 判定口径：工具连续失败（只读工具排除）/ 循环检测（只读工具**不**排除）。
-                try {
-                    const interruptVerdict = judgeInterruptCall(execution);
-                    if (interruptVerdict) {
-                        logger.info?.(
-                            `[${name}] 强制打断拦下 ${String(execution?.name ?? execution?.tool ?? '')}`
-                            + `（${interruptVerdict.kind} · ${interruptVerdict.count} 次）`,
-                        );
-                        // ★★ 解封（2026-11-27 修）：**拦下这一条之后立刻清零本会话计数**。
-                        //   为什么必须清零：被拦的调用会以 `isError=true` 回到 tools/result，
-                        //   而拒绝文案是**恒定**的 —— 于是「参数相同 + 结果相同」既把 loop 判据
-                        //   （默认 3 次）喂满、又让失败计数继续叠加，**第 4 次起永久拦死**
-                        //   （实测复现：第 4 次 loop(count=3)、第 7 次 toolFail(count=6→7)，
-                        //     此后再也不放行 —— 这就是「所有会话动不了」的真因）。
-                        //   清零后语义变成「拦一次、重新起算」，绝不是「永久禁止这个工具」：
-                        //   真死循环仍然每攒够阈值就被拦一次，只是不再锁死。
-                        // ★★ 修 D（2026-12-08，用户原话「这三个强制打断或互相降级到对方那里去，
-                        //   而不是分别判断的吗？」）：清零**只清命中的那一个** ——
-                        //   以前这里无条件清两个 tracker ⇒ 工具失败命中把循环的窗口也抹了、
-                        //   循环命中把工具失败的连续次数也抹了 ⇒ 另一个**永远攒不到阈值**。
-                        //   现在按 kind 只清自己的（口径见 resetHitInterruptCounters）。
-                        try {
-                            const sid = sessionIdOf(execution);
-                            const trackers = sid ? interruptTrackerOf(sid) : null;
-                            // ★ 只清命中的那一个：toolFail ⇒ 只清 fail；loop ⇒ 只清 loop。
-                            resetHitInterruptCounters(trackers, interruptVerdict?.kind);
-                        } catch {/* degrade: 清零失败不影响本次拒绝 */ }
-                        // ★★ 用户可见的痕迹（2026-12-02，用户原话「强制打断是完全没有提示的」）：
-                        //   toolFail / loop 被拦时也写一条**异常提醒**（type=anomaly）——
-                        //   和 textRepeat 那条一样，落在面板「异常提醒（纯提醒，不用处理）」那一组，
-                        //   前端的常驻状态条读得到（前端那张单负责渲染）。
-                        //   ★ 这一层**拿得到 sessionId**：sessionIdOf(execution)（与上面清零用的是同一个取法），
-                        //     不需要 onBreak 那条「拿 agent 再反查 sessionId」的路径。
-                        //   ★ 写失败**绝不影响拦截本身**：整段 try/catch，失败只 warn。
-                        try {
-                            await noteInterruptAnomaly(execution, interruptVerdict);
-                        } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                            logger.warn?.(`[${name}] 强制打断的异常提醒写入失败（不影响拦截）：${error?.message ?? error}`);
-                        }
-                        // ★★★ 2026-12-08（修 A2，用户拍板「要真打断」）：命中之后**真停这一轮**。
-                        //   顺序：**先写账本（用户看得见的原因）→ 再停轮**（反过来用户就只看到「它自己停了」）。
-                        //   ★ 为什么不能只拒一次调用：模型收到 deny 会**换个参数再试**
-                        //     ⇒ 「强制打断」永远停不下来（加上清零计数，就成了「每隔几次拒一次」）。
-                        //   ★ 停轮用的是宿主 `Agent.cancel`（形状与依据见 {@link stopTurnOnInterrupt}）：
-                        //     `agent.cancel({kind:'hook', reason}, {keepInbox:true})`。
-                        //   ★ 停轮失败**不许连累拦截**：这一段自己 try/catch，失败只 warn，
-                        //     deny 照旧返回（闸不得有解不开的状态）。
-                        stopTurnOnInterrupt(execution, interruptVerdict);
-                        return { kind: 'deny', reason: interruptDenyText(interruptVerdict) };
-                    }
-                } catch (error) {
-     // degrade: ★ 闸自己出错**按放行**（闸不得存在解不开的状态 —— 绝不锁死模型）。
-                    // ★ 闸自己出错**按放行**（闸不得存在解不开的状态 —— 绝不锁死模型）。
-                    logger.warn?.(`[${name}] 强制打断判定失败（按放行处理）: ${error?.message ?? error}`);
-                }
                 // ── ★★ 审批卡片闸（三层设计）────────────────────────────────────
                 //
                 // ① 确定性规则判越界（rules.js 的 classifyToolCallDetail —— 本单只调用）；
@@ -14074,97 +11610,6 @@ const rememberAction = (sessionId, execution) => {
                 } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.warn?.(`[${name}] 闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
-                }
-                // ── ★★ t52/t53 跨会话写锁闸（任务级单锁；**这里只做一次函数调用**）──────────────
-                //   为什么放 pre-execute 而不是 `ctx.tools.guard`：guard 拿不到工具参数，
-                //   而锁判定必须读 `file_path`（见本文件 L3766 记的结论）。
-                //   ★ 顺序：目标变更闸 → 降级闸 → 对账闸 → **锁闸** → 记写入路径。
-                //     锁闸放最后：它最便宜，也最不该抢在契约类闸前面。
-                //   ★ 判定自身出错**按放行**（照抄对账闸的写法）：闸坏了绝不把模型锁死。
-                //   ★ 非写工具一律放行（没有 file_path 的调用根本不进锁判定）。
-                try {
-                    const lockSession = sessionIdOf(execution);
-                    // ★★ t54 安全阀：**每次写之前**轻量清扫一次（心跳判进程存活）。
-                    //   ★ 绝不按「等多久」抢锁：持有者活着就一直等，这条只放「进程没了 / 会话没了」的锁。
-                    //   ★ 清扫自身出错按放行（不因为清扫失败就锁死别人）。
-                    try {
-                        sweepWriteLocks(null);
-                    } catch (sweepError) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger.debug?.(`[${name}] 写锁安全阀清扫失败（按放行）: ${sweepError?.message ?? sweepError}`);
-                    }
-                    const lockPath = writeToolPathOf(
-                        String(execution?.name ?? execution?.tool ?? ''),
-                        execution?.args ?? {},
-                    );
-                    if (lockSession !== '' && lockPath !== '') {
-                        const action = actionFromExecution(execution);
-                        const lockRoot = action.rootTrusted === true && action.cwd !== ''
-                            ? action.cwd
-                            : (sessionRoots.get(lockSession) ?? '');
-                        // ★★★ t150：这里原来是「写文件时自动登记隐式占用」那一段（t62）——
-                        //   随占用看板整套一起删除（用户 2026-12-11 授权这次行为变更：
-                        //   写文件不再登记占用，也不再提示「别人在改」）。
-                        if (lockRoot !== '') {
-                            // ★ 任务 id 取得到就用它；取不到就**如实降级为按会话判**（同会话不互锁，所以
-                            //   退化成会话级锁仍然安全：不会自己卡自己）。
-                            const lockTaskId = String(execution?.taskId ?? execution?.task_id ?? '').trim() || lockSession;
-                            const lockDecision = decideWriteLock({
-                                sessionId: lockSession,
-                                taskId: lockTaskId,
-                                member: String(execution?.member ?? execution?.agentName ?? '').trim(),
-                                repoRoot: lockRoot,
-                                filePath: lockPath,
-                            });
-                            // ★★★ t150：这里原来是「看板闸」（t56 合并闸 + t62 隐式占用提示）
-                            //   整段 —— 读登记表、沿父链判「是不是别人」、把隐式占用与显式 claim 并起来，
-                            //   再往简报通道塞一句「这个文件好像有人在弄」。
-                            //   用户 2026-12-11 拍板**整套删除**（明确授权的行为变更）：
-                            //   写文件不再登记占用、也不再提示「别人在改」。
-                            //   ★ 连名字一起删：本注释不写那些旧名字。
-                            //   ★ 写锁（下面 `lockDecision` 那段）**没动** —— 它判的是「持有者还在不在」，
-                            //     与占用提示不是一回事。
-                            if (lockDecision.ok === false) {
-                                // ★★ t55：**不再拒绝**（跨会话写同一文件只记账观察，调用照常放行）。
-                                //   ★★★ t154：注释里原来的「改用占用看板 / 看板照旧复用」是
-                                //   **看板删除前**的口径 —— 现在看板已整套删除，这里只写一条
-                                //   观察记录（面板/账本能看见冲突发生过），**不做任何占用登记**。
-                                try {
-                                    await ledger.append(sessionIdOf(execution), {
-                                        kind: 'note',
-                                        at: Date.now(),
-                                        reason: 'write-lock-observed',
-                                        text: `观察：${lockDecision.reason}（t55 起只记账、不拦截）`,
-                                    });
-                                } catch (ledgerError) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                                    logger.debug?.(`[${name}] 写锁观察留痕失败: ${ledgerError?.message ?? ledgerError}`);
-                                }
-                            }
-                        }
-                    }
-                } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger.warn?.(`[${name}] 写锁闸判定失败（按放行处理，绝不锁死）: ${error?.message ?? error}`);
-                }
-                // ★★★ t154：这里原来还有「派活那一刻自动登记占用（写进看板）」一整段 ——
-                //   看板整套删除后它写的登记**没有任何读者**（读侧随 t148 一起删了），
-                //   本单把这最后一段死代码删掉。现在派活**不登记占用**，写文件只按既有权限判定。
-                // ★★ t53：任务终结即释放 —— agents-team 把任务标成终态的那次调用，先把它的锁放掉，
-                //   把「已释放，可以继续」的通知挂到锁仓里（面板与下一次注入都能看到）。
-                try {
-                    const terminalStatus = String(execution?.args?.status ?? execution?.args?.state ?? '').trim();
-                    const terminalTask = String(execution?.args?.task_id ?? execution?.args?.taskId ?? '').trim();
-                    if (terminalTask !== ''
-                        && ['completed', 'failed', 'cancelled', 'done'].includes(terminalStatus)) {
-                        const released = releaseTaskWriteLock(terminalTask, `任务已终结（${terminalStatus}）`);
-                        if (released.length > 0) {
-                            logger.info?.(`[${name}] 任务 ${terminalTask} 终结，释放写锁并通知 ${released.length} 个排队方`);
-                        }
-                    }
-                } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger.debug?.(`[${name}] 任务终结释放写锁失败（不影响工具调用）: ${error?.message ?? error}`);
                 }
                 try {
                     const sessionId = sessionIdOf(execution);
@@ -14324,34 +11769,6 @@ const rememberAction = (sessionId, execution) => {
                     }
                     const failureText = toolFailureText(result).slice(0, 200);
                     rememberFailure(sessionId, tool, failureText);
-                    // ★ 轮次控制（契约第⑩条）：记一条「这个指纹在第几轮失败过」。
-                    //   判定不在这里做（这里不知道配置，也不该在工具结果回调里插话），
-                    //   只在 pre-step 里算 —— 见下面的 detectStuck 调用。
-                    // ★★ 2026-11-06 修（P1 的另一半）：「用户主动要求继续规划」**不算模型卡住**。
-                    //
-                    //   exit_plan_mode 被回 "The user chose to keep planning" 时，isError 为真，
-                    //   但那不是工具坏了、也不是模型绕不出来 —— 是**用户在看计划、想改**，
-                    //   宿主把「继续规划」当成一次未通过。这属于正常的人机往返。
-                    //
-                    //   以前这种情况会被记成「同一指纹连续失败」，两轮之后触发【轮次控制】
-                    //   写一条「同一个问题已经连续 2 轮没有进展（工具：exit_plan_mode）」的欠账 ——
-                    //   用户看到的是「我明明在改计划，插件却说模型卡住了」，纯属误报。
-                    //   真机实录（session-5b8eac86）：连试三次 keep planning 就被判卡住。
-                    //
-                    //   判据：工具是 exit_plan_mode 且失败文本里明确写着 keep planning。
-                    const userDriven = /keep planning|user chose to keep/i.test(failureText);
-                    try {
-                        const fingerprint = userDriven ? '' : stuckFingerprint(tool, failureText);
-                        if (fingerprint !== '') {
-                            const records = stuckRecords.get(sessionId) ?? [];
-                            records.push({ fingerprint, turn: currentTurns.get(sessionId) ?? -1 });
-                            // 只留最近 40 条，别让长会话把内存撑起来
-                            stuckRecords.set(sessionId, records.slice(-40));
-                        }
-                    } catch {
-     // degrade: 记录失败不影响主流程
-                        // 记录失败不影响主流程
-                    }
                     // ★ 记一条**检索事件**（定位的语料）：失败的结果带错误类别与目标特征。
                     rememberEvent(sessionId, {
                         type: 'tool-result',
@@ -14631,107 +12048,18 @@ const rememberAction = (sessionId, execution) => {
                 }
             };
 
-            /**
-             * 文本重复命中 → **真打断**这一轮。
-             *
-             * @param {any} session `session/event` 的第一个参数（会话对象）。
-             * @param {string} sid 会话 id。
-             * @param {string} text 本次 assistant 消息的全文。
-             * @returns {void}
-             */
-            const interruptOnTextRepeat = (session, sid, text) => {
-                try {
-                    // ★ 配置**实时读** stuckState.interrupt.textRepeat（改设置不用重启）。
-                    const raw = (stuckState && typeof stuckState.interrupt === 'object' && stuckState.interrupt)
-                        ? stuckState.interrupt : {};
-                    const textRepeat = (raw.textRepeat && typeof raw.textRepeat === 'object') ? raw.textRepeat : {};
-                    // ★ 只有**显式 true** 才算开（2026-11-27 改口径：默认关，
-                    //   与 src/stuck.js 的默认值一致；老配置 / 缺值一律当关）。
-                    if (textRepeat.enabled !== true) return;
-                    const rawMax = Number(textRepeat.max);
-                    const max = (Number.isFinite(rawMax) && rawMax >= 1)
-                        ? Math.floor(rawMax)
-                        : DEFAULT_TEXT_REPEAT_MAX;
-                    const verdict = detectAssistantTextRepeat(text, { enabled: true, max });
-                    if (!verdict || verdict.repeated !== true) return;
-                    const agent = resolveAgentOfSession(session, sid);
-                    if (!agent) {
-                        logger.warn?.(`[${name}] 文本重复已命中，但拿不到 agent，没能打断（宁可漏拦也不崩）：${verdict.reason ?? ''}`);
-                        return;
-                    }
-                    // ★★★ 2026-11-27（用户定稿要求）：**不许静默停**。
-                    //   必须先把「因为什么被停」写进会话、让用户在界面上看得到，再执行取消。
-                    //   ★ 顺序不能反：cancel 之后这一轮就结束了，再写什么都没人看见。
-                    //   ★ 写失败也不许影响「停」本身（用 try/catch 包住，只 warn）。
-                    const noticeText = '【轮次控制 · 已停止本轮】\n'
-                        + `原因：文本重复 —— ${verdict.reason ?? '同一段内容连续重复'}\n`
-                        + '这是「轮次控制」里的强制打断触发的（设置页「轮次控制」卡 · 文本重复那一项）。\n'
-                        + '\n'
-                        + '★ 请你先核实：刚才那段输出确实是没意义的死循环，而不是我在正常复述或贴表格。\n'
-                        + '\n'
-                        + '★ 如果确认没问题、想继续：\n'
-                        + '  · 回一句「继续」即可 —— 这一轮已经停下，你这条消息会开新的一轮接着做；\n'
-                        + '\n'
-                        + '★ 关闭检测器**不是模型能自行决定的事**：\n'
-                        + '  · 只有用户本人能在设置页把它关掉；\n'
-                        + '  · 如果你认为这是误拦，只能向用户说明情况、请他决定，\n'
-                        + '    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。';
-                    try {
-                        const noticeId = randomUUID();
-                        // ★ 宿主的形状是 `session.append(type, data, ...opts)` —— 第一个参数
-                        //   **必须是字符串**。（原来这里传对象 `{id, type, data}`：宿主把它当成
-                        //   「批量追加的入参数组」⇒ 一条都没写、也不报错 ⇒ 这条说明从来没落过盘。）
-                        // ★ `user/message` 的 data **就是消息本身**（不是 `{message: {...}}`）——
-                        //   宿主自己的写法（dsh-agent-loop/src/agent.ts）：
-                        //   `this.session.append('user/message', message, { surfaceOp: 'append' })`
-                        //   宿主取值也是 `case "user/message": return event.data;`。
-                        // ★ 消息 id 放**消息自己的 id 字段**（`data.id`）—— 宿主事件**没有 id 字段**，
-                        //   事件的唯一标识是宿主分配的 seq。
-                        const appended = session.append('user/message', {
-                            id: noticeId,
-                            role: 'user',
-                            source: { kind: 'system' },
-                            content: [{ type: 'text', text: noticeText }],
-                        });
-                        if (appended && typeof appended.catch === 'function') {
-                            appended.catch((e) => {
-                                logger.warn?.(`[${name}] 停止原因写入会话失败（不影响停止）：${e?.message ?? e}`);
-                            });
-                        }
-                    } catch (e) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                        logger.warn?.(`[${name}] 停止原因写入会话失败（不影响停止）：${e?.message ?? e}`);
-                    }
-
-                    // ★★ 2026-11-27 改口径：**这里不再 cancel**。
-                    //   实测「先写说明再 cancel」＝用户只看到会话突然停了：
-                    //     · DSH 0.1.7 起聊天区不渲染 context 类消息，说明写了也看不见；
-                    //     · cancel 让回合以「中止」收尾，不是正常结束，没有结束痕迹。
-                    //   真正的「停」已挪进 llm/stream 里截断流（src/stream-breaker.js），
-                    //   回合会以 completed 正常收尾、会话保持可用、可直接继续。
-                    //   这里保留判定与写说明，只为在**流内截断没能生效**时仍留下可查的痕迹；
-                    //   绝不在此处 cancel —— 那正是「静默停止」的来源。
-                    logger.info?.(`[${name}] 文本重复已命中（停机由流内截断负责，此处只记录）：${verdict.reason ?? ''}`);
-                } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                    logger.warn?.(`[${name}] 文本重复检测失败：${error?.message ?? error}`);
-                }
-            };
-
             // ══════════════════════════════════════════════════════════════════
             // ★ 2026-11-27（用户定稿）：③ 文本重复的「停」改走 llm/stream 截断
             //   —— 回合以 completed 正常收尾、会话存活可直接继续；不再用 agent.cancel。
             //   为什么必须换：DSH 0.1.7 起聊天区不渲染 context 类消息，cancel 之前
             //   写的那条说明用户根本看不见，于是体感就是「它自己停了」（静默停止）。
-            //   判据复用同一套 detectAssistantTextRepeat，不另写一份。
-            //   配置**实时读**（改设置不用重启）；关着的时候 judge 一律返回 null，
-            //   等于监听器全程放行、零副作用。
+            //   v4：判据在 src/stream-breaker.js（createStreamBreaker）；配置**实时读**（改设置不用重启），
+            //   `hard.textRepeat.enabled=false` 时 max 传 Infinity ⇒ 永不命中 ⇒ 监听器全程放行、零副作用。
             // ══════════════════════════════════════════════════════════════════
             try {
                 const readTextRepeatConfig = () => {
-                    const raw = (stuckState && typeof stuckState.interrupt === 'object' && stuckState.interrupt)
-                        ? stuckState.interrupt : {};
-                    return (raw.textRepeat && typeof raw.textRepeat === 'object') ? raw.textRepeat : {};
+                    const hard = stuckState?.hard?.textRepeat;
+                    return hard && typeof hard === 'object' ? hard : ROUND_CONTROL_DEFAULT_CONFIG.hard.textRepeat;
                 };
                 // ★★★ 2026-11-28（用户原话：「代码原本的设计是拦截了要暴露在前端」）：
                 //   文本重复被拦下时，除了给模型发纠偏提示，还要给**用户**留一条看得见的痕迹。
@@ -14888,11 +12216,11 @@ const rememberAction = (sessionId, execution) => {
                     //   关着（enabled !== true）时给 Infinity ⇒ 永不命中 ⇒ 零副作用。
                     max: () => {
                         const tr = readTextRepeatConfig();
-                        if (tr.enabled !== true) return Number.POSITIVE_INFINITY;
+                        if (tr.enabled === false) return Number.POSITIVE_INFINITY;
                         const rawMax = Number(tr.max);
                         return (Number.isFinite(rawMax) && rawMax >= 1)
                             ? Math.floor(rawMax)
-                            : DEFAULT_DELTA_REPEAT_MAX;
+                            : ROUND_CONTROL_DEFAULT_CONFIG.hard.textRepeat.max;
                     },
                     logger,
                     // ★ 截断之后必须让模型知道「为什么停 + 接下来做什么」。
@@ -14925,15 +12253,12 @@ const rememberAction = (sessionId, execution) => {
                             logger.warn?.(`[${name}] 文本重复已命中，但反查不到会话 id，纠偏文案没记下（不影响截断）`);
                             return;
                         }
-                        pendingTextRepeatNotes.set(repeatSid,
-                            '【轮次控制】刚才那段输出被判定为**连续重复**，已在输出流里截断。\n'
-                            + `依据：同一段内容连续重复已达上限 ${detail?.count ?? '?'} 次（到这个数就截断，不是总次数）`
-                            + (detail?.unit ? `（「${String(detail.unit).slice(0, 40)}」）` : '')
-                            + '\n'
-                            + '\n'
-                            + '★ 不要重复刚才的内容，**回到原任务继续往下做**。\n'
-                            + '★ 如果你认为这是正常复述（贴表格 / 贴日志 / 改前改后对照），'
-                            + '换个说法继续，不要原样再贴一遍。');
+                        if (stuckState?.soft?.textRepeat?.enabled !== false) {
+                            pendingTextRepeatNotes.set(repeatSid, textRepeatBrokenSoftText({
+                                count: detail?.count,
+                                unit: detail?.unit,
+                            }));
+                        }
                     },
                     // ★★ 软提醒（用户 2026-12-08：「先注入提醒，提醒无效再拦截」）：
                     //   连续重复到「阈值 - 5」时提醒一次（阈值由 stream-breaker 算好传进来）。
@@ -14943,6 +12268,9 @@ const rememberAction = (sessionId, execution) => {
                     //     这里走 pre-step 待注入表（pendingTextRepeatWarnings）——
                     //     只是把一句话放进**下一个模型步**的上下文，驱动本来就在跑，零唤醒。
                     onSoftWarn: (agent, detail) => {
+                        // v4: soft.textRepeat.enabled controls model-side warnings + warning anomaly.
+                        if (stuckState?.soft?.textRepeat?.enabled === false) return;
+                        if (stuckState?.hard?.textRepeat?.enabled === false) return;
                         // ① 先按**会话**去重：这个会话提醒过就不再提醒（不许刷屏）。
                         const warnSid = (agent && typeof agent === 'object')
                             ? (agentSessionIds.get(agent) ?? '')
@@ -15028,22 +12356,6 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                     if (text === '') return;
-                    // ★★★ 2026-11-27：**只在本步内累积**（要判的是「同一步之内的连续重复」）。
-                    //   DSH 的 assistant/message 事件自带 turn/step，直接拿它们分桶：
-                    //   step 一变就换桶 ⇒ **上一步说过的话不会被算进这一步的重复计数**。
-                    //   病根（改前）：整会话累积，跨步骤拼成一大段，正常多步输出看着就像重复。
-                    const turnNo = Number(event.data?.turn);
-                    const stepNo = Number(event.data?.step);
-                    const bucketKey = `${Number.isFinite(turnNo) ? turnNo : '?'}:${Number.isFinite(stepNo) ? stepNo : '?'}`;
-                    const prevBucket = textRepeatBuffers.get(sid);
-                    const withinStep = (prevBucket && prevBucket.key === bucketKey) ? prevBucket.text : '';
-                    const merged = (withinStep + text).slice(-ASSISTANT_BUFFER_MAX);
-                    textRepeatBuffers.set(sid, { key: bucketKey, text: merged });
-                    // ★★ 第三个检测器：文本重复 → 中途打断（判据在 src/interrupt.js 的 detectTextRepeat）。
-                    //   ★ 这里**不新建监听器** —— 复用这一个 session/event（见上面的说明）。
-                    //   ★ 传**本步累积后的全文**：判据要找「紧挨着的连续重复」，
-                    //     单条消息常常只是片段，拼起来才看得出「做 做 做 做…」。
-                    interruptOnTextRepeat(session, sid, merged);
                 } catch {
      // degrade: 单个事件累积失败不影响后续
                     // 单个事件累积失败不影响后续
@@ -15135,8 +12447,7 @@ const rememberAction = (sessionId, execution) => {
                 //   ★★ t34：**老判定（legacy）已下架** ⇒ 这一段**不跟判定模式走**：
                 //   它是「等人类拍板」那条**独立**的早退分支（不是空转提示）——
                 //   原生目标被 disarm 了却没人告诉模型为什么 ⇒ 等于把一个既有功能悄悄弄坏 ⇒ 保留不变。
-                //   ★ 空转判定本身（老引擎）**不再接线**：注入与拦截一律归新判定
-                //   （`runSentinelTurnEnd` + `handleSentinelIdleStop`）；老引擎的代码留给「删老引擎」那一单收尾。
+                //   ★ v4：这里只停原生目标 + 留审计；不再往上下文注入任何「暂停提示」。
                 //   ★ fire-and-forget：这层在回合收尾，绝不拖住回合、更不抛错。
                 void (async () => {
                     try {
@@ -15146,7 +12457,6 @@ const rememberAction = (sessionId, execution) => {
                             const waiting = waitingHumanOf(await ledger.history(sessionId));
                             if (waiting.waiting) {
                                 const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
-                                idleNoticePending.set(sessionId, WAITING_HUMAN_STOP_MESSAGE);
                                 try {
                                     // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
                                     appendDiagnosticLine(
@@ -15166,8 +12476,7 @@ const rememberAction = (sessionId, execution) => {
                                     logger?.debug?.('[等你拍板] 审计写入失败: ' + (error?.message ?? error));
                                 }
                                 logger?.info?.('[等你拍板] 命中：' + (waiting.reason || '(无理由)')
-                                    + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason)
-                                    + '｜' + WAITING_HUMAN_STOP_MESSAGE);
+                                    + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason));
                                 return;
                             }
                         } catch (error) {
@@ -15886,10 +13195,8 @@ const rememberAction = (sessionId, execution) => {
                         }
                     }
                     // ★ 2026-11-26：这里原来还有一段「上一轮失败摘要」——
-                    //   把这一轮的工具失败拼成一行、存进 pendingBriefs、留痕到面板账本，
-                    //   下一轮 pre-step 再注入进上下文。**已按用户要求整段删除**（不再注入）。
-                    //   ★ 下面的 pendingBriefs 通道本身**留着**：写锁释放通知（t54）还走它。
-                    const fresh = newAutoDebts(candidates, existing);
+                                        //   下一轮 pre-step 再注入进上下文。**已按用户要求整段删除**（不再注入）。
+                                        const fresh = newAutoDebts(candidates, existing);
                     for (const candidate of fresh) {
                         // ★★★ v5（0.5.0）/ P3-3（O2）：**临时物只写 note，不再同时落欠账**
                         //   （同一句落两遍 ⇒ 面板同一句两遍）。
@@ -16801,7 +14108,7 @@ export function putGoalGateHandoff(key, role, decision, nowMs = Date.now()) {
  *
  * ★ 白名单本身没动：名单里的只读工具失败再多次也没有破坏性，不据此拦；
  *   名单外的工具由「轮次控制」的 toolFail 检测器按「同一个工具连续 N 次报同一个错」判定
- *   （见 src/interrupt.js 的 createInterruptTracker 与本文件 judgeInterruptCall）。
+ *   （见 src/interrupt.js 的 createInterruptTracker 与本文件 recordInterruptCall）。
  * ★ 旧的那套「任意失败 6 次就在漂移守卫里用旧文案拦下」的独立计数器已整体删除：
  *   工具连续失败只剩同一套检测器，受同一个配置开关（interrupt.toolFail）管理。
  * ═══════════════════════════════════════════════════════════════════════════ */
@@ -16995,103 +14302,6 @@ export function interruptResultIsRejection(result) {
     if (isInterruptDenialText(errorPayloadText(result.error))) return true;
     if (isInterruptDenialText(visibleErrorText(result.content))) return true;
     return isInterruptDenialText(visibleErrorText(result.meta));
-}
-
-/**
- * 「强制打断」被拦下时给模型看的**拒绝文案**（交接文档 2.3 原样；2026-12-08 起改了「停不停」那一句）。
- *
- * ★ 2026-12-08（用户拍板「要真打断」）：命中后**这一轮会真的停**
- *   （见 {@link stopTurnOnInterrupt} → 宿主 `agent.cancel`），
- *   所以文案里原来那句「**被拦的只是这一次工具调用，会话没有停**，你可以继续往下做」
- *   **已经变成假话** ⇒ 必须改成「这一轮已经停了」。
- *   ★ 这条文案会落在会话的 tool/result 里 ⇒ **下一轮的模型看得见**
- *     （模型下一轮读历史时就知道上一轮为什么停），所以它必须说真话。
- *
- * ★ 为什么单独导出（而不是在钩子里拼字符串）：
- *   文案要能**单独被测**（用例逐字断言），而且拦截那段只留「判 + 取文案」两行，
- *   逻辑不散在两处。
- *
- * ★ 「原因」那一行**按检测器分两种**（交接文档 2.3 原文只有一种泛化说法，
- *   接线时按检测器拆开，让模型一眼看出是「同一个工具老报同一个错」还是「原地打转」）：
- *   · toolFail → 同一工具连续 N 次报同一个错（N = 真实连续同错次数）
- *   · loop     → 同一动作连续 N 次没有新输出
- *
- * ★ 后三行（三条出路）**一个字都不改** —— 拒绝文案不许只说「不许」，
- *   必须教它接下来怎么做。
- *
- * @param {{ kind?: string, count?: number }} verdict 检测器的判定结果。
- * @returns {string} 拒绝文案。
- */
-export function interruptDenyText(verdict) {
-    const kind = String(verdict?.kind ?? '');
-    const raw = Number(verdict?.count);
-    const times = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
-    const reason = kind === 'loop'
-        ? `同一动作连续 ${times} 次没有新输出`
-        : `同一工具连续 ${times} 次报同一个错`;
-    return `【轮次控制 · 已拦截这一步】\n`
-        + `原因：${reason}\n`
-        + '\n'
-        + '★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n'
-        + '  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n'
-        + '\n'
-        + '不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。\n'
-        + '下一轮请只做这三件事之一：\n'
-        + '  ① 向用户汇报：试过哪几种、各自结果、你现在怀疑什么\n'
-        + '  ② 查资料（官方文档 / 同类插件 / 代码图谱）后交叉对比\n'
-        + '  ③ 用 goal_note（action:"add"）记一条拖到下一轮的尾巴（写明为什么这轮做不了）\n'
-        + '\n'
-        + '★ 如果你想按原来的方式继续（用户已确认这不是死循环）：\n'
-        + '  · 用户回一句「继续」即可 —— 那是**新的一轮**，计数已清零，同样的调用会放行；\n'
-        + '\n'
-        + '★ 关闭检测器**不是模型能自行决定的事**：\n'
-        + '  · 只有用户本人能在设置页把它关掉；\n'
-        + '  · 如果你认为这是误拦，只能向用户说明情况、请他决定，\n'
-        + '    不得自行用任何方式（改设置 / 改配置文件 / 绕过工具）关掉或削弱它。';
-}
-
-/**
- * 命中之后**只清命中的那一个**计数（2026-12-08 修 D）。
- *
- * ★ 背景（用户 2026-12-08 原话）：「这三个强制打断或互相降级到对方那里去，而不是分别判断的吗？」
- *   三个检测器**计数本身是分开的**（文本重复在 stream-breaker 的按块计数；
- *   工具失败 / 循环各有自己的 tracker —— `interruptTrackerOf` 里 fail / loop 是**两个独立实例**，
- *   判定时各取各的 kind），但**命中之后的清零是跨检测器的**：
- *   命中工具失败 → 循环的窗口也被抹掉；命中循环 → 工具失败的连续次数也被抹掉
- *   ⇒ 另一个**永远攒不到阈值**（例：工具失败已 5/6，循环命中一次 → 工具失败归零）。
- * ★ 口径（三个检测器各自独立判断，不许互相降级）：
- *   · kind === 'toolFail' ⇒ 只清 fail（**它的**「连续同一个错」链才是 toolFail 的尺子）；
- *   · kind === 'loop'    ⇒ 只清 loop（**它的** history 才是 loop 的尺子）；
- *   · 其它 / 空          ⇒ **一个都不清**（不知道是谁命中的就别乱动别人的累计）。
- * ★ 「清自己」的意义保留：拦一次、重新起算（不许变成永久锁死）——
- *   只去掉跨清零，不去掉自清零。
- *
- * ★ 为什么单独导出（而不是在钩子里内联）：
- *   「谁命中只清谁」这条口径必须**能单独被测** —— 端到端只能观察到「另一个检测器还能不能命中」，
- *   而两个独立 tracker 直接构造场景能把「另一个的累计还在不在」看得一清二楚
- *   （与 {@link interruptDenyText} 同一个套路：逻辑不散在两处）。
- *
- * @param {{ fail?: { reset?: () => void }, loop?: { reset?: () => void } } | null } trackers 这个会话的两个追踪器。
- * @param {string} [kind] 命中的检测器（'toolFail' | 'loop'）。
- * @returns {string} 实际清掉的那一个（'toolFail' | 'loop' | ''）—— 便于测试与排查。
- */
-export function resetHitInterruptCounters(trackers, kind) {
-    try {
-        if (!trackers) return '';
-        if (kind === 'toolFail') {
-            trackers?.fail?.reset?.();
-            return 'toolFail';
-        }
-        if (kind === 'loop') {
-            trackers?.loop?.reset?.();
-            return 'loop';
-        }
-        // ★ 不知道是谁命中的 ⇒ 一个都不清（保守：别去动别的检测器的累计）。
-        return '';
-    } catch {
-     // degrade: 读不到 ⇒ 这一格退成空串（降级）
-        return ''; // 绝不抛错（清零失败不影响拦截本身）
-    }
 }
 
 /**

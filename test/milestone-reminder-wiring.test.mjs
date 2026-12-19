@@ -25,8 +25,8 @@ import { apply } from '../src/index.js';
 import {
     INJECTION_TOGGLE_CLASSES,
     INJECTION_TOGGLE_DEFAULTS,
-    buildSessionStatusLine,
 } from '../src/rules.js';
+import * as rules from '../src/rules.js';
 import { flushBoundedAppends } from '../src/state-route.js';
 import {
     MILESTONE_FAILED_REMINDER_HEADLINE,
@@ -236,19 +236,18 @@ const seedState = (sid, {
 
 // ── 开关表 / 默认值 / 状态行（规则层） ───────────────────────────────────────
 
-test('T-D7 规则层：新类 milestone-reminder 唯一、默认开启、排在 pending-question 之后；状态行无方案版本', () => {
+test('T-D7 规则层（v4 六类）：milestone-reminder 唯一、默认开启、排第三；状态行注入已退场', () => {
+    assert.deepEqual([...INJECTION_TOGGLE_CLASSES], [
+        'subagent-interrupt', 'recall', 'closing-list',
+        'milestone-reminder', 'goal-create-reminder', 'goal-ask-followup',
+    ], 'v4 只保留六个事件类（顺序固定）');
     assert.equal(INJECTION_TOGGLE_CLASSES.filter((one) => one === 'milestone-reminder').length, 1, '★ 类名唯一');
-    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1], 'goal-ask-followup', '★ 末尾追加的是待用户决定提醒（2026-12-19 模块4）');
-    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2], 'goal-create-reminder', '★ 目标创建提醒仍在 goal-ask-followup 之前');
-    assert.equal(INJECTION_TOGGLE_CLASSES.indexOf('milestone-reminder'), INJECTION_TOGGLE_CLASSES.indexOf('pending-question') + 1, '★ milestone-reminder 仍紧跟 pending-question（其后是 goal-create-reminder、goal-ask-followup）');
     assert.equal(INJECTION_TOGGLE_DEFAULTS['milestone-reminder'], true, '★ 默认开启');
-    for (const one of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'subagent-interrupt', 'session-status-line', 'recall', 'closing-list', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question']) {
-        assert.ok(INJECTION_TOGGLE_CLASSES.includes(one), `★ 既有类 ${one} 仍在`);
-        assert.equal(INJECTION_TOGGLE_DEFAULTS[one], true, `★ 既有类 ${one} 默认值不变`);
+    for (const gone of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'session-status-line', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question']) {
+        assert.equal(INJECTION_TOGGLE_CLASSES.includes(gone), false, '★ v4 已删旧类/内部类不得复活：' + gone);
+        assert.equal(Object.hasOwn(INJECTION_TOGGLE_DEFAULTS, gone), false, '★ 默认表也不得含旧类：' + gone);
     }
-    const line = buildSessionStatusLine({ objective: '目标', done: 1, total: 2, notesOpen: 1, nextStep: '下一步', planVersion: 9 });
-    assert.equal(line.includes('方案'), false, '★ 状态行不再带方案版本');
-    assert.equal(line.includes('v9'), false);
+    assert.equal(Object.hasOwn(rules, 'buildSessionStatusLine'), false, '★ 旧会话状态行构造器已随注入通道删除');
 });
 
 // ── 端到端正向：默认开启、最终回复、统一出口、审计、不自动勾选、不阻断 ────────

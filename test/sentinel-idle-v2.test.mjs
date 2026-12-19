@@ -57,18 +57,6 @@ function burnRounds(pattern) {
         : mkRound({ turn: i + 1 })));
 }
 
-/** 把策略跑到「不再是 hint/continue」为止，返回最后一次结果。 */
-function runPolicy(verdict, { stopEnabled = true } = {}) {
-    let policy = idleV2.createIdleV2PolicyState();
-    let last = null;
-    for (let i = 0; i < 8; i++) {
-        last = idleV2.decideIdleV2Action({ verdict, policy, stopEnabled });
-        policy = last.state;
-        if (last.action === 'stop' || last.action === 'escalate') break;
-    }
-    return last;
-}
-
 // ── 层1：等待态 ───────────────────────────────────────────────────────────
 
 test('★ R10-F2（推进口径不变）：`*_subagent` 那类工具也算派活（有推进）；重复调用不会判空转', () => {
@@ -347,43 +335,6 @@ test('层4-f：迟滞恢复 —— 燃烧率降到 0.3 以下 ⇒ 解除，不�
     assert.equal(v.state.burn.active, false, '恢复后迟滞状态要复位');
 });
 
-test('层4-g：提示上限 2 次 + 冷却', () => {
-    const verdict = { verdict: 'idle', idle: true, confirmed: true, hasEvidence: true };
-    let policy = idleV2.createIdleV2PolicyState();
-    const actions = [];
-    const reasons = [];
-    for (let i = 0; i < 6; i++) {
-        const r = idleV2.decideIdleV2Action({ verdict, policy });
-        actions.push(r.action);
-        reasons.push(r.reason);
-        policy = r.state;
-    }
-    assert.equal(actions.filter((a) => a === 'hint').length, 2, '最多提示 2 次');
-    assert.ok(reasons.some((x) => x.includes('冷却')), '两次提示之间要有冷却');
-    assert.equal(policy.hintsUsed, 2);
-});
-
-test('层4-h：停止四条件 —— 四个同时成立才停，缺一个都不停', () => {
-    const ok = { verdict: 'idle', idle: true, confirmed: true, hasEvidence: true };
-    const stopped = runPolicy(ok);
-    assert.equal(stopped.action, 'stop');
-    assert.deepEqual(stopped.conditions, { stopMode: true, hintsUsed: true, confirmed: true, evidence: true });
-
-    const noConfirm = runPolicy({ ...ok, confirmed: false });
-    assert.equal(noConfirm.action, 'escalate');
-    assert.equal(noConfirm.conditions.confirmed, false);
-
-    const noEvidence = runPolicy({ ...ok, hasEvidence: false });
-    assert.equal(noEvidence.action, 'escalate');
-    assert.equal(noEvidence.conditions.evidence, false);
-
-    const noStopMode = runPolicy(ok, { stopEnabled: false });
-    assert.equal(noStopMode.action, 'escalate');
-    assert.equal(noStopMode.conditions.stopMode, false);
-});
-
-// ── 总纲 §8.5：明确不再使用的口径 ─────────────────────────────────────────
-
 test('「有挂起待答问题」不参与空转判定', () => {
     const rounds = [writeRound(1), writeRound(2)];
     const plain = idleV2.detectIdleV2({ now: NOW, rounds });
@@ -474,10 +425,10 @@ test('同输入两次结果完全一致（纯函数、可复现）', () => {
     const verdictOnce = idleV2.detectIdleV2(input);
     const verdictTwice = idleV2.detectIdleV2(input);
     assert.deepEqual(verdictOnce, verdictTwice);
-    const verdict = idleV2.detectIdleV2(input);
-    const a = idleV2.decideIdleV2Action({ verdict, policy: idleV2.createIdleV2PolicyState() });
-    const b = idleV2.decideIdleV2Action({ verdict, policy: idleV2.createIdleV2PolicyState() });
-    assert.deepEqual(a, b);
+    // ★ 2026-12-19 v4：策略层（createIdleV2PolicyState/decideIdleV2Action）已删；
+    //   空间只由 detectIdleV2 的返回值承载，上面已分别调用两次比对一致。
+    assert.equal(typeof idleV2.createIdleV2PolicyState, 'undefined');
+    assert.equal(typeof idleV2.decideIdleV2Action, 'undefined');
 });
 
 test('判定内核不读盘、不调模型、不看时钟', () => {

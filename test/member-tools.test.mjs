@@ -96,7 +96,8 @@ test('★★ t2：契约对账注入点已删除；v5 P3-3：欠账简报**也�
         false,
         '★★ 欠账简报不许再每轮注入（并入收尾清单）',
     );
-    assert.match(SOURCE, /const debtText = '';/, '★ 欠账这一路现在是空的（收尾清单才带欠账）');
+    // ★ 2026-12-19 v4：旧的 debtText 占位变量也随简报通道一起删除了（不再留空壳）。
+    assert.equal(SOURCE.includes("const debtText = '';"), false, '★ 旧欠账简报占位已随通道删除');
     assert.match(SOURCE, /buildClosingList\(\{/, '★ 收尾清单那条路才带欠账');
 });
 

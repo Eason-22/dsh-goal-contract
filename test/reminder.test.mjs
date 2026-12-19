@@ -114,7 +114,7 @@ test('★ ⑥ 行为实测：欠账**任何时候都不再每轮注入**（v5 P3
         // ★ 口径（源码级）：每轮注入通道里的 debtText 恒为空；
         //   带欠账的那条路是**收尾清单**（closing-list）。
         const idxSrc = fs.readFileSync(path.join(ROOT, 'src/index.js'), 'utf8');
-        assert.match(idxSrc, /const debtText = ''/, '★ 欠账不进每轮注入通道（并入收尾清单）');
+        assert.equal(idxSrc.includes("const debtText = ''"), false, '★ 旧欠账简报占位变量已随通道一起删除（并入收尾清单）');
         assert.match(idxSrc, /buildClosingList\(\{/, '★ 收尾清单那条路才带欠账');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });

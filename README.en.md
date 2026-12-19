@@ -2,11 +2,11 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.5.5
+Current version: 0.5.6
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
-Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, the same tool keeps reporting the same error, it repeats itself, or gets stuck.
+Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time); when output repeats in bulk it truncates that output and stops the turn, while going in circles, the same tool reporting the same error over and over, or several rounds without progress only produce one soft reminder — never a block.
 
 ★ Since 0.5.0 the plugin gives the AI **4 tools and 14 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
 
@@ -31,27 +31,21 @@ Marking something done requires a **command you can re-run** (or a file location
 
 "Done N/M" and the percentage are reduced from the ledger and match what the panel shows; they survive a page refresh and a DSH restart.
 
-### 3. It stops the AI before it goes in circles
+### 3. It reminds you when the AI goes in circles, and stops it when output repeats
 
-The same tool reporting the same error again and again, the same call swinging back and forth, long repeated output — all three stuck signals are cut off on the spot: the first two **refuse that one call outright**, the third **stops the round**.
+**The only thing that still stops the agent is repeated text**: when the same output repeats consecutively up to the limit (the "Hard interrupt" row on the Settings page — default 30, choices 15 / 30 / 50 / 75 / 100; an old saved value of 50 is preserved by migration), the plugin truncates that output stream and ends the current turn; the anomaly notice records `text-repeat-interrupted` and the persistent red bar appears above the input box. Before reaching the limit it gives **one advance warning** (at limit − 5 repeats, at least 2), and at the start of the next turn after truncation it tells the model that the previous output was truncated because it repeated N times.
 
-Loops and the same tool reporting the same error are **hard blocks**: they really stop you — you can't get through without changing the approach (one block resets the counter; it is not a permanent ban). The detector counts only **real execution failures the host explicitly reports**, and accumulates them as "within one session, the same tool reporting **the same normalized error** consecutively": different timestamps, temp paths, durations or request numbers still count as the same error; once the count reaches the threshold (default **6**, adjustable from **3 to 10** on the settings page), the next call to that tool is blocked and the round is stopped. A different error breaks the chain and starts again at 1; one success resets the count; an unknown failure with no error text neither continues the chain nor accumulates; different tools are counted separately; rejected or blocked receipts are not failures and never feed the streak. **A non-zero command exit code is only a command result, not a tool failure**: when the host reports `isError: false` (even if the output contains `[exit code: 1]`) the call is not a failure, does not count as idling, and still counts as progress; only `isError: true` (or a non-empty, meaningful legacy `error` field) is a real failure. The block reason states "the same tool reported the same error N times in a row", and the anomaly notice carries the same meaning with the real count and the tool name (「同一个工具连续报同一个错被拦截：连续 N 次（工具「…」）」), where N is the real consecutive count. The row's switch, default threshold and allowed range on the settings page are unchanged; turning it off stops blocking on tool failures.
+The other three stuck signals **only remind — they never block**: the same tool reporting the same error, loop detection, and idleness. Each reminder is one sentence injected at the start of the next turn (「【轮次控制 · 软提示】…」); no call is refused, no turn is stopped, no round is cancelled:
 
-Several rounds on the same problem with no progress: it stops and reports the way you configured, or researches first and then reports. Running out of rounds is only a **soft hint** — one reminder, no block.
+- **Same tool reporting the same error**: counts only **real execution failures explicitly reported by the host** (`isError: true`, or a non-empty meaningful legacy `error` field), accumulated as "the same tool reporting **the same normalized error** consecutively": different timestamps, temp paths, durations or request numbers still count as the same error. Default **6**, adjustable **3–10** on the Settings page. A different error breaks the chain and starts again at 1; one success resets it; an unknown failure with no error text neither continues the chain nor accumulates; rejected receipts are not failures and never feed the streak; read-only tools are excluded. **A non-zero command exit code is only a command result, not a tool failure**: when the host reports `isError: false` (even if the output contains `[exit code: 1]`) the call is not a failure, does not count as idling, and still counts as progress. Reaching the threshold sends one reminder only and clears just that tool's consecutive count.
+- **Loop detection**: the same "arguments + result" fingerprint repeats consecutively, or alternates A→B→A→B; volatile fields such as timestamps and durations in the arguments are normalized first, and a changed result counts as progress. Default **3**, adjustable **1–6**. Internal sub-calls of `cua_run_code` such as `cua.scroll` are not counted. Reaching the threshold sends one reminder only and clears only loop detection's own history window. If both toolFail and loop hit on the same call, only the toolFail reminder is sent.
+- **Idle reminder** (idle sentinel): deterministic, **no model call and no guessing** — ① **waiting exemption** (a sub-agent is running under the main session ⇒ waiting, not idle; main session only — team members' own sessions are judged as usual), ② **terminal exemption** (all milestones done and no work the agent can do itself — that is wrapping up, not idleness), ③ **multi-window burn rate** (the 8 sub-round long window is full, the no-progress share is over 0.6 **and** the most recent 1 round still shows no progress; hysteresis recovery at 0.3). Within one continuous idle segment it reminds **once**; as soon as the verdict is no longer idle (recovery / waiting / terminal) it resets and a new segment gets one reminder again. **It no longer blocks, stops the turn, parks the native goal, or has any rhythm tiers.**
 
-There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". It judges idleness from **three deterministic checks** — waiting (a subagent is still running), terminal (everything is done — that is wrapping up, not idleness), and a multi-window burn rate (too many rounds with no progress). It also watches the **message lifecycle**: if your message was not handled this round, you get one reminder. When the guard judges "idle" it **parks the goal** until you come back, instead of burning tokens for nothing.
+★ The only switches for these four soft reminders are each row's own checkbox in the "只提醒（不拦）" (Remind only — never block) group of the "轮次控制" (Round control) card; there is no card-level master switch and no per-class toggle. Turning a row off only stops that reminder text (counting continues), and its audit class is the internal `round-control`.
 
-★ The guard is now **three deterministic checks** (cheapest first, the first hit wins, **no model, no guessing**): ① **waiting exemption** (only the host's own "a subagent is still running" signal), ② **terminal exemption** (every milestone is done and there is no work the agent can do itself — that is "wrapping up", **not** idleness), ③ **multi-window burn rate** (the long window of 8 sub-rounds is full, the share of no-progress rounds is over 0.6 **and** the most recent round still shows no progress; hysteresis recovery at 0.3). The old hard-coded **evidence-based repetition layer** (same action → same observation 4 times / same action → same error 3 times / 3 rounds of talking to yourself / 6 switches between two actions) is **deleted**, so idleness no longer lets hard-coded repetition thresholds decide in place of the settings page. On top of that there is a **message lifecycle** check: if the user's message was **not handled** this round (not answered, no successful tool, no question asked), one reminder is produced.
+★ **The waiting state has exactly one source — the host's live sub-agent running status**: while **sub-agents are still running** the main session stays in the **waiting** state — it never judges idle, never hints and never blocks (no time window and no waiting budget). With no sub-agent running (including when the status cannot be read or errors out) it goes back to the normal judgement in the same round. If the read fails, times out or throws, it stays fail-open and never fakes waiting. ★ This applies to the **main session only** — a team member's own session still judges idle as usual and is never suppressed by a sibling's running state.
 
-★ **A running subagent means the main session is waiting — no hint and no idleness verdict**: only the tree-root main session adopts this source; as long as a subagent under it is still running, the session stays in waiting (no time window and no waiting budget) with action `continue` — no hint, no escalation and no stopping the goal. This waiting state covers **both paths**: a normal turn end (the host sent the turn-ending event) and the interrupted turn backfilled when the next user message arrives. Both paths use the **same source, the same read rules and the same timeout**; the running-subagent count is read lazily only when a backfill will actually happen, so an ordinary `agent/pre-step` with nothing to backfill makes no extra query. If the read cannot be obtained, times out or throws, it stays fail-open and never fakes waiting; when the running count really is 0, the later checks decide as usual. Waiting only keeps the idle verdict from false alarms — other legitimate reminders for the same backfilled turn, such as the unhandled-message reminder, are still delivered.
-
-★ Tool failures and the **"hard interrupt" detectors** still use the **same failure definition**: a command's non-zero exit code is only a command result; when the host reports `isError:false` (even if the output contains `[exit code: 1]`) the call is not a failure, does not count as idling, and still counts as progress; only a real failure explicitly reported by the host counts. The idle cleanup does not affect the first three hard-interrupt items — same tool reporting the same error, loop detection, repeated text — they still work independently and still follow their own thresholds on the settings page (consecutive same-tool errors count only real host-reported failures; repeated calls with the same arguments and the same result are still blocked by loop detection, default threshold 3).
-
-★ **Rhythm**: with the default level "hint on rounds 3/4, block on round 5", the 1st–2nd consecutive idle rounds give no hint, the 3rd gives hint ①, the 4th gives hint ②, and only the 5th parks the goal; the "hint on rounds 4/5, block on round 6" level gives no hint on the first 3 rounds, hints on the 4th/5th and stops on the 6th. The level's `detectFrom` now really takes effect: the first hint is given only when the consecutive idle count reaches that level's start, hints are used up one per round, and the stop happens on the round after the hints are used up; after a block it can block **at most once every 8 rounds**. The level is configurable on the panel's "Settings" page (see "The 'Idle intercept' row on the panel" at the end of the "Configuration options" section).
-
-★ The old fixed-prompt bypass inside the idle guard is **deleted**; the "pending user decision reminder" now lives in its own injection class (`goal-ask-followup`, see the injection-policy section) and is no longer delivered through the idle guard.
-
-★ One more: the **waiting state has exactly one source — the host's live sub-agent running status**. While **sub-agents are still running** the guard stays in the **waiting** state — it never judges idle, never hints and never blocks (you dispatched work, the members are on it, so the guard keeps quiet until you are back). With no sub-agent running (including when the status cannot be read or errors out) it goes back to the normal judgement in the same round — no time window and no waiting budget. ★ This applies to the **main session only** — a team member's own session still judges idle as usual and is never suppressed by a sibling's running state.
+★ The "pending user decision reminder" lives in its own injection class (`goal-ask-followup`, see the injection-policy section) and is no longer delivered through the idle guard.
 
 ### 4. You won't come back to "an idea nobody wrote down"
 
@@ -305,18 +299,18 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 
 | Class | When it appears | How often |
 | --- | --- | --- |
-| Session status line | First turn of a session, and only when a contract already exists (≤80 chars: goal ｜ progress ｜ open notes ｜ next step) | **Once** (deduplicated on disk, so a restart does not repeat it) |
 | Milestone update reminder / failed-acceptance reminder | The goal is still in progress with unchecked milestones / acceptance items; the assistant's final reply contains an explicit completion sentence sharing real content clues with an unchecked item (update reminder); or a new acceptance rejection / reviewer-down event appears (failed-acceptance reminder); after `amend` / `declare` an old "awaiting your confirmation" request is superseded and no longer blocks the reminder | Update reminder: 24 model steps + 4 turns dual cooldown — a hit during cooldown is **discarded on the spot, nothing saved as pending**; only when both cooldown conditions pass AND a new final-reply hit appears is it injected once on the immediately following model step (no backfill of old hits); failed-acceptance reminder: not held by cooldown, once on the next model step after each new failure event; neither text names any item |
 | Goal-creation reminder | The main session has **no goal in progress** and it is an **even-numbered turn** (host turn number is a positive even integer: 2, 4, 6, …); it no longer looks at whether anything was done or at delivery evidence | Once on each even turn (never repeated within one turn); after a goal is completed it freezes for 2 turns (the rest of turn T plus T+1 and T+2 are silent), and from T+3 the first even turn sends the verbatim 《目标已完成·后续提醒》 (restart / add / amend) instead of telling the model to `declare` a new goal; otherwise the text says to create a goal only after an implementation plan is confirmed, while discussion / research / a small doc edit needs no goal; only a goal **in progress** (active, with no pending confirmation / decision wait) suppresses it |
 | Pending user decision reminder (`goal-ask-followup`, own switch) | Main session only: the model asks the user for a decision within the last 500 Unicode code points of its final reply and has not hung the question with `goal_ask` yet, while the user has not replied (auto-run continues) | At the end of the immediately following turn (T+1) or at the 12th accumulated model step after asking, whichever comes first, inject once on the next model step; not sent if the user replied first / already hung / a pending question exists; each pending reminder is sent only once |
-| Event-type keepers | Idle loop / repeated text / sub-agent interrupted / round control / pending questions — all only when they actually happen | Per event |
+| Round control · soft reminder (`round-control`, internal audit class) | Same tool reporting the same error / loop detection / text-repeat reminder / idle reminder / the explanation after a text-repeat truncation — all only when they actually happen; controlled by each row's own `soft.*` switch on the "轮次控制" (Round control) card | Per event: toolFail and loop send one sentence at the start of the next turn after reaching the threshold; the text-repeat advance warning is once per session; idle is once per continuous idle segment; the post-truncation explanation is once |
+| Sub-agent interrupted notice (`subagent-interrupt`) | When a sub-agent is truncated for repeated text (the only hard stop), the main agent is told at the start of its next turn: which sub-agent, why, and a summary of the text | Per event |
 | Hard-signal rejection | The tool receipt carries the reason and the next steps when a call is refused | Per event |
-| Closing list | One after a successful `goal_lifecycle` (`action:"complete"`) (≤300 chars: goal done + debts + open notes in one) | **Once** (cleared after reading) |
-| Recall | When the context hits a note's cue (≤3 notes × ≤80 chars) | Per cue |
+| Closing list (`closing-list`) | One after a successful `goal_lifecycle` (`action:"complete"`) (≤300 chars: goal done + debts + open notes in one) | **Once** (cleared after reading) |
+| Recall (`recall`) | When the context hits a note's cue (≤3 notes × ≤80 chars) | Per cue |
 
-**Audit log**: every decision about whether to inject appends a line to `<stateDir>/injections.jsonl` (`{at, sessionId, turn, class, chars, reason, injected}`) — classes switched off also log a line with `injected: false`, so "why did it stay silent this turn" is always answerable.
+**Audit log**: every decision about whether to inject appends a line to `<stateDir>/injections.jsonl` (`{at, sessionId, turn, class, chars, reason, injected}`) — event classes switched off also log a line with `injected: false`, so "why did it stay silent this turn" is always answerable. Round-control soft reminders follow each trigger's own `soft.*` switch: when it is off the trigger is not called, nothing is injected, and no audit line of that class is written; `round-control` is an **internal audit class** and does not appear in the per-class switch table. Historical audit lines are kept read-only and are never rewritten.
 
-**Per-class switches** cover 15 classes in total and live in `<stateDir>/injection-toggles.json`; the "Settings" page reads the same file (single source of truth) and a change takes effect on the next turn.
+**Per-class switches** keep only **six event classes** (`subagent-interrupt`, `recall`, `closing-list`, `milestone-reminder`, `goal-create-reminder`, `goal-ask-followup`) in `<stateDir>/injection-toggles.json`; the "插话开关（事件类）" (Interjection switches) card on the Settings page reads the same file (single source of truth) and a change takes effect on the next turn. The old per-class switches `round-control` / `idle-guard` / `repeat-soft` / `repeat-correction` / `detector-notice` / `unhandled-message` / `session-status-line` / `pending-question` / `task-notice` are retired — their old keys in the file are ignored on read.
 
 ### Milestone update / failed-acceptance reminder (`milestone-reminder`, on by default, can be turned off in Settings)
 
@@ -375,7 +369,7 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 【待用户决定提醒】用户还没回复刚才需要他决定的事项，可能暂时不在电脑前。请用 goal_ask(action:"ask") 把刚才的问题挂起；挂起后正文不用再重复完整问题，只提示用户在输入框右上方的铃铛查看。没有其他事可做就停手等回复，别把目标标成完成。
 ```
 
-- **Independent switch and audit**: the Settings page's "Interjection switches (event classes)" card has a separate row "待用户决定提醒" (Pending user decision reminder), ticked by default, whose hint reads verbatim: 「模型在最终回复里问你要不要拍板、你一直没回复时，会在自动续跑继续时提醒模型用 goal_ask 把问题挂起；挂起后只需提示你到输入框右上方铃铛查看。关掉只是不再提醒，不会自动回答你，也不拦工具。」. It does not replace the milestone / failed reminder, the pending-question companion or the idle guard; turning it off only stops this class and does not affect others. Audit goes through the single exit with `class:"goal-ask-followup"`.
+- **Independent switch and audit**: the Settings page's "Interjection switches (event classes)" card has a separate row "待用户决定提醒" (Pending user decision reminder), ticked by default, whose hint reads verbatim: 「模型在最终回复里问你要不要拍板、你一直没回复时，会在自动续跑继续时提醒模型用 goal_ask 把问题挂起；挂起后只需提示你到输入框右上方铃铛查看。关掉只是不再提醒，不会自动回答你，也不拦工具。」. It does not replace the milestone / failed reminder or the round-control soft reminders; turning it off only stops this class and does not affect others. Audit goes through the single exit with `class:"goal-ask-followup"`.
 - **Relation to the old idle bypass**: the old fixed-prompt bypass inside the idle guard is deleted; this class only matches final-reply keywords and is never triggered by idle counts.
 
 ### Language coverage of keyword judgements (Chinese + English)
@@ -390,12 +384,13 @@ Since 0.5.0 the plugin **no longer pushes reminders into the conversation every 
 | Second review (model) | **Off** | With no model configured the review step is skipped; nothing is blocked |
 | Extraction model (routing / cards) | **Empty** | Falls back to heuristics when unset; everything still works |
 | Native goal sync | **Off** | Kept inside this plugin's own panel; the host's official goal is untouched |
-| Idle intercept | **On** (fail-open) | Unreadable config still counts as on; only you can turn it off |
+| Round control · remind only (never block) | **All on** | `soft.toolFail` (default 6, adjustable 3–10), `soft.loop` (default 3, adjustable 1–6), `soft.textRepeat` and `soft.idle` each have their own switch on the Settings page's "轮次控制" card; turning one off only stops that reminder — counting continues |
+| Round control · hard interrupt (stops) | **On**, default level 30 (15 / 30 / 50 / 75 / 100) | `hard.textRepeat` is the **only thing that stops**; turning it off means no truncation and no advance/post-truncation reminder; an old saved value of 50 is preserved by migration |
 | Detector | **the new verdicts** (the only ones) | The legacy verdicts were retired in 0.5.3 — there is no second tier to pick |
-| Per-class injection switches | Per the v5 disposition table | Kept classes default to `true`; removed classes are not in the table at all |
+| Per-class injection switches (event classes) | **All six on** | Only `subagent-interrupt` / `recall` / `closing-list` / `milestone-reminder` / `goal-create-reminder` / `goal-ask-followup` remain; the old nine have retired |
 | Milestone update reminder / failed-acceptance reminder (`milestone-reminder`, both share the same class and switch) | **On** | Can be turned off independently in the event-class switches on the Settings page; the update reminder and the one-shot failed-acceptance reminder share this one class and switch; when off it is still audited but not injected |
 | Goal-creation reminder (`goal-create-reminder`) | **On** | Can be turned off independently in the event-class switches on the Settings page; when off it is still audited (`injected:false`, `chars:0`) but not injected; it never creates a goal automatically and never blocks tools |
-| Pending user decision reminder (`goal-ask-followup`) | **On** | Independent of the milestone / failed reminder, the pending-question companion and the idle guard; can be turned off independently in the event-class switches on the Settings page; when off it still audits (`injected:false`, `chars:0`), clears the pending reminder and does not backfill when turned back on; it never answers the user automatically and never blocks tools |
+| Pending user decision reminder (`goal-ask-followup`) | **On** | Independent of the milestone / failed reminder and the round-control soft reminders; can be turned off independently in the event-class switches on the Settings page; when off it still audits (`injected:false`, `chars:0`), clears the pending reminder and does not backfill when turned back on; it never answers the user automatically and never blocks tools |
 
 ## What you see when a check can't be ticked
 
@@ -418,9 +413,7 @@ Settings **no longer has** the "检测器" (Detector) card — since 0.5.3 the l
 - **one set of verdicts** (the new ones): message handling and idleness are judged by it, and it is the only source of reminders and intercepts;
 - the whole legacy engine (model judging / structural judging / semantic window / code-level evidence) is **gone** — there is no entry point left that could bring it back;
 - an old configuration left on your machine (the `sentinel/config.json` that still carries a `mode` field) is **migrated automatically**: the `mode` field is dropped on read and everything else is kept as-is (idempotent, never corrupts the file);
-- **round control / auto-continue / idle intercept are still yours alone** to turn off — the model has no switch (that sentence is still at the bottom of the settings page).
-
-★ The **rhythm** (how many reminders, which round intercepts) is still **your** choice: the "强制打断" group in the settings page offers four tiers, the default being "remind on rounds 3/4, intercept on round 5".
+- **Round control and auto-continue are yours alone to turn off; the model has no switch.** (That sentence is at the bottom of the Settings page.)
 
 ## Deviation records (the official exit when the criterion itself is wrong)
 
@@ -449,12 +442,26 @@ Want to change the behavior? Start with this table — every option has a defaul
 | `critic.provider` | string | `deepseek-account` | The provider used for the second-pass review |
 | `critic.model` | string | `deepseek-flash` | The model used for the second-pass review |
 | `critic.timeoutMs` | integer | `120000` | Timeout for the second-pass review (ms); a timeout is treated as "not reviewed" (the default is 120 seconds) |
-| `idle.stop` | boolean | `true` | **The idle guard's stop mode**: on by default (it hints twice first and only stops if it is still idle); turning it off = hints only, the goal is not stopped |
-| `stuck.threshold` | integer | `2` | How many consecutive rounds without progress on the same problem count as "stuck" (min 1, max 10) |
-| `stuck.action` | one of three | `research-after` | What is forced after being stuck: `report-only` = stop and report / `research` = go research / `research-after` = research, then report |
-| `shortfall.threshold` | integer | `3` | The threshold for the round-count **soft hint** (min 1, max 10): after a few bad rounds in a row you get one reminder |
+| `roundControl` | object (v2) | see below | Round-control v2 configuration (the key in the host config; same shape as `stuck-config.json`). What the panel saves is written to `<stateDir>/stuck-config.json`, which takes priority over this |
 
-★ **`stuck.*` is a hard gate, `shortfall.*` is a soft hint** — `stuck.*` / `shortfall.*` are the plugin's own config options; on the panel only the **soft-hint count** maps directly onto `shortfall.threshold`, while `stuck.threshold` / `stuck.action` no longer have any control on the panel and can only be changed through the config (what the panel changes is written into the plugin's own config file and takes priority over the options here).
+★ **Round control v2 config** (single writable source of truth: `<stateDir>/stuck-config.json`; priority `stuck-config.json` → host config `roundControl` → built-in defaults):
+
+```json
+{
+  "version": 2,
+  "soft": {
+    "toolFail": { "enabled": true, "max": 6 },
+    "loop": { "enabled": true, "max": 3 },
+    "textRepeat": { "enabled": true },
+    "idle": { "enabled": true }
+  },
+  "hard": { "textRepeat": { "enabled": true, "max": 30 } }
+}
+```
+
+- `soft.toolFail.max` is an integer from 3 to 10; `soft.loop.max` is an integer from 1 to 6; `hard.textRepeat.max` is an integer from 1 to 100 (the panel only offers 15, 30, 50, 75 and 100). An invalid value rejects the whole write (the panel save returns 400) — it is never silently clamped.
+- **Read migration** (old `stuck-config.json` or old host config): `interrupt.toolFail` → `soft.toolFail`, `interrupt.loop` → `soft.loop`, `interrupt.textRepeat` → `hard.textRepeat` (old values 6 / 5 / 50 are kept); `soft.idle.enabled` is migrated once from the `enabled` field of `idle-rhythm.json` in the same directory when the old file has no such field (default true); old `shortfall.threshold`, `enabled` (the old master switch), `threshold`, `action`, `sameTurn*` are dropped; the old `stuck` / `shortfall` / `idle` keys in the host config are removed.
+- The old `idle-rhythm.json` is no longer read or written (it can stay on disk harmlessly); historical `injections.jsonl` audit lines are kept read-only and never rewritten.
 
 How `maxGoalRounds` is interpreted:
 
@@ -476,23 +483,31 @@ How to change it: override the `config` section in the composition layer under `
 It takes effect after you **restart DSH** (the config is read once at mount time).
 You can check it on a real machine: after creating or changing a goal, the `maxGoalRounds` returned by the DSH native goal is the configured value.
 
-### The "Idle intercept" row on the panel
+### The "轮次控制" (Round control) card on the panel
 
-In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Same tool reporting the same error" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it).
+The "轮次控制" card on the "Settings" page has two groups, **no card-level master switch and no rhythm tiers** — each row's own checkbox is the only switch:
 
-- **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
-- **Dropdown on the right**: four round-based levels — "**Hint on round 3, block on round 4**", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **hint / block rhythm**, not the verdict (idleness only looks at the waiting / terminal exemptions + the multi-window burn rate).
-- **The level's `detectFrom` now really takes effect**: the first hint is given only when the consecutive idle count reaches that level's start; then one hint per round, and the stop happens on the round after the hints are used up. Default "hint on rounds 3/4, block on round 5": 1st–2nd idle rounds continue only, 3rd gives hint ①, 4th gives hint ②, 5th stops; "hint on rounds 4/5, block on round 6": 1st–3rd continue, 4th/5th hints, 6th stops; "hint every round from round 3, never block": hints every round from the 3rd, never stops. After a block it can block at most once every 8 rounds.
-- **First three hard-interrupt items stay independent**: same tool reporting the same error (default 6, adjustable 3–10), loop detection and repeated text still run independently with their own settings thresholds under the same master switch; their verdicts do not reuse idleness and are unaffected by the idle cleanup.
-- **The old fixed prompt is deleted**: the idle guard no longer carries the old fixed-prompt bypass; reminding the model to hang a question for your decision is now handled by the independent "pending user decision reminder" (`goal-ask-followup`, see the injection-policy section).
+**只提醒（不拦）(Remind only — never block)** — four rows, mapping one-to-one onto `soft.*`:
 
-### Forced interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
+| Row | Note | Switch / threshold |
+|---|---|---|
+| Same tool reporting the same error | Same tool reports the same error this many times in a row: remind only, never refuse the call, never stop the turn | `soft.toolFail.enabled` + threshold 3–10 (default 6) |
+| Loop detection | Arguments and results repeat or swing back and forth: remind only, never refuse the call, never stop the turn | `soft.loop.enabled` + threshold 1–6 (default 3) |
+| Text-repeat reminder | One advance reminder before the limit, plus the explanation after truncation; affects reminders only — the hard truncation is the "Text repeat" row below | `soft.textRepeat.enabled` |
+| Idle reminder | One reminder when several consecutive rounds show no new progress; once per continuous idle segment, reset after recovery; remind only, never refuse the call, never stop the turn | `soft.idle.enabled` |
 
-When one of the four detectors in the "Hard interrupt" group fires (Same tool reporting the same error / Loop detection / Repeated text / Idle intercept), **who** was interrupted decides what you see in the interface:
+**强制打断（会停）(Hard interrupt — stops)** — only the "文本重复" (Text repeat) row is left: when the same output repeats consecutively up to the limit, this turn is truncated and stopped; the "文本重复提醒" row above is only its advance/post-truncation reminder. Switch `hard.textRepeat.enabled`, threshold choices 15 / 30 / 50 / 75 / 100 (default 30; an old saved value of 50 is preserved by migration).
 
-- **The main agent is interrupted** → the **persistent red bar** appears above the input box (it does not close on its own; you press 「知道了」 (Got it) to close it). As of this release, **the idle intercept also lands in that red bar**, and the same entry appears in the panel's 「异常提醒」 (anomaly notices) group.
-- **A sub-agent is interrupted** → it **does not pop up in your front end**; the main agent is told to deal with it, and on its next turn it receives which sub-agent was interrupted and why. Nothing extra appears in your interface.
-- **When the idle intercept itself is switched off** → the top of the round-control card states 「空转拦截当前是关的」 (the idle intercept is currently off); the master switch's checkbox also says 「总闸：关掉后下面四项全部不生效」 (master switch: turning it off makes all four items below inactive).
+- Save posts both groups together to `api/dsh-goal-contract/stuck-config` (v2 shape `{soft, hard}`) and shows 「已保存，下一轮就按新参数判断」 on success.
+- Turning `soft.textRepeat.enabled` off only skips the advance warning and the post-truncation explanation; hard truncation still follows `hard.textRepeat`. Turning `hard.textRepeat.enabled` off = no truncation and no advance/post-truncation reminder.
+- The interjection-switches card has only six rows: sub-agent interrupted notice, recall, closing list, milestone update reminder, goal-creation reminder, pending user decision reminder. The old "安全提醒" (safety reminders) card is deleted; round-control reminders no longer have per-class switches and are controlled solely by each row on this card.
+
+### Hard interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
+
+The "强制打断" group now contains only **Text repeat** (the only item that stops). When repeated text reaches the limit, truncates the stream and ends the current turn, **who** was interrupted decides what you see in the interface:
+
+- **The main agent is interrupted** → the **persistent red bar** appears above the input box (it does not close on its own; you press 「知道了」 (Got it) to close it), the anomaly notice records `text-repeat-interrupted`, and the same entry appears in the panel's 「异常提醒」 (anomaly notices) group. The advance warning (`text-repeat-warning`) is a pure reminder and never enters the red bar; the old `tool-fail-interrupted` / `loop-interrupted` / `idle-interrupted` records are no longer written, and historical records are no longer shown as "hard-interrupted".
+- **A sub-agent is interrupted** → it **does not pop up in your front end**; instead `subagent-interrupt` tells the main agent at the start of its next turn (which sub-agent, why, and a summary of the text). Nothing extra appears in your interface.
 
 ## If you want to switch models: measured reference
 
@@ -513,8 +528,6 @@ The two groups' **config keys, panel location and default models never overwrite
 | --- | --- | --- | --- |
 | **Automatic goal-card extraction** | Strict JSON: only `quote` / `hint` / `near` / `conf` are accepted | No — which acceptance item it hangs on is decided by fixed rules in code | **No card, no queue entry**; the previous card is kept |
 | **"Did this answer a pending question?"** | Strict JSON: one verdict per pending question | No — code writes the settlement according to its verdict | **Nothing is withdrawn**; the model is merely prompted to withdraw it itself |
-| **Round control · semantic judgement of the soft hint** | Strict JSON: one "does this count as not meeting the goal" per utterance | No — a keyword list and the model are two channels; the model only supplies the signal | Degrades to **keyword mode** |
-| **Idle-sentinel verdict** | — (no model involved: the four layers are deterministic) | No | fail-open: a layer that cannot be judged lets the round through as **"not idle"** |
 
 **What the model has to do** (these four apply to extraction only):
 
@@ -545,8 +558,8 @@ is caught by the code fallback (grounding check / missing fields / invalid JSON 
 - **Fallback order** (`resolveRouteExtractConfig`): the extraction model's own setting → **the second-pass main model** →
   the profile's card config → the constants `siliconflow` / `Qwen/Qwen3-8B`.
   ★ That last pair is only a **last-resort fallback**: the second-pass group always has defaults, so the real code path **never reaches it**.
-- **Why you should change it**: the extraction model is called **once every round** (goal-card extraction / recognising a reply in the body text / soft hints /
-  idle detection all go through it). Running it on the main model = paying main-model prices, and if the main model is a reasoning model it is
+- **Why you should change it**: the extraction model is called in model-extraction mode or when judging "is this message answering a pending question?"
+  (goal-card extraction / recognising a reply in the body text). Running it on the main model = paying main-model prices, and if the main model is a reasoning model it is
   **an order of magnitude slower**.
 - **What to switch to**: in the table above **Qwen3-8B has the highest accuracy (83%) and the lowest latency (827ms)**, and it isn't a reasoning model
   (so thinking can be turned off → 20× faster). It is the SiliconFlow free model DSH already has configured — no extra key needed.
@@ -660,19 +673,18 @@ It is **not** the online accuracy — real evidence is far messier than these 12
 
 These are the things it can't do — better to say them up front than to find out later.
 
-**It is not a security boundary. Three things can really stop you: loop detection, the same tool repeatedly reporting the same error, and the drift guard (forbidden paths / commands). On top of that, "stuck detection" forces the model to stop and report or go research, and the "idle guard" parks the goal until you are back; everything else is "stop for one round" or "just a reminder".**
+**It is not a security boundary. The only detector that still stops you is repeated text (at the limit it truncates the current output in the stream and ends the turn); the drift guard (forbidden paths / commands) still refuses that call outright.** Same tool reporting the same error, loop detection, idleness, and the advance/post-truncation text-repeat reminders are all **one soft reminder**: no call is refused, no turn is stopped, no round is cancelled.
 
 | Mechanism | Default threshold | Hardness | What happens after it fires |
 |---|---|---|---|
-| Loop detection | 3 | **Truly hard** | Refuses that one call outright; changing the approach gets you through (it is not a permanent ban) |
-| Stuck detection | 2 | Injects an instruction | It injects a mandatory instruction (stop and report / go research / research then report) + files a debt; it does **not** refuse tool calls |
-| Same tool reporting the same error | 6 | **Truly hard** | Refuses that one call outright; changing the approach gets you through |
-| Repeated text | 30 | Stops one round | Same |
-| Round soft hint | 3 | **Purely soft** | Reminds only, doesn't block |
+| Repeated text (hard interrupt) | 30 (panel choices 15/30/50/75/100; an old value of 50 is preserved by migration) | **The only hard truncation** | At the limit it truncates this output stream and ends the current turn; red bar `text-repeat-interrupted`; next turn starts with the explanation |
+| Text-repeat reminder (soft) | limit − 5 (at least 2) | Purely soft | One advance reminder + one sentence after truncation; no block |
+| Same tool reporting the same error | 6 (3–10) | Purely soft | One reminder at the threshold; no refusal, no turn stop |
+| Loop detection | 3 (1–6) | Purely soft | One reminder at the threshold; no refusal, no turn stop |
+| Idle reminder | None (multi-window burn rate) | Purely soft | Once per continuous idle segment, reset after recovery; never blocks or stops |
 | Drift guard (forbidden paths / commands) | No threshold | Hard refusal | The call is refused outright |
 
-- **Only tools that take a file path argument can be blocked.** Running a script on the command line that edits files gets around the lock — there is no physical enforcement layer here.
-- **Members of the same session do not lock against each other.** The task graph already handles the ordering, otherwise it would deadlock itself.
+- **It is not a physical enforcement layer**: the drift guard only checks the tool calls the plugin can see (for example write / edit with a `file_path`, and shell commands that match forbidden command keywords); a script run on the command line that edits files, a different way of writing it, or an external process can get around the rules.
 - **The panel can't change the goal contract**; only the model can, via `goal_lifecycle` (`action:"declare"`) / `goal_lifecycle` (`action:"amend"`, amendments must state a reason).
 - **The panel only sees the requester's own copy**; other sessions' content never leaks into yours.
 - **Notes about temporary artifacts**: temp artifacts written inside the workspace still become outstanding items — they can only be settled once the file is gone (settling checks whether the path is still there); if you don't want to delete it, waive it (leaves a trace, can be undone). **Verification scripts in the system temp directory (`os.tmpdir()`) are not outstanding items**: newly discovered ones are not recorded, and legacy ones are auto-settled with a trace and excluded from open views so they never block close-out; notes you explicitly asked to record, temp docs in the workspace, or notes involving a workspace path are not excluded. The plugin **only records, it never deletes anything for you**.

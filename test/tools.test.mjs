@@ -2866,20 +2866,9 @@ test('★★★ t78 指纹轨迹读侧仍留档：对账入口下线后，流水
   assert.ok(after.some((item) => item.kind === 'amend'), '★ 改契约留的是 amend 那一条');
 });
 // ───────────────────────────────────────────────────────────────────────────
-// ★★★ 2026-11-26：t79 的「intent 连续未进展」两级判据（提醒 3 / 中断 5）**已整体删除**
-//   （用户拍板 A「全砍」）：判定函数与两段文案一并移除，对应用例也一并删除。
-//   旧判据 detectRepetition 的函数本体仍保留在 stuck.js（留档），但不再驱动拦截。
+// ★★★ 2026-12-19 v4：旧 stuck.js 整文件已删除（含 detectRepetition 留档函数），
+//   旧判据与对应测试一并不再保留；新增的防复活守卫见 test/injection-v4-whitelist.test.mjs。
 // ───────────────────────────────────────────────────────────────────────────
-import * as roundStuck from '../src/stuck.js';
-
-test('★★ t79 旧判据停用但本体保留：detectRepetition 仍可调用', () => {
-  assert.equal(typeof roundStuck.detectRepetition, 'function', '函数本体不许删');
-  const rep = roundStuck.detectRepetition(
-    [{ turn: 1, tools: ['write:abcd'] }, { turn: 2, tools: ['write:abcd'] }, { turn: 3, tools: ['write:abcd'] }],
-    { threshold: 3, window: 10 },
-  );
-  assert.equal(typeof rep.hit, 'boolean');
-});
 // ───────────────────────────────────────────────────────────────────────────
 // ★★★ t81：契约久未变更提醒（同一指纹连续 N 次 ack 没变 → 只提醒一次）
 //

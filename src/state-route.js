@@ -82,28 +82,9 @@ import {
     debtSeverity,
     formatDebtAge,
 } from './debts.js';
-// ★★ 2026-11-26：强制打断的三个检测器（**各自独立、各自可调**）。
-//   ★ 这里**直接 import 服务端那一份清单**（不另写一份字符串）：
-//     以后加第四种检测器，只改 src/stuck.js 一处，路由这边自动跟着变。
-import {
-    DEFAULT_STUCK_CONFIG,
-    INTERRUPT_KINDS,
-    MAX_STUCK_THRESHOLD,
-    MAX_TEXT_REPEAT_THRESHOLD,
-    MIN_STUCK_THRESHOLD,
-} from './stuck.js';
-// ★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）。
-//   ★ 这一份配置**哨兵自己**读写（src/idle-guard.js）—— 判定与节奏都在那一个文件里，
-//     不经过 index.js（少一处耦合，改档位不用动主文件）。
-//   ★ 无循环依赖：idle-guard.js → sessionlog.js →（只用 node 内置模块）。
-import {
-    IDLE_DEFAULT_RHYTHM_ID,
-    IDLE_RHYTHM_PROFILES,
-    readIdleEnabled,
-    readIdleRhythmProfile,
-    writeIdleEnabled,
-    writeIdleRhythmProfile,
-} from './idle-guard.js';
+// ★★ 2026-12-19 v4：轮次控制配置的唯一读写口是 index.js 的 `updateStuckConfig(patch)`
+//   （v2 形状 `{soft:{...}, hard:{textRepeat:{...}}}`）—— 路由只透传 `{soft?, hard?}`，
+//   合并/校验/落盘都在那一处；旧的 stuck.js / idle-guard.js 配置与空转节奏档位已退场，这里不再 import。
 
 // ════════════════════════════════════════════════════════════════════════════
 // ★★ t4：审批卡片的服务端接线（载荷带出「待拍板」+ 两种选择的写回）
@@ -181,16 +162,8 @@ export const NATIVE_SYNC_MAX_BODY_BYTES = 8 * 1024;
  *   写路由与会话开关写路由**同一套口径**（POST + 同源判定 + 严查请求体）。
  */
 export const CRITIC_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/critic-config';
-/** 轮次控制配置的**写路由**（面板「设置」子页签保存时 POST 它）。 */
+/** 轮次控制配置的**写路由**（面板「设置」子页签保存时 POST 它；请求体 = v2 部分补丁 `{soft?, hard?}`）。 */
 export const STUCK_CONFIG_ROUTE_PATH = '/api/dsh-goal-contract/stuck-config';
-/**
- * 空转哨兵「节奏档位」的路由（2026-12-06 设置页那个下拉框）。
- *
- * ★ GET = 读当前选中哪一档（面板打开设置页时读一次）。
- * ★ 写 = 走 STUCK_CONFIG_ROUTE_PATH 那个 POST（面板点「保存」时**一起**写），
- *   免得为一个小开关多发一次请求。
- */
-export const IDLE_RHYTHM_ROUTE_PATH = '/api/dsh-goal-contract/idle-rhythm';
 /**
  * 首次引导「已看过」状态的路由（2026-12-07）。
  *
@@ -1125,74 +1098,6 @@ export async function readRequestBody(req) {
  *   客户端按官方插件的写法用**相对路径** `api/dsh-goal-contract/…`（无前导斜杠）
  *   去 fetch，解析出来正好是 `dsh-app://app/api/dsh-goal-contract/…`。
  */
-/**
- * ★★ t52：写锁状态（面板要显示「谁持有哪把锁 / 谁在排队」）。
- *
- * ★ 局限如实说：只有 write / edit 这类带 file_path 的工具会被拦；
- *   在 bash / pwsh 里跑脚本改文件绕得过锁（没有物理强制层）。
- */
-export const LOCKS_ROUTE_PATH = '/api/dsh-goal-contract/locks';
-
-/**
- * ★★ t52：锁状态路由的 payload（纯函数，方便用例直接断言）。
- *
- * @param {any} store 锁仓（`createLockStore()` 的产物）。
- * @param {(store: any) => {holds: object[], pending: object[], shellBypassNote: string}} readStatus 读状态（tools.js 的 lockStatus）。
- * @returns {{ok: boolean, holds: object[], pending: object[], shellBypassNote: string}} 面板数据。
- */
-export function buildLocksPayload(store, readStatus) {
-    if (typeof readStatus !== 'function') {
-        // ★★ t54：没注册读取器时也**必须给全字段**（面板读 `.activeHolds` 不许拿到 undefined）。
-        return {
-            ok: true, activeHolds: [], waiting: [], holds: [], pending: [],
-            sweepCount: 0, sweepReleased: 0, shellBypassNote: '',
-        };
-    }
-    const status = readStatus(store) ?? {};
-    const holds = Array.isArray(status.holds) ? status.holds : [];
-    const pending = Array.isArray(status.pending) ? status.pending : [];
-    return {
-        ok: true,
-        // ★★ t53：面板/路由统一用这两个名字（`activeHolds` / `waiting`），
-        //   旧名字保留是为了 t52 已写好的字段不丢。
-        activeHolds: holds,
-        waiting: pending,
-        holds,
-        pending,
-        // ★★ t54：把安全阀的运行读数一起透出去（面板能看、用例能断言它不是死代码）。
-        sweepCount: Number.isFinite(Number(status.sweepCount)) ? Number(status.sweepCount) : 0,
-        sweepReleased: Number.isFinite(Number(status.sweepReleased)) ? Number(status.sweepReleased) : 0,
-        shellBypassNote: typeof status.shellBypassNote === 'string' ? status.shellBypassNote : '',
-    };
-}
-
-/**
- * ★★ t54：谁把「锁状态读取器」装进来（`index.js` 在 apply 时调一次）。
- *
- * ★ 为什么要这么绕：路由分发链在**本文件**，而锁仓活在 `index.js` 里（进程内）；
- *   用一次注册把读取器递进来，比让两个文件互相 import 干净。
- */
-let locksReader = null;
-
-/**
- * ★★ t54：注册锁状态读取器（返回 `{ holds, pending, shellBypassNote, sweepCount… }`）。
- *
- * @param {Function|null} reader 读取器。
- * @returns {void}
- */
-export function setLocksReader(reader) {
-    locksReader = typeof reader === 'function' ? reader : null;
-}
-
-/**
- * ★★ t54：取一次锁状态 payload（面板与用例都走这里，口径唯一）。
- *
- * @returns {{ok: boolean, activeHolds: object[], waiting: object[], holds: object[], pending: object[], shellBypassNote: string}} payload。
- */
-export function readLocksPayload() {
-    return buildLocksPayload(null, locksReader);
-}
-
 export const STATE_ROUTE_PREFIX = '/api/dsh-goal-contract';
 
 // ★★ 2026-11-29：接宿主自己的「请求闸」。
@@ -2939,62 +2844,6 @@ export function buildGoalStatus(input) {
 }
 
 /**
- * 解析面板送来的「强制打断」三个检测器（**逐项校验：非法的就忽略那一项**）。
- *
- * ★ 口径（与其它字段同一套「没送就沿用现值」）：
- *   · `enabled`：**只认布尔**（`'false'` / `0` / `null` 一律不算）；
- *   · `max`：**必须是 1~10 的整数**（超范围 / 小数 / 空串 → 忽略这一项，沿用现值）；
- *   · 面板**没送**某个检测器 → 沿用当前值（当前值也没有 → 用默认值 6 / 3 / 6）；
- *   · **绝不抛错**：整个 `interrupt` 不是对象 → 三个检测器全部沿用现值。
- *
- * ★ 为什么**返回三个**检测器（而不是只返回面板送来的那几个）：
- *   存下去的是**整份** interrupt —— 少一个键就等于把那一项悄悄清空
- *   （用户配的「循环检测 5 次」会被一次无关的保存抹成默认）。
- *
- * @param {unknown} rawInterrupt 面板送来的 `interrupt` 值。
- * @param {unknown} currentInterrupt 当前生效的 `interrupt` 值（可为 null）。
- * @returns {{ [key: string]: { enabled: boolean, max: number } }} 三个检测器的生效值。
- */
-export function parseInterruptPatch(rawInterrupt, currentInterrupt = null) {
-    const defaults = DEFAULT_STUCK_CONFIG.interrupt;
-    const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-    const raw = isPlainObject(rawInterrupt) ? rawInterrupt : {};
-    const current = isPlainObject(currentInterrupt) ? currentInterrupt : {};
-    const out = {};
-    for (const kind of INTERRUPT_KINDS) {
-        const def = defaults[kind] ?? { enabled: true, max: 1 };
-        const currentOne = isPlainObject(current[kind]) ? current[kind] : {};
-        const rawOne = isPlainObject(raw[kind]) ? raw[kind] : null;
-        // ★ 基准 = 当前值（当前值也没有 → 用默认值）。
-        const currentEnabled = currentOne.enabled === undefined ? def.enabled !== false : currentOne.enabled !== false;
-        const currentMax = Number(currentOne.max);
-        // ★ 2026-11-28：上限**按 kind 取** —— 文本重复走 MAX_TEXT_REPEAT_THRESHOLD(100)，
-        //   其余两类仍走 MAX_STUCK_THRESHOLD(10)（照抄 src/stuck.js 的写法，两边口径一致）。
-        //   ★ 漏了这条分支的后果：界面下拉能选 15/50/75/100，存进去却被钳掉回落默认值
-        //     （改了等于没改 —— 界面选对了、存进去是错的）。
-        const upper = kind === 'textRepeat' ? MAX_TEXT_REPEAT_THRESHOLD : MAX_STUCK_THRESHOLD;
-        const baseMax = Number.isInteger(currentMax)
-            && currentMax >= MIN_STUCK_THRESHOLD && currentMax <= upper
-            ? currentMax
-            : Number(def.max);
-        const next = { enabled: currentEnabled, max: baseMax };
-        if (rawOne !== null) {
-            // ★ 面板送了的这一项才覆盖；**非法的忽略这一项**（不报错、不影响别的检测器）。
-            if (typeof rawOne.enabled === 'boolean') next.enabled = rawOne.enabled;
-            const rawMax = typeof rawOne.max === 'number'
-                ? rawOne.max
-                : (typeof rawOne.max === 'string' && rawOne.max.trim() !== '' ? Number(rawOne.max) : NaN);
-            if (Number.isInteger(rawMax)
-                && rawMax >= MIN_STUCK_THRESHOLD && rawMax <= upper) {
-                next.max = rawMax;
-            }
-        }
-        out[kind] = next;
-    }
-    return out;
-}
-
-/**
  * 取「待答问题」的标题（面板/摘要用）。
  *
  * ★ 规则与 src/projection.js 的 `pendingTitleOf` **逐字一致**：
@@ -4113,25 +3962,6 @@ export function createStateRouteHandler({
             }
         }
 
-        // ── ★★ t54 写锁状态路由：GET（只读）────────────────────────────────
-        //   面板要显示「谁持有哪把锁 / 谁在排队」。数据来源是 index.js 注册进来的读取器；
-        //   没注册时返回空数组（**不编数据**）。
-        if (pathname === LOCKS_ROUTE_PATH) {
-            if (!isSameOriginRequest(req)) {
-                logger?.debug?.('[dsh-goal-contract] 写锁状态路由拒绝：非同源请求');
-                res.statusCode = 403;
-                return res.end(JSON.stringify({ ok: false, error: 'cross-origin' }));
-            }
-            try {
-                res.statusCode = 200;
-                return res.end(JSON.stringify(readLocksPayload()));
-            } catch (error) {
-                logger?.warn?.(`[dsh-goal-contract] 读写锁状态失败: ${error?.message ?? error}`);
-                res.statusCode = 500;
-                return res.end(JSON.stringify({ ok: false, error: 'locks-unavailable' }));
-            }
-        }
-
         // ── 欠账路由：GET（全局读） / POST（写回） ─────────────────────────
         //   GET  → 所有会话的欠账（左侧栏那页用；已清的不由服务端过滤，
         //           由面板自己决定显示哪些 —— 同一份数据两处用，口径一致）。
@@ -4280,48 +4110,13 @@ export function createStateRouteHandler({
             }
         }
 
-        // ── 读取路由：GET /api/dsh-goal-contract/idle-rhythm ────────────────────
-        //   空转哨兵的「节奏档位」当前选中哪一档（设置页那个下拉框）。
-        //   ★ 与轮次控制那套配置**分开存**：这一份在空转哨兵自己的文件里
-        //     （src/idle-guard.js 读写）⇒ 哨兵读的就是同一个文件，改了立刻生效。
-        //   ★ 选项清单也由这里发（服务端是唯一出处）⇒ 界面与真实档位不可能对不上。
-        if (pathname === IDLE_RHYTHM_ROUTE_PATH) {
-            const method = String(req?.method ?? 'GET').toUpperCase();
-            if (method !== 'GET') {
-                res.statusCode = 405;
-                res.setHeader?.('Allow', 'GET');
-                return res.end(JSON.stringify({ ok: false, error: 'method-not-allowed' }));
-            }
-            const options = IDLE_RHYTHM_PROFILES.map((one) => ({ id: one.id, label: one.label }));
-            try {
-                const current = readIdleRhythmProfile();
-                res.statusCode = 200;
-                return res.end(JSON.stringify({
-                    ok: true,
-                    rhythm: current.id,
-                    defaultRhythm: IDLE_DEFAULT_RHYTHM_ID,
-                    // ★ 空转拦截「自己的开关」当前开不开（默认开；读不到也是开 ⇒ fail-open）。
-                    enabled: readIdleEnabled(),
-                    options,
-                }));
-            } catch (error) {
-                // ★ 读不到 ⇒ 回默认档（fail-open：面板照样能用，不挡用户）。
-                logger?.warn?.(`[dsh-goal-contract] 读空转哨兵节奏失败（回落默认档）: ${error?.message ?? error}`);
-                res.statusCode = 200;
-                return res.end(JSON.stringify({
-                    ok: false,
-                    rhythm: IDLE_DEFAULT_RHYTHM_ID,
-                    defaultRhythm: IDLE_DEFAULT_RHYTHM_ID,
-                    enabled: readIdleEnabled(),
-                    options,
-                }));
-            }
-        }
-
         // ── 写入路由：POST /api/dsh-goal-contract/stuck-config ────────────────
-        //   ★ 2026-11-07：轮次控制的两个参数（连续几轮算卡住 / 卡住后做什么）
-        //     原来只有 Config schema、面板没有 UI，用户在插件里改不到。
-        //     口径与二审写路由**完全一致**（POST + 同源判定 + 严查请求体）。
+        //   2026-12-19 v4：请求体 = v2 「轮次控制」配置的**部分补丁**：
+        //     `{soft?:{toolFail/loop/textRepeat/idle}, hard?:{textRepeat}}`
+        //   （见 docs/plans/2026-12-19-injection-v4-merge.md §4.3 / §4.4）。
+        //   ★ 这里只把出现的 `soft` / `hard`（对象）原样交给 updateStuckConfig ——
+        //     合并（省略字段沿用当前值）→ 校验（非法整次拒绝）→ 落盘 → 换内存都在 index 里做。
+        //   ★ 旧键（enabled / interrupt / idleRhythm / idleEnabled 等）一律忽略、不做双读。
         if (pathname === STUCK_CONFIG_ROUTE_PATH) {
             const method = String(req?.method ?? 'GET').toUpperCase();
             if (method !== 'POST') {
@@ -4346,93 +4141,32 @@ export function createStateRouteHandler({
                 res.statusCode = 503;
                 return res.end(JSON.stringify({ ok: false, error: 'stuck-config-unavailable' }));
             }
+            const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+            if (!isPlainObject(parsedBody)) {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({ ok: false, error: 'stuck-config-rejected' }));
+            }
+            // `soft` / `hard` 出现了就必须是对象（形状不合法 ⇒ 400，不静默吞）。
+            if (parsedBody.soft !== undefined && !isPlainObject(parsedBody.soft)) {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({ ok: false, error: 'stuck-config-rejected' }));
+            }
+            if (parsedBody.hard !== undefined && !isPlainObject(parsedBody.hard)) {
+                res.statusCode = 400;
+                return res.end(JSON.stringify({ ok: false, error: 'stuck-config-rejected' }));
+            }
+            const patch = {};
+            if (parsedBody.soft !== undefined) patch.soft = parsedBody.soft;
+            if (parsedBody.hard !== undefined) patch.hard = parsedBody.hard;
             try {
-                // ★★ 2026-11-07：**这一层最容易漏** —— 面板传了、保存函数也支持，
-                //   但路由不转发，字段就凭空消失（今天第三次栽在这里）。
-                //   改成「**有值才传**」：缺字段会让保存函数沿用当前值，而不是被 NaN / 空串覆盖。
-                const patch = {};
-                if (typeof parsedBody?.enabled === 'boolean') patch.enabled = parsedBody.enabled;
-                if (Number.isFinite(Number(parsedBody?.threshold))) {
-                    patch.threshold = Number(parsedBody.threshold);
-                }
-                if (typeof parsedBody?.action === 'string') patch.action = parsedBody.action;
-                if (Number.isFinite(Number(parsedBody?.sameTurnMax))) {
-                    patch.sameTurnMax = Number(parsedBody.sameTurnMax);
-                }
-                if (typeof parsedBody?.sameTurnAction === 'string') {
-                    patch.sameTurnAction = parsedBody.sameTurnAction;
-                }
-                // ★★ 2026-11-26：轮次控制 · 软提示的阈值（**只提醒，不拦**）。
-                //   形状与配置 schema 一致：`{shortfall:{threshold:N}}`。
-                //   面板不传这一项 → 服务端沿用现值（与其它字段同一口径）。
-                const rawShortfall = parsedBody?.shortfall;
-                if (rawShortfall && typeof rawShortfall === 'object' && !Array.isArray(rawShortfall)) {
-                    const shortfallThreshold = Number(rawShortfall.threshold);
-                    if (Number.isInteger(shortfallThreshold)) {
-                        patch.shortfallThreshold = shortfallThreshold;
-                    }
-                }
-                // ★★ 2026-11-26：强制打断的三个检测器（**各自独立、各自可调**）。
-                //   形状与配置 schema 一致：`{interrupt:{toolFail:{enabled,max}, ...}}`。
-                //   ★ 逐项校验：**非法的项直接忽略**（不报错、不整包丢弃）——
-                //     面板没送的检测器**沿用当前值**（与其它字段同一口径）。
-                if (parsedBody?.interrupt !== undefined && parsedBody?.interrupt !== null) {
-                    patch.interrupt = parseInterruptPatch(parsedBody.interrupt, loadStuck()?.interrupt);
-                }
-                // ★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）。
-                //   ★ 这一份**不走 updateStuckConfig**（那是轮次控制的配置）——
-                //     它落在空转哨兵自己的文件里（src/idle-guard.js 读写），
-                //     哨兵读的就是同一个文件 ⇒ 改了立刻生效。
-                //   ★ 「有值才传」：面板没送这一项 ⇒ 不动它（沿用现值）。
-                //   ★ 非法值**直接 400**：宁可报错，也不悄悄换成别的档位
-                //     （悄悄换 = 用户以为改了、其实没改）。
-                const rawRhythm = typeof parsedBody?.idleRhythm === 'string'
-                    ? parsedBody.idleRhythm.trim()
-                    : '';
-                if (rawRhythm !== '' && !IDLE_RHYTHM_PROFILES.some((one) => one.id === rawRhythm)) {
-                    res.statusCode = 400;
-                    return res.end(JSON.stringify({ ok: false, error: 'idle-rhythm-rejected' }));
-                }
-                // ★★ 2026-12-06：空转拦截「自己的开关」（设置页那一行的勾选框）。
-                //   **有值才传**：面板没送这一项 ⇒ 不动它（沿用现值，与其它字段同一口径）。
-                //   值只有 true / false 两种 ⇒ 不做「非法值兜底」（勾选框不可能给别的）。
-                const rawIdleEnabled = typeof parsedBody?.idleEnabled === 'boolean'
-                    ? parsedBody.idleEnabled
-                    : null;
                 const next = updateStuckConfig(patch);
                 if (!next || typeof next !== 'object') {
-                    // 值不合法（threshold 不是 1~10 的整数 / action 不在三选一里）。
+                    // 值不合法（阈值越界 / 类型不对等）⇒ 整次写入被拒。
                     res.statusCode = 400;
                     return res.end(JSON.stringify({ ok: false, error: 'stuck-config-rejected' }));
                 }
-                // ★ 写空转哨兵的节奏档位（**先落盘、再改内存** ⇒ 哨兵下一轮判定就用新节奏）。
-                //   ★ **刻意不传 stateDir**：这一份固定放在插件的**默认**状态目录，
-                //     因为哨兵自己读它（哨兵拿不到组合层自定义的 stateDir）。
-                if (rawRhythm !== '') {
-                    const written = writeIdleRhythmProfile(rawRhythm, { logger });
-                    if (written === null) {
-                        res.statusCode = 500;
-                        return res.end(JSON.stringify({ ok: false, error: 'idle-rhythm-write-failed' }));
-                    }
-                }
-                // ★ 写「空转拦截开不开」（勾选框）：**先落盘、再改内存** ⇒ 哨兵下一轮就用新的。
-                //   ★ 与节奏**同一个文件**（idle-rhythm.json）⇒ 两个字段一次写齐，互不覆盖。
-                if (rawIdleEnabled !== null) {
-                    const writtenEnabled = writeIdleEnabled(rawIdleEnabled, { logger });
-                    if (writtenEnabled === null) {
-                        res.statusCode = 500;
-                        return res.end(JSON.stringify({ ok: false, error: 'idle-enabled-write-failed' }));
-                    }
-                }
                 res.statusCode = 200;
-                return res.end(JSON.stringify({
-                    ok: true,
-                    stuck: { ...next },
-                    // ★ 回当前生效的节奏档位（面板拿它确认「真的写进去了」）。
-                    idleRhythm: readIdleRhythmProfile().id,
-                    // ★ 回当前生效的「空转拦截开不开」（同上：确认「真的写进去了」）。
-                    idleEnabled: readIdleEnabled(),
-                }));
+                return res.end(JSON.stringify({ ok: true, stuck: { ...next } }));
             } catch (error) {
                 logger?.warn?.(
                     `[dsh-goal-contract] 轮次控制配置写入失败: ${error?.message ?? error}`,

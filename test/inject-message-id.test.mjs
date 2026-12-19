@@ -48,7 +48,10 @@ test('源码里每条注入通道都收敛到 helper', () => {
         appends.length,
         '每条注入通道都必须走 injectedSessionMessage（helper 定义 1 处 + 注入点 N 处 = 追加点 N 处）',
     );
-    assert.ok(calls.length >= 4, '至少要有：helper 定义 + 三条注入通道（首句引导 / 汇报格式提醒 / 开工前简报）');
+    // ★ 2026-12-19 v4：旧「首句引导 / 汇报格式提醒 / 开工前简报」三条固定注入通道已删；
+    //   活着的注入通道（injectWithAudit 统一出口 + 残余直注）数量从源码实数，不写死旧数字。
+    assert.ok(calls.length >= 2, '至少要有 helper 定义 + 注入通道（当前实数 ' + calls.length + ' 处）');
+    assert.ok(appends.length >= 1, '仍要有真实的注入追加点（当前实数 ' + appends.length + ' 处）');
     assert.ok(source.includes('id: randomUUID()'), 'helper 里必须用 randomUUID 生成 id');
     assert.ok(/import \{[^}]*randomUUID[^}]*\} from 'node:crypto'/.test(source), '必须从 node:crypto 导入 randomUUID');
 });
