@@ -528,6 +528,47 @@ test('★★ 「明确无需处理」在采集时就地判定（原文过了这�
     assert.equal(hasNoActionDeclaration('我这就改'), false);
 });
 
+test('★★ 「明确无需处理」英文短语：大小写不敏感、词边界、有问号仍不算无需处理', () => {
+    for (const yes of [
+        'No action needed.',
+        'No action is needed.',
+        'NOTHING TO DO here.',
+        'No changes needed.',
+        'No changes are needed for the export report.',
+        'no change required',
+        'No further action required.',
+        'For your information, the export report is ready.',
+        'FYI: export report updated.',
+        'Just an FYI.',
+        'No follow-up needed.',
+        'No follow up needed.',
+        'No response needed.',
+        'This is informational only.',
+        'Not actionable.',
+    ]) {
+        assert.equal(hasNoActionDeclaration(yes), true, `★ 英文无需处理应命中：${yes}`);
+    }
+    for (const no of [
+        'No action needed?',
+        'FYI, is the export report ready?',
+        'FYI, could you check the export report?',
+        'No changes needed. Are you sure?',
+        'Nothing to do with the export report.',
+        'The export report needs fixes.',
+        'No action neededness.',
+        'No changes neededness.',
+    ]) {
+        assert.equal(hasNoActionDeclaration(no), false, `★ 英文反例/问句不许命中：${no}`);
+    }
+    // 采集时就地判定也认英文。
+    const turn = createTurnActivity({ sessionId: 's1', turnId: '3', at: 1 });
+    applyAssistantText(turn, { text: 'FYI: no action needed for the export report.', at: 2 });
+    assert.equal(turn.bodyNoAction, true, '英文「无需处理」在采集时也要记成 bodyNoAction');
+    const asked = createTurnActivity({ sessionId: 's1', turnId: '4', at: 1 });
+    applyAssistantText(asked, { text: 'FYI, do you want me to change the target?', at: 2 });
+    assert.equal(asked.bodyNoAction, false, '英文问句不算无需处理');
+});
+
 test('★★ 形状不认识的事件不许抛（宁可漏，不弄崩回合）', () => {
     const collector = createActivityCollector({ now: () => 1 });
     assert.equal(collector.onPreStep(null), null);

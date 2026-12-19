@@ -318,9 +318,17 @@ test('重算 idle-audit：差异条目必须有 sessionId/at/old/new/reason', ()
     }
 });
 
-test('重算 idle-audit：回放主动关掉「连续自说自话」（不猜 userInput）', () => {
-    assert.equal(REPLAY_IDLE_OPTIONS.selfTalkMin, Number.POSITIVE_INFINITY, '这条判据在回放里必须关掉');
-    // 造 5 轮「没有用户输入也没有正文」的行：如果没关，层3-③ 会命中
+test('重算 idle-audit：回放参数不再覆盖已删除的层3 判据（无效 selfTalkMin 键不存在，选项为空冻结对象）', () => {
+    // ★★ 2026-12-19（t24/t25）：空转内核的层3 证据式重复已整条删除；REPLAY_IDLE_OPTIONS 里
+    //   原来那个用于关闭「连续自说自话」的选项已不再被内核消费 ⇒ 无效键已删除，对象保持为空。
+    assert.equal(Object.isFrozen(REPLAY_IDLE_OPTIONS), true, '回放选项仍应是冻结对象');
+    assert.equal(
+        Object.prototype.hasOwnProperty.call(REPLAY_IDLE_OPTIONS, 'selfTalkMin'),
+        false,
+        '空转内核已删层3：无效的 selfTalkMin 选项必须不存在',
+    );
+    assert.deepEqual(Object.keys(REPLAY_IDLE_OPTIONS), [], '回放不再覆盖任何判定阈值（空对象）');
+    // 造 5 轮「没有用户输入也没有正文」的行：旧层3-③ 已删除，回放不再产出「自说自话」差异。
     const rows = [];
     for (let i = 0; i < 5; i += 1) {
         rows.push(auditRow({
@@ -329,7 +337,7 @@ test('重算 idle-audit：回放主动关掉「连续自说自话」（不猜 us
         }));
     }
     const result = replayIdleAudit(rows);
-    assert.equal(result.diffs.length, 0, '层3-③ 关掉后，5 轮不该产出「自说自话」差异');
+    assert.equal(result.diffs.length, 0, '旧层3 已删除，5 轮不该产出「自说自话」差异');
 });
 
 test('重算 idle-audit：老引擎关掉的行不参与比较', () => {

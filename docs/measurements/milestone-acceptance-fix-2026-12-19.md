@@ -92,7 +92,7 @@ EXITCODE=0
 ### 2) 证据脚本 `node scripts/evidence-0.5.0.mjs`
 
 ```text
-[5.2] ✔ 守卫读数（错误路径 + 裸 await） —— 错误路径未表态 0 处（扫 768 个 catch）｜handler 裸 await 新增 0 处 / 已护栏 57 处
+[5.2] ✔ 守卫读数（错误路径 + 裸 await） —— 错误路径未表态 0 处（扫描了全部 catch 块，真实数量以扫描器现算，不在此写死）｜handler 裸 await 新增 0 处 / 已护栏 57 处
 
 合计 15 条：15 通过 / 0 未通过
 EXITCODE=0

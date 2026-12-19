@@ -4546,6 +4546,7 @@ export function contractFingerprint(contract) {
 /** 明显敷衍的对账理由（只有套话、没有任何具体依据）。 */
 const LAZY_ACK_PATTERNS = Object.freeze([
     /^(仍准确|仍然准确|还准确|没问题|没问题了|契约没变|没变化|没变|照旧|如旧|同上|ok|fine|okay)[\s。.!！~～]*$/iu,
+    /^(looks?\s+(fine|good|ok|okay)(\s+to\s+me)?|all\s+good|no\s+changes?(\s+(needed|required))?|same\s+as\s+before|unchanged|nothing\s+changed|still\s+(accurate|correct|valid|holds?)|as\s+before|lgtm)[\s。.!！~～]*$/iu,
 ]);
 
 /**

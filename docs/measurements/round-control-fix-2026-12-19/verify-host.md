@@ -194,6 +194,7 @@
 
 1. **未能在真机上抓到一次真实的审批拒绝 / 取消 result 形状。** 本机隔离 headless profile 没有审批通道（`authorization` 在 headless bundle 里是 disabled，也没有审批 UI），无法让宿主真的走一次 `ask → rejected/cancelled`。替代证据：读宿主打包源码 `app.asar/dsh/node_modules/@deepseek-ai/dsh-tools/src/pipeline.ts` —— `approvalDenial(reason, code)` 返回 `{kind:'deny', reason, info:{name:'ApprovalError', code:'APPROVAL_REJECTED'|'APPROVAL_CANCELLED'|'APPROVAL_UNAVAILABLE'}}`，`toolErrorResult` 包成 `{content:[{type:'text',text:`Error: ${message}`}], isError:true, error:{message, info}}`；插件的结构化分支与三条英文兜底模式与之逐条吻合。**该分支在本机只做到"源码级 + ②回放"验证，没有真机抓取**。
 2. **C4（3 次真失败）在两版里都只到 `layer=0`**：本轮 C4/C4b 的配方没有触发空转层3（层3 需要更长的窗口/证据组合，见 `idle-v2.js` 的 `IDLE_V2_REPEAT_ERROR_MIN`/`IDLE_V2_LONG_WINDOW_ROUNDS`）。已用 C4b 证明**真失败仍被记成 `ok=false` + 报错签名**，即"失败定义没被放宽"这一要点成立；层3 对真失败的**触发**未在本轮单独复现（t3/t16 的单测已覆盖）。
+   > ★ 注记（2026-12-19）：`IDLE_V2_REPEAT_ERROR_MIN` 所属的“空转层3 证据式重复”已在 2026-12-19《提醒与双语关键词》方案中删除（连同 4/3/3/6 阈值一起移除）；本条为当时的历史实测记录，仅保留原始受限说明，不代表现行实现。
 3. **C3（正文含 `[exit code: 1]` 的日志）在基线与修复版都是 `ok=true`**：这一条**基线本来就合格**，本轮没有观察到"修复前失败、修复后成功"的差别，如实记录。
 4. **E3（旧计数器退场）在基线侧同样没有命中旧文案**：本轮探针走的是 `tools/pre-execute` + 漂移守卫这两条路径，基线 0.5.4 在这两条路径上也没有产出旧「【连续失败拦截】」文案；"旧计数器已整体退场"的全仓结论由仓库内守卫测试给出（`src` 内旧名 0 命中，t3/t6 记录）。
 5. **用户桌面宿主仍未加载修复版**（见 §1 末尾）：本轮是验证任务，未改用户 profile / 主检出。

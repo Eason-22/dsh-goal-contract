@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+    MILESTONE_COMPLETION_EN_MARKERS,
     MILESTONE_COMPLETION_MARKERS,
     MILESTONE_FAILED_REMINDER_HEADLINE,
     MILESTONE_FAILED_REMINDER_TEXT,
@@ -30,6 +31,7 @@ import {
     MILESTONE_REMINDER_STATE_FILE,
     MILESTONE_REMINDER_STATE_VERSION,
     MILESTONE_REMINDER_TEXT,
+    MILESTONE_SENTENCE_EXCLUDE_EN_WORDS,
     MILESTONE_SENTENCE_EXCLUDE_WORDS,
     collectPendingMilestoneItems,
     contentCluesOf,
@@ -40,6 +42,7 @@ import {
     milestoneReminderText,
     normalizeMilestoneReminderState,
 } from '../src/milestone-reminder.js';
+import { stripCueStopWords } from '../src/rules.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..');
@@ -128,10 +131,21 @@ test('常量：类名 / 冷却阈值 / 状态文件名与版本 2 / 抬头与两
     assert.equal(MILESTONE_FAILED_REMINDER_TEXT.includes(OLD_HARD_ASSERTION), false);
     assert.ok(MILESTONE_COMPLETION_MARKERS.includes('已完成'));
     assert.ok(MILESTONE_COMPLETION_MARKERS.includes('上线成功'));
+    assert.ok(MILESTONE_COMPLETION_MARKERS.includes('验收通过'), '★ 中文完成词新增「验收通过」');
     assert.ok(MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('还没'));
     assert.ok(MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('接下来'));
+    assert.ok(MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('未验收通过'), '★ 中文否定词新增「未验收通过」防反转');
+    assert.ok(MILESTONE_COMPLETION_EN_MARKERS.includes('done'));
+    assert.ok(MILESTONE_COMPLETION_EN_MARKERS.includes('all tests pass'));
+    assert.ok(MILESTONE_COMPLETION_EN_MARKERS.includes('acceptance passed'));
+    assert.ok(MILESTONE_COMPLETION_EN_MARKERS.includes('validated'));
+    assert.ok(MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.includes('not'));
+    assert.ok(MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.includes('still need'));
     assert.ok(MILESTONE_GENERIC_CLUES.includes('测试'));
     assert.ok(MILESTONE_GENERIC_CLUES.includes('全绿'));
+    for (const generic of ['all', 'finished', 'completed', 'ready', 'checks']) {
+        assert.ok(MILESTONE_GENERIC_CLUES.includes(generic), `★ 英文泛词 ${generic} 应进泛词表`);
+    }
 });
 
 test('旧设计清理：MAX_ITEMS / TITLE_MAX / 截断与拼接函数 / 分数排序 / 旧硬断言在全仓 0 残留', () => {
@@ -221,6 +235,134 @@ test('extractCompletionSentences：否定 / 失败 / 待办 / 计划 / 将来整
     }
 });
 
+test('extractCompletionSentences：中文「验收通过」命中，「未验收通过」「验收还没通过」不命中', () => {
+    assert.deepEqual(extractCompletionSentences('验收通过：里程碑更新提醒接入统一注入出口。'), ['验收通过：里程碑更新提醒接入统一注入出口。']);
+    assert.deepEqual(extractCompletionSentences('未验收通过：里程碑更新提醒接入统一注入出口。'), [], '★ 未验收通过不得被当成验收通过');
+    assert.deepEqual(extractCompletionSentences('验收还没通过：里程碑更新提醒接入统一注入出口。'), []);
+    assert.deepEqual(extractCompletionSentences('里程碑更新提醒的验收未通过。'), []);
+});
+
+test('extractCompletionSentences：英文完成句 / 验收通过自然表达命中（大小写不敏感、词边界）', () => {
+    const positives = [
+        'Done.',
+        'DONE: export report updated.',
+        'The export report is completed.',
+        'We finished the export report.',
+        'The export report was implemented.',
+        'The export report is fixed.',
+        'The export report is resolved.',
+        'All tests pass.',
+        'The tests passed.',
+        'ALL TESTS PASSED.',
+        'The export report is verified.',
+        'The export report was merged.',
+        'The export report has been released.',
+        'The export report was shipped.',
+        'The export report was deployed.',
+        'The export report was delivered.',
+        'The export report landed.',
+        'Acceptance passed.',
+        'Acceptance check passed.',
+        'Acceptance checks passed.',
+        'Acceptance criteria passed.',
+        'Acceptance tests passed.',
+        'Validation passed.',
+        'The export report was validated.',
+        'The acceptance criteria have been met.',
+        'Validation succeeded for the export report.',
+    ];
+    for (const one of positives) {
+        assert.deepEqual(extractCompletionSentences(one), [one], `★ 英文完成句应命中：${one}`);
+    }
+    // 英文词表内每一条都要能命中（按词边界、大小写不敏感）。
+    for (const marker of MILESTONE_COMPLETION_EN_MARKERS) {
+        const sentence = `The export report: ${marker}.`;
+        assert.deepEqual(extractCompletionSentences(sentence), [sentence], `★ 英文完成表达「${marker}」应被认作明确完成句`);
+        const upper = `The export report: ${marker.toUpperCase()}.`;
+        assert.deepEqual(extractCompletionSentences(upper), [upper], `★ 英文大写「${marker.toUpperCase()}」也要命中`);
+    }
+});
+
+test('extractCompletionSentences：英文否定 / 未完成 / 计划 / 问句 / 词边界子串不命中', () => {
+    const negatives = [
+        'The tests have not passed yet.',
+        'The export report is not done.',
+        'The export report is not fixed.',
+        'The export report is not completed.',
+        "The export report isn't finished.",
+        "The export report hasn't been merged.",
+        'The export report was never merged.',
+        'The export report was not validated.',
+        'The export report still has not landed.',
+        'I will fix the export report next.',
+        'We plan to release the export report once tests pass.',
+        'The export report will be deployed tomorrow.',
+        'The export report is going to be shipped.',
+        'Maybe the export report is done.',
+        'Hopefully all tests pass.',
+        'If all tests pass, we are done.',
+        'The export report is done but still needs work.',
+        'We still need to fix the export report.',
+        'The export report is still broken.',
+        'The tests failed even though the report is done.',
+        'The export report is pending review.',
+        'TODO: finish the export report.',
+        'The export report must be validated.',
+        'The export report should be merged.',
+        'The export report is still in progress.',
+        'Not done yet.',
+        // 词边界：unfinished / redone / undone 不能命中 finished / done。
+        'The export report is unfinished.',
+        'The export report is incomplete.',
+        'The export report was redone.',
+        'The export report is undone.',
+        // 问句：句末问号或句首助动词 / 疑问词（即使缺问号）。
+        'Has the export report been deployed?',
+        'Is the export report done?',
+        'All tests passed?',
+        'Should I say it is done.',
+        'Which tests passed.',
+        'Did all tests pass.',
+        'Would the export report be merged.',
+    ];
+    for (const one of negatives) {
+        assert.deepEqual(extractCompletionSentences(one), [], `★ 英文反例不许命中：${one}`);
+    }
+});
+
+test('英文切句：按英文句号切句，不误切 v1.2 / e.g. / Node.js / 缩写', () => {
+    assert.deepEqual(extractCompletionSentences('First step. All tests passed. Next step.'), ['All tests passed.']);
+    assert.deepEqual(extractCompletionSentences('Release v1.2 is done. Please review.'), ['Release v1.2 is done.']);
+    assert.deepEqual(extractCompletionSentences('Version v1.2. All tests passed.'), ['All tests passed.']);
+    assert.deepEqual(
+        extractCompletionSentences('The Node.js export report is done. Then stop.'),
+        ['The Node.js export report is done.'],
+        '★ Node.js 的句点不切句',
+    );
+    assert.deepEqual(
+        extractCompletionSentences('Done, e.g. All tests passed.'),
+        ['Done, e.g. All tests passed.'],
+        '★ e.g. 的句点不切句（整段保留为一句）',
+    );
+    assert.deepEqual(
+        extractCompletionSentences('The docs were updated, i.e. Acceptance passed.'),
+        ['The docs were updated, i.e. Acceptance passed.'],
+        '★ i.e. 的句点不切句',
+    );
+    assert.deepEqual(
+        extractCompletionSentences('已完成：export report。The acceptance checks passed.'),
+        ['已完成：export report。', 'The acceptance checks passed.'],
+        '★ 中英混排按两种句末标点各切各的',
+    );
+    assert.deepEqual(
+        extractCompletionSentences('Only docs. Nothing else here.\nAll tests passed.'),
+        ['All tests passed.'],
+        '★ 换行与英文句号都切',
+    );
+    assert.deepEqual(extractCompletionSentences('See dist/client.js. The export report is done.'), ['The export report is done.']);
+    assert.deepEqual(extractCompletionSentences('See dist/client.js. It is not done.'), [], '★ 文件路径的句点不切句，也不误判');
+});
+
 // ── 共有实词线索 ─────────────────────────────────────────────────────────────
 
 test('contentCluesOf：泛词被剔除；话题词 / 拉丁 / 中文二元去重并保序；虚字二元丢弃', () => {
@@ -246,6 +388,53 @@ test('contentCluesOf：泛词被剔除；话题词 / 拉丁 / 中文二元去重
     const dup = contentCluesOf('面板面板面板');
     assert.equal(new Set(dup).size, dup.length, '★ 无重复线索');
     assert.equal(dup[0], '面板');
+});
+
+test('contentCluesOf：英文停用词与泛词不作线索（大小写不敏感）；The/this 不凑线索；中文二元线索不变', () => {
+    const clues = contentCluesOf('The export report is done and all tests passed.');
+    assert.ok(clues.includes('export'), '★ 英文实词保留');
+    assert.ok(clues.includes('report'), '★ 英文实词保留');
+    for (const stop of ['the', 'is', 'and', 'to', 'all', 'done', 'tests', 'passed', 'finished', 'completed', 'ready', 'checks']) {
+        assert.equal(clues.includes(stop), false, `★ 英文停用词/泛词「${stop}」不许作线索`);
+    }
+    const upper = contentCluesOf('THE Export REPORT IS DONE');
+    assert.ok(upper.includes('export'));
+    assert.ok(upper.includes('report'));
+    assert.equal(upper.includes('the'), false, '★ 英文停用词大小写不敏感（THE）');
+    assert.equal(upper.includes('is'), false, '★ 英文停用词大小写不敏感（IS）');
+    assert.equal(upper.includes('done'), false, '★ 英文泛词大小写不敏感（DONE）');
+    assert.deepEqual(contentCluesOf('The this is to and for with by from that it'), [], '★ 纯英文停用词凑不出线索');
+    assert.deepEqual(contentCluesOf('all finished completed ready checks'), [], '★ 英文泛词凑不出线索');
+    assert.deepEqual(contentCluesOf('The export report is ready.'), ['export', 'report'], '★ The/is/ready 都不进线索');
+
+    const zh = contentCluesOf('里程碑更新提醒接入统一注入出口');
+    assert.ok(zh.includes('里程碑'));
+    assert.ok(zh.includes('提醒'));
+    assert.ok(zh.includes('统一'));
+    assert.ok(zh.includes('注入'));
+    assert.equal(zh.includes('已经'), false, '★ 中文二元虚字规则不变');
+});
+
+test('stripCueStopWords：句末英文停用词被剥离（Send it. / Nothing to do.）；小数 / 缩写 / 路径 / 文件名不被破坏', () => {
+    const send = stripCueStopWords('Send it.');
+    assert.equal(/\bit\b/u.test(send), false, '★ 句末停用词 it 必须剥掉');
+    assert.equal(contentCluesOf('Send it.').includes('it'), false, '★ Send it. 不把 it 当线索');
+    const nothing = stripCueStopWords('Nothing to do.');
+    assert.equal(/\bdo\b/u.test(nothing), false, '★ 句末停用词 do 必须剥掉');
+    assert.equal(contentCluesOf('Nothing to do.').includes('do'), false, '★ Nothing to do. 不把 do 当线索');
+    assert.equal(contentCluesOf('Nothing to do.').includes('to'), false, '★ 句末附近停用词 to 也不作线索');
+
+    // 带点的标识符 / 缩写 / 版本 / 路径 / 文件名仍保留。
+    const keep = stripCueStopWords('a.js Node.js v1.2 i.e. src/a.js ./it');
+    for (const token of ['a.js', 'Node.js', 'v1.2', 'i.e.', 'src/a.js', './it']) {
+        assert.equal(keep.includes(token), true, `★ 带点标识符/缩写/路径/文件名不许被误剥：${token}`);
+    }
+    // 停用词后接逗号 / 感叹号 / 括号 / 引号等仍剥。
+    assert.equal(/\bit\b/u.test(stripCueStopWords('Send it, and it!')), false);
+    assert.equal(/\bit\b/u.test(stripCueStopWords('Send (it) "it".')), false);
+    // 中文旧行为不变。
+    assert.equal(stripCueStopWords('今天的测试').includes('今天'), false);
+    assert.equal(contentCluesOf('今天的测试报告').includes('今天'), false);
 });
 
 // ── 正例 / 反例匹配 ──────────────────────────────────────────────────────────
@@ -303,6 +492,50 @@ test('matchPendingMilestones：反例全部不命中（泛词 / 无共有实词 
     assert.deepEqual(matchPendingMilestones({ replyText: '面板收成两列已完成。', pending: [] }), []);
     assert.deepEqual(matchPendingMilestones(), []);
     assert.deepEqual(matchPendingMilestones({ replyText: '面板收成两列已完成。', pending: [null, 3, {}] }), []);
+});
+
+test('matchPendingMilestones：英文完成句 × 共有实词线索命中；只有泛词/反例不命中', () => {
+    const pending = [
+        { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: 'Export report' },
+        { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列' },
+    ];
+    const matches = matchPendingMilestones({
+        replyText: 'The export report is done. The acceptance tests passed.',
+        pending,
+    });
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].key, 'm1');
+    assert.equal(matches[0].sentence, 'The export report is done.');
+    assert.ok(matches[0].sharedClues.includes('export'));
+    assert.ok(matches[0].sharedClues.includes('report'));
+    for (const clue of matches[0].sharedClues) {
+        for (const stop of ['the', 'is', 'to', 'and', 'all', 'done', 'tests', 'passed', 'acceptance', 'finished', 'completed', 'ready', 'checks']) {
+            assert.notEqual(clue, stop, `★ 共有线索不许是停用词/泛词：${clue}`);
+        }
+    }
+    const acceptanceMatch = matchPendingMilestones({
+        replyText: 'The acceptance tests passed for the export report.',
+        pending: [pending[0]],
+    });
+    assert.equal(acceptanceMatch.length, 1, '★ 英文验收通过 + 共有实词线索命中');
+    assert.ok(acceptanceMatch[0].sharedClues.includes('export'));
+    assert.ok(acceptanceMatch[0].sharedClues.includes('report'));
+    assert.deepEqual(matchPendingMilestones({
+        replyText: 'All tests passed. Acceptance passed. Done.',
+        pending: [pending[0]],
+    }), [], '★ 英文只有泛词 / 完成词、没有共有实词线索不命中');
+    for (const reply of [
+        'The export report has not passed yet.',
+        'I will fix the export report next, so it is not done.',
+        'The export report is done?',
+        'Should I say the export report is done.',
+        'Done.',
+        'All tests passed.',
+    ]) {
+        assert.deepEqual(matchPendingMilestones({ replyText: reply, pending: [pending[0]] }), [], `★ 英文反例不命中：${reply}`);
+    }
+    // 中文旧行为仍成立（只有泛词不命中）。
+    assert.deepEqual(matchPendingMilestones({ replyText: '测试已全绿。', pending: [pending[1]] }), []);
 });
 
 test('matchPendingMilestones：只回答哪些未勾项命中，按 pending 原顺序全部返回，不排序不截断', () => {
@@ -525,7 +758,7 @@ test('文案 B：逐字包含软提醒三要素（自己判断 / list 查看未�
 
 // ── 状态规整 ─────────────────────────────────────────────────────────────────
 
-test('normalizeMilestoneReminderState：v2 白名单键与新字段；坏形状降级；旧 v1 可读且默认无待发', () => {
+test('normalizeMilestoneReminderState：白名单键；坏形状降级；旧 pendingReminder 被忽略丢弃、不恢复待发', () => {
     assert.deepEqual(normalizeMilestoneReminderState(null), { version: 2, sessions: {} });
     assert.deepEqual(normalizeMilestoneReminderState([]), { version: 2, sessions: {} });
     assert.deepEqual(normalizeMilestoneReminderState('x'), { version: 2, sessions: {} });
@@ -550,33 +783,52 @@ test('normalizeMilestoneReminderState：v2 白名单键与新字段；坏形状�
             __proto__: { x: 1 },
         },
     });
-    assert.equal(normalized.version, 2, '★ 版本升到 2');
+    assert.equal(normalized.version, 2, '★ 版本保持 2');
     assert.equal(normalized.extra, undefined);
     assert.deepEqual(Object.keys(normalized.sessions).sort(), ['s1', 's2'], '★ 只保留正常会话对象');
     assert.deepEqual(
         Object.keys(normalized.sessions.s1).sort(),
-        ['acceptanceFailedWatermark', 'lastInjectedAt', 'lastInjectedStep', 'lastInjectedTurn', 'pendingFailedReminder', 'pendingReminder', 'stepSeq'],
-        '★ 只保留白名单键',
+        ['acceptanceFailedWatermark', 'lastInjectedAt', 'lastInjectedStep', 'lastInjectedTurn', 'pendingFailedReminder', 'stepSeq'],
+        '★ 只保留白名单键（旧待发键已不在其中）',
     );
+    assert.equal(Object.prototype.hasOwnProperty.call(normalized.sessions.s1, 'pendingReminder'), false, '★ 旧 v2 的 pendingReminder 被忽略丢弃');
+    assert.equal('pendingReminder' in normalized.sessions.s1, false, '★ 返回对象不含旧待发键');
+    assert.equal(Object.prototype.hasOwnProperty.call(normalized.sessions.s2, 'pendingReminder'), false, '★ 坏形状的 pendingReminder 同样被丢弃');
     assert.equal(normalized.sessions.s1.evil, undefined);
     assert.equal(normalized.sessions.s1.stepSeq, 12);
-    assert.deepEqual(normalized.sessions.s1.pendingReminder, { at: 99, step: 11, turn: 3 });
     assert.equal(normalized.sessions.s1.pendingFailedReminder, true);
     assert.equal(normalized.sessions.s1.acceptanceFailedWatermark, 2);
     assert.deepEqual(normalized.sessions.s2, {
         stepSeq: 0, lastInjectedStep: 0, lastInjectedTurn: 0, lastInjectedAt: 0,
-        pendingReminder: null, pendingFailedReminder: false, acceptanceFailedWatermark: -1,
+        pendingFailedReminder: false, acceptanceFailedWatermark: -1,
     });
     assert.equal(Object.prototype.polluted, undefined);
 
-    // 旧 v1 状态（只有 4 个老字段）直接读：老字段保留，新字段默认没有待发 / 没有未过待提醒 / 水位未初始化。
+    // 旧 v1 / v2 状态即使带 pendingReminder 也读得进：其它字段保留，旧待发不恢复、不出现在归一化结果里。
     const legacy = normalizeMilestoneReminderState({
         version: 1,
         sessions: { old: { stepSeq: 50, lastInjectedStep: 24, lastInjectedTurn: 2, lastInjectedAt: 777 } },
     });
     assert.equal(legacy.version, 2);
+    assert.equal(Object.prototype.hasOwnProperty.call(legacy.sessions.old, 'pendingReminder'), false, '★ 旧 v1 归一化不引入待发键');
     assert.deepEqual(legacy.sessions.old, {
         stepSeq: 50, lastInjectedStep: 24, lastInjectedTurn: 2, lastInjectedAt: 777,
-        pendingReminder: null, pendingFailedReminder: false, acceptanceFailedWatermark: -1,
-    }, '★ 旧 v1 可读且新字段默认无待发');
+        pendingFailedReminder: false, acceptanceFailedWatermark: -1,
+    }, '★ 旧 v1 可读且没有待发字段');
+    const legacyPending = normalizeMilestoneReminderState({
+        version: 2,
+        sessions: {
+            old: {
+                stepSeq: 80, lastInjectedStep: 70, lastInjectedTurn: 9, lastInjectedAt: 4321,
+                pendingReminder: { at: 5000, step: 81, turn: 10 },
+                pendingFailedReminder: true, acceptanceFailedWatermark: 3,
+            },
+        },
+    });
+    assert.equal(Object.prototype.hasOwnProperty.call(legacyPending.sessions.old, 'pendingReminder'), false, '★ 旧 v2 带 pendingReminder 也不出现在归一化结果');
+    assert.deepEqual(legacyPending.sessions.old, {
+        stepSeq: 80, lastInjectedStep: 70, lastInjectedTurn: 9, lastInjectedAt: 4321,
+        pendingFailedReminder: true, acceptanceFailedWatermark: 3,
+    }, '★ 旧 v2 其它字段保留，待发被丢弃且不会恢复');
+    assert.deepEqual(normalizeMilestoneReminderState(legacyPending), legacyPending, '★ 再归一化不会长出待发键');
 });

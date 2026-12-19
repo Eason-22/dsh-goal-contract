@@ -642,6 +642,17 @@ import './client-two-cols-changes.test.mjs';
 import './goal-create-reminder.test.mjs';
 import './goal-create-reminder-wiring.test.mjs';
 
+// ── 2026-12-19 模块4：待用户决定提醒（goal-ask-followup）纯模块新增用例登记 ─────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · goal-ask-followup.test.mjs：独立注入类 goal-ask-followup / 逐字 127 码点文案 /
+//     中英双语“向用户要决定”句式（末尾 500 码点；中文 172 条调研样本离线回测 + 英文人工五类正反例）/
+//     下一 turn 结束或累计 12 模型步到期 / 用户回复·goal_ask·pending 清除 / 只到期一次 / 状态归一化与坏输入不抛。
+import './goal-ask-followup.test.mjs';
+//   · goal-ask-followup-wiring.test.mjs：待用户决定提醒运行层接线（独立类/开关/状态；末 500 字命中；
+//     下一 turn 结束或累计 12 模型步先到注入一次；用户回复/已调 goal_ask/pending 清除；与里程碑共用最终回复读取）。
+import './goal-ask-followup-wiring.test.mjs';
+
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。
 const OPTIONAL_CASES = [];

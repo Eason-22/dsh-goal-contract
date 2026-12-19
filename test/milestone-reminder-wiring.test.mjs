@@ -7,8 +7,9 @@
  *   · 文案不点名条目、不拼 milestoneId；
  *   · 非 active / 已勾 / 无匹配 / 泛词不注入、不写 milestone-reminder 审计；
  *   · 双冷却 24 步 + 4 turn：23 vs 24 步、3 vs 4 turn、t+1..t+3 不可、t+4 可；
- *   · 冷却中命中不再丢：待发落盘、冷却只延后、到期注入一次并清零；
- *   · 待发跨重启保留；目标失格清掉；开关关掉走 injected:false 审计并清掉；
+ *   · 2026-12-19 方案模块 2.1：冷却中命中当场丢弃（不写待发、不排下次）；冷却满足后的新命中只在内存等紧接的
+ *     一个模型步（不落盘/不跨重启），pre-step 再核资格与开关后注入一次；到点没有新命中就不发；
+ *   · 旧状态残留 pendingReminder 一律忽略、不补发、写回时删除；目标失格丢弃；开关关掉走 injected:false 审计；
  *   · 旧 v1 状态可读且默认无待发；状态文件 v2 形状 / 多会话独立 / 损坏降级；
  *   · 未过提醒：新 reject / 验收相关 owe（reviewer-down: / milestone-lock:）之后的下一个模型步
  *     注入一次逐字文案；无新未过事件不重复；旧账本不补提醒；共用 class 与开关；不按冷却卡；
@@ -237,8 +238,9 @@ const seedState = (sid, {
 
 test('T-D7 规则层：新类 milestone-reminder 唯一、默认开启、排在 pending-question 之后；状态行无方案版本', () => {
     assert.equal(INJECTION_TOGGLE_CLASSES.filter((one) => one === 'milestone-reminder').length, 1, '★ 类名唯一');
-    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1], 'goal-create-reminder', '★ 末尾追加的是目标创建提醒');
-    assert.equal(INJECTION_TOGGLE_CLASSES.indexOf('milestone-reminder'), INJECTION_TOGGLE_CLASSES.indexOf('pending-question') + 1, '★ milestone-reminder 仍紧跟 pending-question（其后是 goal-create-reminder）');
+    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1], 'goal-ask-followup', '★ 末尾追加的是待用户决定提醒（2026-12-19 模块4）');
+    assert.equal(INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2], 'goal-create-reminder', '★ 目标创建提醒仍在 goal-ask-followup 之前');
+    assert.equal(INJECTION_TOGGLE_CLASSES.indexOf('milestone-reminder'), INJECTION_TOGGLE_CLASSES.indexOf('pending-question') + 1, '★ milestone-reminder 仍紧跟 pending-question（其后是 goal-create-reminder、goal-ask-followup）');
     assert.equal(INJECTION_TOGGLE_DEFAULTS['milestone-reminder'], true, '★ 默认开启');
     for (const one of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'subagent-interrupt', 'session-status-line', 'recall', 'closing-list', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question']) {
         assert.ok(INJECTION_TOGGLE_CLASSES.includes(one), `★ 既有类 ${one} 仍在`);
@@ -288,19 +290,19 @@ test('T-D5 端到端：明确完成句 × 未勾验收 ⇒ 下一 pre-step 注�
         assert.equal(kindsAfter.filter((k) => k === 'accept').length, kindsBefore.filter((k) => k === 'accept').length);
         assert.equal(kindsAfter.includes('note'), false, '★ 提醒不写 note');
         assert.equal(kindsAfter.includes('owe'), false, '★ 提醒不写欠账');
-        // 状态文件更新冷却时间并清掉待发。
+        // 状态文件更新冷却时间；状态文件里不再有 pendingReminder 待发字段。
         const state = api.stateFile();
         assert.equal(state.version, 2);
         assert.equal(state.sessions[S1].stepSeq, 1);
         assert.equal(state.sessions[S1].lastInjectedStep, 1);
         assert.equal(state.sessions[S1].lastInjectedTurn, 1);
         assert.ok(state.sessions[S1].lastInjectedAt > 0);
-        assert.equal(state.sessions[S1].pendingReminder, null, '★ 发完清掉待发');
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 状态文件不再有 pendingReminder 待发字段');
         assert.equal(state.sessions[S1].pendingFailedReminder, false);
         assert.equal(state.sessions[S1].acceptanceFailedWatermark, 0, '★ 首步记下未过水位（无旧未过事件）');
-        // 下一步没有新命中也不再注入。
+        // 下一步没有新命中也不再注入（新命中只给紧接的一个模型步，读后即删）。
         const next = await api.step(2);
-        assert.equal(next.reminders.length, 0, '★ 待发已清，下一步不重复注入');
+        assert.equal(next.reminders.length, 0, '★ 命中只用一次，下一步不重复注入');
         assert.equal((await api.audit()).length, 1);
     } finally {
         api.cleanup();
@@ -317,7 +319,7 @@ test('T-D5 证据来源：reasoning 块与工具输出不触发；正文里的�
         const { reminders, texts } = await api.step(1);
         assert.equal(reminders.length, 0, `★ reasoning 里的完成句不许触发：${JSON.stringify(texts)}`);
         assert.equal((await api.audit()).length, 0, '★ 无命中不写 milestone-reminder 审计');
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null, '★ 未命中不留待发');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 未命中不写待发字段');
     } finally {
         api.cleanup();
     }
@@ -432,75 +434,80 @@ test('T-D1 集成：无完成句 / 只有泛词 / 只提已勾项 / 非 active �
     }
 });
 
-test('T-D5 无回复记录：turn-stopping 不评估，但不清已有落盘待发（待发不因无记录回合被吞）', async () => {
+test('T-D5 无回复记录：turn-stopping 不评估；冷却满足后的新命中只在内存等紧接的一个模型步（无回复回合不吞）；冷却中命中丢弃不落盘', async () => {
     const api = boot();
     try {
         await api.declare();
-        // 先正常命中并落盘待发（还没有 pre-step 消费它）。
+        // 冷却已满足（从未注入）时命中：只在内存等紧接的模型步，不写状态文件/不落盘待发。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 1, step: 1 });
         await api.stopTurn();
-        const pending = api.stateFile().sessions[S1].pendingReminder;
-        assert.ok(pending && typeof pending === 'object', '★ 命中后待发落盘');
-        assert.equal(pending.step, 0);
-        assert.equal(pending.turn, 1);
-        assert.ok(pending.at > 0);
-        // 同 turn 又来一次 turn-stopping，这次没有新的最终回复记录 ⇒ 不评估，但待发保留。
+        assert.equal(api.stateFile(), null, '命中本身不写状态文件（没有落盘待发）');
+        // 同 turn 又来一次 turn-stopping，这次没有新的最终回复记录 ⇒ 不评估；已有内存命中仍留给紧接的模型步。
         await api.stopTurn();
-        assert.deepEqual(api.stateFile().sessions[S1].pendingReminder, pending, '★ 无回复记录的回合不清待发');
         const first = await api.step(1);
-        assert.equal(first.reminders.length, 1, '★ 下一次 pre-step 仍把待发发出去');
+        assert.equal(first.reminders.length, 1, '★ 下一次 pre-step 仍把这次命中注入出去（无回复记录的回合不吞命中）');
         assert.equal(first.reminders[0], REMINDER_TEXT);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null, '★ 发完清掉');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 状态文件没有待发字段');
         const again = await api.step(1);
         assert.equal(again.reminders.length, 0, '★ 发过一次后不重复');
-        // 对照：重新喂回复后可以正常命中；此刻距上次注入仍冷却 ⇒ 新命中重新落盘待发（不丢）。
+        // 对照：冷却中（距上次注入步差 0、turn 差 1）再命中 ⇒ 当场丢弃：不写待发、下一步不注入、更不会冷却到点补发。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 2, step: 1 });
         await api.stopTurn();
-        const newPending = api.stateFile().sessions[S1].pendingReminder;
-        assert.ok(newPending && typeof newPending === 'object', '★ 新命中重新置待发');
-        assert.equal(newPending.turn, 2);
         const second = await api.step(2);
-        assert.equal(second.reminders.length, 0, '★ 冷却中不立即注入');
-        assert.deepEqual(api.stateFile().sessions[S1].pendingReminder, newPending, '★ 待发保留等冷却期满');
+        assert.equal(second.reminders.length, 0, '★ 冷却中命中不立即注入');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 冷却中命中不写待发');
+        assert.equal(api.stateFile().sessions[S1].lastInjectedStep, 1, '★ 冷却中命中不更新上次注入');
+        assert.equal((await api.audit()).length, 1, '★ 冷却中命中不写审计');
     } finally {
         api.cleanup();
     }
 });
 
-// ── 双冷却边界 ───────────────────────────────────────────────────────────────
+// ── 双冷却边界（2026-12-19：冷却中命中当场丢弃；冷却满足后的新命中在紧接的下一个模型步注入一次）──
 
-test('T-D5 边界：23 步挡（待发保留）/ 24 步放行（发一次并清零）', async () => {
-    // currentStep=123（seed stepSeq=122），turn=20，lastInjectedStep=100,lastInjectedTurn=10 ⇒ 23 步 < 24 挡。
+test('T-D5 边界：23 步挡（冷却中命中当场丢弃）/ 24 步放行（紧接的下个模型步注入一次）', async () => {
+    // turn-stopping 时 stepSeq=122（seed），lastInjectedStep=100 ⇒ 步差 22 < 24 ⇒ 命中丢弃。
     let api = boot({ state: seedState(S1, { stepSeq: 122, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900 }) });
     try {
         await api.declare();
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 20, step: 1 });
         await api.stopTurn();
-        const { reminders } = await api.step(20);
-        assert.equal(reminders.length, 0, '★ 步差 23 < 24 ⇒ 冷却中不注入');
-        assert.equal((await api.audit()).length, 0, '★ 冷却挡下不写审计行');
+        const blocked = await api.step(20);
+        assert.equal(blocked.reminders.length, 0, '★ 步差 22 < 24 ⇒ 冷却中命中已丢弃，不注入');
+        assert.equal((await api.audit()).length, 0, '★ 冷却丢弃不写审计行');
         const state = api.stateFile().sessions[S1];
         assert.equal(state.stepSeq, 123, '★ 步数仍自增并落盘');
         assert.equal(state.lastInjectedStep, 100, '★ 冷却中不更新上次注入');
-        assert.ok(state.pendingReminder && typeof state.pendingReminder === 'object', '★ 冷却中待发仍保留（不再取走即删）');
-        // 再推进 1 步：stepSeq=124, turn 仍 20 ⇒ 冷却满足 ⇒ 注入一次并清零。
+        assert.equal(Object.hasOwn(state, 'pendingReminder'), false, '★ 冷却中命中不写待发（不再保留）');
+        // 没有新命中：继续推进步数跨过 24 步也不补发。
+        for (let i = 0; i < 3; i += 1) {
+            assert.equal((await api.step(20)).reminders.length, 0, '★ 到点无新命中不补发旧命中');
+        }
+        assert.equal(api.stateFile().sessions[S1].stepSeq, 126);
+        assert.equal((await api.audit()).length, 0);
+        // 冷却满足后，只有新的最终回复再次命中才放行：126-100=26≥24 且 turn 20-10=10≥4。
+        api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 20, step: 1 });
+        await api.stopTurn();
         const ready = await api.step(20);
-        assert.equal(ready.reminders.length, 1, '★ 步差 24 且 turn 差 10 ⇒ 放行注入');
+        assert.equal(ready.reminders.length, 1, '★ 冷却满足后的新命中 ⇒ 紧接的下一模型步注入一次');
         assert.equal(ready.reminders[0], REMINDER_TEXT);
         const rows = await api.audit();
         assert.equal(rows.length, 1);
         assert.equal(rows[0].injected, true);
         assert.equal(rows[0].turn, 20);
         const after = api.stateFile().sessions[S1];
-        assert.equal(after.lastInjectedStep, 124);
+        assert.equal(after.lastInjectedStep, 127);
         assert.equal(after.lastInjectedTurn, 20);
         assert.ok(after.lastInjectedAt > 900);
-        assert.equal(after.pendingReminder, null, '★ 发完清零');
+        assert.equal(Object.hasOwn(after, 'pendingReminder'), false, '★ 状态文件仍无待发字段');
+        // 下一步没有新命中 ⇒ 不重复。
+        assert.equal((await api.step(20)).reminders.length, 0);
+        assert.equal((await api.audit()).length, 1);
     } finally {
         api.cleanup();
     }
-    // currentStep=124（seed stepSeq=123），turn=20 ⇒ 24 步且 turn 差 10 ⇒ 放行。
-    api = boot({ state: seedState(S1, { stepSeq: 123, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900 }) });
+    // 精确边界：turn-stopping 时 stepSeq=124（步差 24）且 turn 20（差 10）⇒ 放行；紧接的下一模型步 stepSeq=125 注入。
+    api = boot({ state: seedState(S1, { stepSeq: 124, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900 }) });
     try {
         await api.declare();
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 20, step: 1 });
@@ -508,38 +515,51 @@ test('T-D5 边界：23 步挡（待发保留）/ 24 步放行（发一次并清�
         const { reminders } = await api.step(20);
         assert.equal(reminders.length, 1, '★ 步差 24 且 turn 差 10 ⇒ 放行注入');
         assert.equal(reminders[0], REMINDER_TEXT);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null);
+        assert.equal(api.stateFile().sessions[S1].lastInjectedStep, 125);
+        assert.equal(api.stateFile().sessions[S1].lastInjectedTurn, 20);
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false);
     } finally {
         api.cleanup();
     }
 });
 
-test('T-D5 边界：3 turn 挡（待发保留）/ 4 turn 放行（步差足够）', async () => {
-    // currentStep=200（seed stepSeq=199），turn=13，lastInjected=(100,10) ⇒ turn 差 3 挡。
+test('T-D5 边界：3 turn 挡（冷却中命中丢弃）/ 4 turn 放行（步差足够）', async () => {
+    // turn-stopping 时 turn=13，lastInjectedTurn=10 ⇒ 差 3 < 4，即使步差 99 也冷却丢弃。
     let api = boot({ state: seedState(S1, { stepSeq: 199, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900 }) });
     try {
         await api.declare();
         api.reply('面板已经收成两列，已完成。', { turn: 13, step: 1 });
         await api.stopTurn();
-        assert.equal((await api.step(13)).reminders.length, 0, '★ turn 差 3 < 4 ⇒ 即使步差 100 也不注入');
+        assert.equal((await api.step(13)).reminders.length, 0, '★ turn 差 3 < 4 ⇒ 即使步差足够也不注入（命中已丢弃）');
         assert.equal((await api.audit()).length, 0);
-        assert.ok(api.stateFile().sessions[S1].pendingReminder, '★ 待发保留');
-        // 下一步 turn=14 ⇒ 差 4 且步差足够 ⇒ 放行。
+        let state = api.stateFile().sessions[S1];
+        assert.equal(state.stepSeq, 200);
+        assert.equal(state.lastInjectedStep, 100);
+        assert.equal(Object.hasOwn(state, 'pendingReminder'), false, '★ 冷却中命中不写待发');
+        // 下一步 turn=14（步差够、turn 差 4）：没有新命中 ⇒ 不补发旧命中。
+        assert.equal((await api.step(14)).reminders.length, 0, '★ 旧命中已丢弃：到点无新命中不补发');
+        assert.equal((await api.audit()).length, 0);
+        // 新回复在 turn=14 再次命中 ⇒ 放行；紧接的下一模型步（stepSeq=202）注入一次。
+        api.reply('面板已经收成两列，已完成。', { turn: 14, step: 1 });
+        await api.stopTurn();
         const ready = await api.step(14);
-        assert.equal(ready.reminders.length, 1, '★ turn 差 4 且步差足够 ⇒ 放行注入');
+        assert.equal(ready.reminders.length, 1, '★ turn 差 4 且步差足够 + 新命中 ⇒ 放行注入');
         assert.equal(ready.reminders[0], REMINDER_TEXT);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null);
+        state = api.stateFile().sessions[S1];
+        assert.equal(state.lastInjectedTurn, 14);
+        assert.equal(state.lastInjectedStep, 202);
+        assert.equal(Object.hasOwn(state, 'pendingReminder'), false);
     } finally {
         api.cleanup();
     }
-    // 独立验证 turn=14 直接放行。
+    // 独立验证 turn=14 直接命中放行：stepSeq=199 → 紧接的下一模型步 stepSeq=200 注入。
     api = boot({ state: seedState(S1, { stepSeq: 199, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900 }) });
     try {
         await api.declare();
         api.reply('面板已经收成两列，已完成。', { turn: 14, step: 1 });
         await api.stopTurn();
         const { reminders } = await api.step(14);
-        assert.equal(reminders.length, 1, '★ turn 差 4 且步差 100 ⇒ 放行注入');
+        assert.equal(reminders.length, 1, '★ turn 差 4 且步差 99 ⇒ 放行注入');
         assert.equal(reminders[0], REMINDER_TEXT);
         assert.equal((await api.audit())[0].injected, true);
         assert.equal(api.stateFile().sessions[S1].lastInjectedTurn, 14);
@@ -549,8 +569,8 @@ test('T-D5 边界：3 turn 挡（待发保留）/ 4 turn 放行（步差足够�
     }
 });
 
-test('T-D5 边界：上次注入在第 t turn ⇒ t+1/t+2/t+3 不注入（步差足够、待发保留），最早 t+4 注入一次', async () => {
-    // lastInjectedTurn=10, lastInjectedStep=1；seed stepSeq=99 ⇒ 步差从 100 起远超 24。
+test('T-D5 边界：上次注入在第 t turn ⇒ t+1/t+2/t+3 命中都丢弃不注入；t+4 不自动补发旧命中，只有新命中才注入一次', async () => {
+    // lastInjectedTurn=10, lastInjectedStep=1；seed stepSeq=99 ⇒ 步差从 100 起远超 24，只受 4-turn 冷却限制。
     const api = boot({ state: seedState(S1, { stepSeq: 99, lastInjectedStep: 1, lastInjectedTurn: 10, lastInjectedAt: 900 }) });
     try {
         await api.declare();
@@ -558,19 +578,27 @@ test('T-D5 边界：上次注入在第 t turn ⇒ t+1/t+2/t+3 不注入（步差
             api.reply('面板已经收成两列，已完成。', { turn, step: 1 });
             await api.stopTurn();
             const { reminders } = await api.step(turn);
-            assert.equal(reminders.length, 0, `★ t+${turn - 10} 不注入（turn 差 ${turn - 10} < 4）`);
+            assert.equal(reminders.length, 0, `★ t+${turn - 10} 命中被丢弃，不注入（turn 差 ${turn - 10} < 4）`);
             assert.equal((await api.audit()).length, 0, `★ t+${turn - 10} 无审计行`);
-            assert.ok(api.stateFile().sessions[S1].pendingReminder, `★ t+${turn - 10} 待发仍保留`);
+            const state = api.stateFile().sessions[S1];
+            assert.equal(Object.hasOwn(state, 'pendingReminder'), false, `★ t+${turn - 10} 冷却中命中不写待发`);
+            assert.equal(state.lastInjectedStep, 1, '★ 不更新上次实际注入步');
+            assert.equal(state.lastInjectedTurn, 10, '★ 不更新上次实际注入 turn');
         }
-        // t+4：步差早已 ≥24 ⇒ 放行（无需新的完成句，待发到期就发）。
+        // t+4：步差早已 ≥24 且 turn 差 4 ⇒ 冷却满足；但没有新命中 ⇒ 不补发旧命中。
+        assert.equal((await api.step(14)).reminders.length, 0, '★ t+4 无新命中不注入（旧命中已丢弃）');
+        assert.equal((await api.audit()).length, 0);
+        // 只有新最终回复再次命中才注入一次。
+        api.reply('面板已经收成两列，已完成。', { turn: 14, step: 1 });
+        await api.stopTurn();
         const { reminders } = await api.step(14);
-        assert.equal(reminders.length, 1, '★ t+4 且步差 ≥24 ⇒ 最早在 t+4 注入');
+        assert.equal(reminders.length, 1, '★ 冷却满足后的新命中 ⇒ 注入一次');
         assert.equal(reminders[0], REMINDER_TEXT);
         const rows = await api.audit();
         assert.equal(rows.length, 1);
         assert.equal(rows[0].turn, 14);
         assert.equal(rows[0].injected, true);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null);
+        assert.equal(api.stateFile().sessions[S1].lastInjectedTurn, 14);
         // t+5 没有新命中 ⇒ 不再重复。
         assert.equal((await api.step(15)).reminders.length, 0);
         assert.equal((await api.audit()).length, 1);
@@ -579,10 +607,10 @@ test('T-D5 边界：上次注入在第 t turn ⇒ t+1/t+2/t+3 不注入（步差
     }
 });
 
-// ── 冷却中命中不再丢：待发保留到冷却期满发一次 ────────────────────────────────
+// ── 冷却中命中丢弃：到点没有新命中不补发；之后新命中才注入一次 ────────────────
 
-test('T-D6 冷却中命中不丢：待发保留、冷却只延后、到期注入一次并清零、无第二条审计', async () => {
-    // 先在 (step 100, turn 10) 实际注入一次：seed lastInjected=(50,1), stepSeq=99 ⇒ current (100,10) 不冷却。
+test('T-D6 冷却中命中丢弃：不写待发、冷却到期无新命中不补发、之后新命中才注入一次、全程不自动勾选', async () => {
+    // 先在 (step 99, turn 10) 命中并注入（lastInjected=(50,1), stepSeq=99 已不冷却）。
     const api = boot({ state: seedState(S1, { stepSeq: 99, lastInjectedStep: 50, lastInjectedTurn: 1, lastInjectedAt: 500 }) });
     try {
         await api.declare();
@@ -592,45 +620,54 @@ test('T-D6 冷却中命中不丢：待发保留、冷却只延后、到期注入
         assert.equal(first.reminders.length, 1, '★ 第一次注入成功');
         assert.equal(first.reminders[0], REMINDER_TEXT);
         assert.equal((await api.audit()).length, 1);
-        assert.equal(api.stateFile().sessions[S1].lastInjectedStep, 100);
-        assert.equal(api.stateFile().sessions[S1].lastInjectedTurn, 10);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null);
+        let state = api.stateFile().sessions[S1];
+        assert.equal(state.stepSeq, 100);
+        assert.equal(state.lastInjectedStep, 100);
+        assert.equal(state.lastInjectedTurn, 10);
+        assert.equal(Object.hasOwn(state, 'pendingReminder'), false, '★ 状态文件无待发字段');
 
-        // 冷却中（turn 11、步差 1）来了新完成句 ⇒ 落盘待发，不注入、不写审计、不丢。
+        // 冷却中（turn 11、步差 0）来了新完成句 ⇒ 当场丢弃：不注入、不写审计、不写待发。
         api.reply('面板已经收成两列，已完成。', { turn: 11, step: 1 });
         await api.stopTurn();
         const cooled = await api.step(11);
         assert.equal(cooled.reminders.length, 0, '★ 冷却中不注入');
         assert.equal((await api.audit()).length, 1, '★ 冷却中不写审计行');
-        let state = api.stateFile().sessions[S1];
+        state = api.stateFile().sessions[S1];
         assert.equal(state.stepSeq, 101);
-        assert.ok(state.pendingReminder && typeof state.pendingReminder === 'object', '★ 冷却中待发落盘保留');
+        assert.equal(Object.hasOwn(state, 'pendingReminder'), false, '★ 冷却中命中不写待发（不再保留）');
         assert.equal(state.lastInjectedStep, 100, '★ 冷却中不更新上次注入');
-        assert.deepEqual(state.pendingReminder, { at: state.pendingReminder.at, step: 100, turn: 11 }, '★ 待发记录首次命中时的轮次/步数');
+        assert.equal(state.lastInjectedTurn, 10);
 
-        // 不再有新完成句，仅把步数推进到 ≥124 且 turn 推到 14：在此之前保留待发，不提前发。
+        // 不再有新完成句，仅把步数推进到 ≥124 且 turn 推到 14：不会补发旧命中。
         for (let i = 0; i < 22; i += 1) {
             const turn = i < 3 ? 11 : 14;
             const stepped = await api.step(turn);
-            assert.equal(stepped.reminders.length, 0, `★ 第 ${i + 1} 次推进仍在冷却（stepSeq=${api.stateFile().sessions[S1].stepSeq} turn=${turn}）`);
-            assert.equal((await api.audit()).length, 1, '★ 未到冷却不写审计');
-            assert.ok(api.stateFile().sessions[S1].pendingReminder, '★ 待发一直在，不丢');
+            assert.equal(stepped.reminders.length, 0, `★ 第 ${i + 1} 次推进不注入（stepSeq=${api.stateFile().sessions[S1].stepSeq} turn=${turn}）`);
+            assert.equal((await api.audit()).length, 1, '★ 不写审计');
+            assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 待发字段始终不存在');
         }
         state = api.stateFile().sessions[S1];
         assert.equal(state.stepSeq, 123, `★ 已推进到 123 步（实际 ${state.stepSeq}）`);
-        // 再推进 1 步：stepSeq=124、turn=14 ⇒ 步差 24 AND turn 差 4 ⇒ 到期发一次并清零。
+        // 再推进 1 步：stepSeq=124、turn=14 ⇒ 步差 24 AND turn 差 4（冷却已满足）——但没有新命中 ⇒ 仍不注入。
+        const satisfied = await api.step(14);
+        assert.equal(satisfied.reminders.length, 0, '★ 冷却到点但无新命中 ⇒ 不补发旧命中');
+        assert.equal((await api.audit()).length, 1, '★ 不写审计');
+        assert.equal(api.stateFile().sessions[S1].stepSeq, 124);
+        // 现在新的最终回复再次命中：124-100=24、14-10=4 ⇒ 放行；紧接的下一模型步（stepSeq=125）注入一次。
+        api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 14, step: 1 });
+        await api.stopTurn();
         const ready = await api.step(14);
-        assert.equal(ready.reminders.length, 1, '★ 冷却期满：待发注入一次');
-        assert.equal(ready.reminders[0], REMINDER_TEXT, '★ 用当前待发文案（不点名）');
+        assert.equal(ready.reminders.length, 1, '★ 冷却满足后的新命中才注入一次');
+        assert.equal(ready.reminders[0], REMINDER_TEXT, '★ 文案不点名');
         const rows = await api.audit();
-        assert.equal(rows.length, 2, '★ 审计多出到期注入的一行');
+        assert.equal(rows.length, 2, '★ 审计多出新命中注入的一行');
         assert.equal(rows[1].injected, true);
         assert.equal(rows[1].turn, 14);
         state = api.stateFile().sessions[S1];
-        assert.equal(state.stepSeq, 124);
-        assert.equal(state.lastInjectedStep, 124);
+        assert.equal(state.stepSeq, 125);
+        assert.equal(state.lastInjectedStep, 125);
         assert.equal(state.lastInjectedTurn, 14);
-        assert.equal(state.pendingReminder, null, '★ 发完才清');
+        assert.equal(Object.hasOwn(state, 'pendingReminder'), false, '★ 状态文件无待发字段');
         // 之后没有新命中 ⇒ 不再补发、无第三条审计。
         for (const turn of [15, 16, 17]) {
             const stepped = await api.step(turn);
@@ -643,24 +680,24 @@ test('T-D6 冷却中命中不丢：待发保留、冷却只延后、到期注入
     }
 });
 
-test('T-D6 同一会话最多一条待发：多次命中只保留首次命中标记、一次 pre-step 最多注入一条', async () => {
+test('T-D6 一次 pre-step 最多注入一条：同 turn 多次命中只消费一次、不叠队列，状态文件不落待发', async () => {
     const api = boot();
     try {
         await api.declare();
-        // 第一次评估命中 m1。
+        // 同一 turn 两次评估命中（m1、m2）：都只是内存命中，不写状态文件待发。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 1, step: 1 });
         await api.stopTurn();
-        const firstPending = api.stateFile().sessions[S1].pendingReminder;
-        assert.ok(firstPending && typeof firstPending === 'object');
-        // 同 turn 第二次评估命中 m2：待发已存在 ⇒ 不覆盖首次命中标记、不叠队列。
         api.reply('面板已经收成两列，已完成。', { turn: 1, step: 2 });
         await api.stopTurn();
-        assert.deepEqual(api.stateFile().sessions[S1].pendingReminder, firstPending, '★ 待发只留一条、保留首次命中标记');
+        assert.equal(api.stateFile(), null, '★ 命中不落盘待发（状态文件尚未创建）');
         const { reminders } = await api.step(1);
         assert.equal(reminders.length, 1, '★ 只注入一条提醒（不叠队列）');
         assert.equal(reminders[0], REMINDER_TEXT);
         assert.equal((await api.audit()).length, 1);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null);
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 状态文件无待发字段');
+        // 紧接的下一个模型步没有新命中 ⇒ 不再注入。
+        assert.equal((await api.step(1)).reminders.length, 0);
+        assert.equal((await api.audit()).length, 1);
     } finally {
         api.cleanup();
     }
@@ -668,7 +705,7 @@ test('T-D6 同一会话最多一条待发：多次命中只保留首次命中标
 
 // ── 开关关闭仍审计 ───────────────────────────────────────────────────────────
 
-test('T-D7 开关关掉：不注入但审计 injected:false/chars:0/reason 含开关说明并清待发；不更新冷却；重开后按上次实际注入算冷却', async () => {
+test('T-D7 开关关掉：不注入但审计 injected:false/chars:0/reason 含开关说明、不写待发；不更新冷却；重开后按上次实际注入算冷却', async () => {
     const api = boot();
     try {
         api.writeToggles({ 'milestone-reminder': false });
@@ -690,15 +727,15 @@ test('T-D7 开关关掉：不注入但审计 injected:false/chars:0/reason 含�
         let state = api.stateFile();
         assert.equal((state.sessions[S1]?.lastInjectedStep ?? 0), 0, '★ 关掉导致 injected:false 不更新冷却步');
         assert.equal((state.sessions[S1]?.lastInjectedTurn ?? 0), 0);
-        assert.equal(state.sessions[S1].pendingReminder, null, '★ 开关关掉走完出口后清掉待发（不攒着以后突然发）');
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 开关关掉走完出口后不写待发（不攒着以后突然发）');
 
-        // 关掉期间再次匹配（turn 2）⇒ 又一次审计 false，不注入，再次清待发。
+        // 关掉期间再次匹配（turn 2）⇒ 又一次审计 false，不注入，命中只消费一次、不写待发。
         api.reply('面板已经收成两列，已完成。', { turn: 2, step: 1 });
         await api.stopTurn();
-        assert.ok(api.stateFile().sessions[S1].pendingReminder, '★ 新命中重新置待发');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 关掉期间命中也不写待发');
         const second = await api.step(2);
         assert.equal(second.reminders.length, 0);
-        assert.equal(api.stateFile().sessions[S1].pendingReminder, null, '★ 关掉时清掉待发');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 不写待发字段');
         rows = await api.audit();
         assert.equal(rows.length, 2, '★ 关掉期间多次匹配可多次审计 false');
         assert.equal(rows.every((row) => row.injected === false && row.chars === 0), true);
@@ -719,10 +756,10 @@ test('T-D7 开关关掉：不注入但审计 injected:false/chars:0/reason 含�
         state = api.stateFile();
         assert.equal(state.sessions[S1].lastInjectedStep, 3);
         assert.equal(state.sessions[S1].lastInjectedTurn, 3);
-        assert.equal(state.sessions[S1].pendingReminder, null);
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 状态文件无待发字段');
 
-        // 再次关掉，新匹配 → 冷却中先保留待发、不写审计、不覆盖上次实际注入的冷却；
-        // 随后立即打开（同 turn 下一模型步仍不满足双冷却）→ 仍冷却、待发继续保留。
+        // 再次关掉，新匹配 → 冷却中命中当场丢弃、不写审计、不覆盖上次实际注入的冷却；
+        // 随后立即打开（同 turn 下一模型步仍不满足双冷却）→ 仍冷却，且旧命中已丢、不会补发。
         api.writeToggles({ 'milestone-reminder': false });
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 4, step: 1 });
         await api.stopTurn();
@@ -730,13 +767,13 @@ test('T-D7 开关关掉：不注入但审计 injected:false/chars:0/reason 含�
         state = api.stateFile();
         assert.equal(state.sessions[S1].lastInjectedStep, 3, '★ false 不改写上次实际注入步');
         assert.equal(state.sessions[S1].lastInjectedTurn, 3, '★ false 不改写上次实际注入 turn');
-        assert.ok(state.sessions[S1].pendingReminder, '★ 冷却中命中保留待发（还没走到注入出口）');
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 冷却中命中已丢弃，不写待发');
         assert.equal((await api.audit()).length, 3, '★ 冷却中不写审计（哪怕开关关着）');
         api.writeToggles({});
         const stillCooling = await api.step(5);
-        assert.equal(stillCooling.reminders.length, 0, '★ 重新打开后按上次实际注入 (3,3) 算冷却：仍冷却中');
+        assert.equal(stillCooling.reminders.length, 0, '★ 重新打开后按上次实际注入 (3,3) 算冷却：仍冷却中，且旧命中已丢');
         assert.equal(api.stateFile().sessions[S1].lastInjectedTurn, 3);
-        assert.deepEqual(api.stateFile().sessions[S1].pendingReminder, state.sessions[S1].pendingReminder, '★ 待发在冷却中保留');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ 不会保留/补发冷却期旧命中');
     } finally {
         api.cleanup();
     }
@@ -774,14 +811,15 @@ test('T-D8 状态文件形状 v2 + 同 stateDir 两会话各自注入互不影�
         for (const sid of [S1, S2]) {
             assert.deepEqual(
                 Object.keys(raw.sessions[sid]).sort(),
-                ['acceptanceFailedWatermark', 'lastInjectedAt', 'lastInjectedStep', 'lastInjectedTurn', 'pendingFailedReminder', 'pendingReminder', 'stepSeq'],
+                ['acceptanceFailedWatermark', 'lastInjectedAt', 'lastInjectedStep', 'lastInjectedTurn', 'pendingFailedReminder', 'stepSeq'],
+                '★ 状态文件白名单不再含 pendingReminder 待发字段',
             );
             for (const key of ['acceptanceFailedWatermark', 'lastInjectedAt', 'lastInjectedStep', 'lastInjectedTurn', 'stepSeq']) {
                 const value = raw.sessions[sid][key];
                 assert.equal(typeof value, 'number', `★ ${key} 是数字`);
                 assert.ok(Number.isFinite(value) && value >= 0, `★ ${key} 非负有限`);
             }
-            assert.equal(raw.sessions[sid].pendingReminder, null);
+            assert.equal(Object.hasOwn(raw.sessions[sid], 'pendingReminder'), false, '★ 无 pendingReminder');
             assert.equal(raw.sessions[sid].pendingFailedReminder, false);
         }
         assert.equal(raw.sessions[S1].stepSeq, 2);
@@ -794,11 +832,11 @@ test('T-D8 状态文件形状 v2 + 同 stateDir 两会话各自注入互不影�
         const rows = await api.audit();
         assert.deepEqual(rows.map((row) => row.sessionId).sort(), [S1, S2].sort());
 
-        // A 的下一轮仍在冷却（新证据保留待发、不注入），不影响 B 也不受 B 影响。
+        // A 的下一轮仍在冷却（新证据命中当场丢弃、不注入、不写待发），不影响 B 也不受 B 影响。
         api.reply('面板已经收成两列，已完成。', { sid: S1, turn: 2, step: 1 });
         await api.stopTurn(S1);
         assert.equal((await api.step(2, { sid: S1 })).reminders.length, 0, '★ A 仍冷却中');
-        assert.ok(api.stateFile().sessions[S1].pendingReminder, '★ A 的冷却中命中落盘待发');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S1], 'pendingReminder'), false, '★ A 的冷却中命中已丢弃（不落盘待发）');
         // B 也在冷却中。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { sid: S2, turn: 2, step: 1 });
         await api.stopTurn(S2);
@@ -806,14 +844,15 @@ test('T-D8 状态文件形状 v2 + 同 stateDir 两会话各自注入互不影�
         const after = api.stateFile();
         assert.equal(after.sessions[S1].lastInjectedTurn, 1);
         assert.equal(after.sessions[S2].lastInjectedTurn, 1);
-        assert.ok(after.sessions[S1].pendingReminder);
-        assert.ok(after.sessions[S2].pendingReminder);
+        assert.equal(Object.hasOwn(after.sessions[S1], 'pendingReminder'), false, '★ A 不写待发字段');
+        assert.equal(Object.hasOwn(after.sessions[S2], 'pendingReminder'), false, '★ B 不写待发字段');
+        assert.equal((await api.audit()).length, 2, '★ 冷却中命中不写审计');
     } finally {
         api.cleanup();
     }
 });
 
-test('T-D8 重新 apply：stepSeq 续算、冷却保留、待发跨重启保留并在到期后注入一次；损坏状态降级不抛', async () => {
+test('T-D8 重新 apply：stepSeq 续算、冷却保留、冷却中命中丢弃不跨重启保留（到期无新命中不补发，新命中才注入）；损坏状态降级不抛', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ms-reminder-restart-'));
     try {
         // ── 第一次挂载：A 会话做 3 次 pre-step（无候选）⇒ stepSeq=3；B 会话实际注入一次。
@@ -828,7 +867,7 @@ test('T-D8 重新 apply：stepSeq 续算、冷却保留、待发跨重启保留�
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { sid: S2, turn: 1, step: 1 });
         await api.stopTurn(S2);
         assert.equal((await api.step(1, { sid: S2 })).reminders.length, 1);
-        let beforeRestart = api.stateFile();
+        const beforeRestart = api.stateFile();
         assert.equal(beforeRestart.sessions[S2].lastInjectedStep, 1);
         assert.equal(beforeRestart.sessions[S2].lastInjectedTurn, 1);
 
@@ -840,37 +879,42 @@ test('T-D8 重新 apply：stepSeq 续算、冷却保留、待发跨重启保留�
         assert.equal(api.stateFile().sessions[S1].stepSeq, 4, '★★ 重新 apply 后 stepSeq 从上一次的值续算（4，不是 1）');
         assert.equal(api.stateFile().sessions[S1].lastInjectedStep, 0);
 
-        // ── 重启后冷却仍生效：S2 在 turn 2 有新完成句，但上次注入 (1,1) 仍冷却 ⇒ 不注入、待发落盘。
+        // ── 重启后冷却仍生效：S2 在 turn 2 有新完成句，但上次注入 (1,1) 仍冷却 ⇒ 命中当场丢弃、不落盘待发。
         api.reply('面板已经收成两列，已完成。', { sid: S2, turn: 2, step: 1 });
         await api.stopTurn(S2);
         const cooled = await api.step(2, { sid: S2 });
         assert.equal(cooled.reminders.length, 0, '★ 重启不丢冷却记录（上次注入 step=1,turn=1）');
         assert.equal(api.stateFile().sessions[S2].stepSeq, 2, '★ S2 步数从 1 续算到 2');
         assert.equal(api.stateFile().sessions[S2].lastInjectedStep, 1);
-        assert.ok(api.stateFile().sessions[S2].pendingReminder, '★ 冷却中命中落盘待发');
+        assert.equal(Object.hasOwn(api.stateFile().sessions[S2], 'pendingReminder'), false, '★ 冷却中命中已丢弃（不落盘待发）');
 
-        // ── 再次重启：待发标记仍在（跨重启保留）。
-        beforeRestart = api.stateFile();
+        // ── 再次重启：状态里没有待发可捡（冷却期旧命中不跨重启保留）。
         ({ ctx, handlers } = makectx());
         api = makeApi(dir, handlers, apply(ctx, { stateDir: dir }));
         const afterSecondBoot = api.stateFile();
-        assert.deepEqual(afterSecondBoot.sessions[S2].pendingReminder, beforeRestart.sessions[S2].pendingReminder, '★★ 重启后待发还在');
+        assert.equal(Object.hasOwn(afterSecondBoot.sessions[S2], 'pendingReminder'), false, '★★ 重启后没有待发字段/旧命中');
         // 推进步数/轮次到冷却期满：lastInjected=(1,1)，current 需 step≥25 且 turn≥5。
-        for (let stepSeq = 3; stepSeq <= 24; stepSeq += 1) {
+        // 冷却满足但**没有新命中** ⇒ 不补发旧命中。
+        for (let i = 0; i < 23; i += 1) {
             const stepped = await api.step(5, { sid: S2 });
-            assert.equal(stepped.reminders.length, 0, `★ 重启后冷却中（stepSeq=${stepSeq}）不注入`);
-            assert.ok(api.stateFile().sessions[S2].pendingReminder, '★ 待发跨步保留');
+            assert.equal(stepped.reminders.length, 0, `★ 重启后无新命中不注入（推进第 ${i + 1} 步）`);
+            assert.equal(Object.hasOwn(api.stateFile().sessions[S2], 'pendingReminder'), false, '★ 无待发字段');
         }
+        assert.equal(api.stateFile().sessions[S2].stepSeq, 25);
+        assert.equal((await api.audit()).length, 1, '★ 冷却期满但无新命中 ⇒ 审计仍只有第一次注入');
+        // 新的最终回复再次命中（currentStep=25 步差 24、turn 5 差 4）⇒ 放行；紧接的下一个模型步（stepSeq=26）注入一次。
+        api.reply('面板已经收成两列，已完成。', { sid: S2, turn: 5, step: 1 });
+        await api.stopTurn(S2);
         const ready = await api.step(5, { sid: S2 });
-        assert.equal(ready.reminders.length, 1, '★★ 重启后待发到期注入一次');
+        assert.equal(ready.reminders.length, 1, '★★ 重启后冷却满足 + 新命中 ⇒ 注入一次');
         assert.equal(ready.reminders[0], REMINDER_TEXT);
         const finalState = api.stateFile().sessions[S2];
-        assert.equal(finalState.stepSeq, 25);
-        assert.equal(finalState.lastInjectedStep, 25);
+        assert.equal(finalState.stepSeq, 26);
+        assert.equal(finalState.lastInjectedStep, 26);
         assert.equal(finalState.lastInjectedTurn, 5);
-        assert.equal(finalState.pendingReminder, null, '★ 到期发一次后清零');
+        assert.equal(Object.hasOwn(finalState, 'pendingReminder'), false, '★ 状态文件无待发字段');
         const rows = await api.audit();
-        assert.equal(rows.length, 2, '★ 审计：重启前一次 + 重启后到期一次');
+        assert.equal(rows.length, 2, '★ 审计：重启前一次 + 重启后新命中一次');
         assert.equal(rows[1].sessionId, S2);
         assert.equal(rows[1].turn, 5);
         assert.equal(rows[1].injected, true);
@@ -898,7 +942,7 @@ test('T-D8 重新 apply：stepSeq 续算、冷却保留、待发跨重启保留�
         assert.equal(state.sessions[S1].stepSeq, 1);
         assert.equal(state.sessions[S1].lastInjectedStep, 1);
         assert.equal(state.sessions[S1].lastInjectedTurn, 1);
-        assert.equal(state.sessions[S1].pendingReminder, null);
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 状态文件无待发字段');
     } finally {
         fs.rmSync(badDir, { recursive: true, force: true });
     }
@@ -924,26 +968,37 @@ test('T-D8 旧 v1 状态可读：老字段保留、新字段默认无待发、�
         assert.equal(state.sessions[S1].lastInjectedStep, 100, '★ 老冷却步保留');
         assert.equal(state.sessions[S1].lastInjectedTurn, 10, '★ 老冷却 turn 保留');
         assert.equal(state.sessions[S1].lastInjectedAt, 900, '★ 老注入时刻保留');
-        assert.equal(state.sessions[S1].pendingReminder, null, '★ 新字段默认没有待发');
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 状态文件无待发字段（旧 v1 没有待发可补）');
         assert.equal(state.sessions[S1].pendingFailedReminder, false);
         assert.equal(state.sessions[S1].acceptanceFailedWatermark, 0, '★ 首步记下旧账水位');
-        // 之后命中：按老冷却 (100,10) 算，step 124 / turn 20 ⇒ 放行一次。
+        // 先命中一次：按老冷却 (100,10) 算，此刻 stepSeq=123 ⇒ 步差 23 < 24 ⇒ 冷却中命中当场丢弃。
+        api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 20, step: 1 });
+        await api.stopTurn();
+        const stillCooling = await api.step(20);
+        assert.equal(stillCooling.reminders.length, 0, '★ 旧 v1 冷却记录仍生效：步差 23 的命中被丢弃');
+        assert.equal((await api.audit()).length, 0);
+        state = api.stateFile();
+        assert.equal(state.sessions[S1].stepSeq, 124);
+        assert.equal(state.sessions[S1].lastInjectedStep, 100, '★ 冷却中命中不更新上次注入');
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 丢弃不写待发');
+        // 冷却满足（stepSeq=124 步差 24、turn 20 差 10）后的新命中 ⇒ 紧接的下一模型步注入一次。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 20, step: 1 });
         await api.stopTurn();
         const ready = await api.step(20);
-        assert.equal(ready.reminders.length, 1, '★ 旧 v1 冷却记录仍生效并正常注入一次');
+        assert.equal(ready.reminders.length, 1, '★ 旧 v1 冷却记录仍生效：冷却满足 + 新命中才注入一次');
         assert.equal(ready.reminders[0], REMINDER_TEXT);
         state = api.stateFile();
-        assert.equal(state.sessions[S1].lastInjectedStep, 124);
-        assert.equal(state.sessions[S1].pendingReminder, null);
+        assert.equal(state.sessions[S1].lastInjectedStep, 125);
+        assert.equal(state.sessions[S1].lastInjectedTurn, 20);
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false);
     } finally {
         api.cleanup();
     }
 });
 
-// ── 待发失格清理 ─────────────────────────────────────────────────────────────
+// ── 命中后目标失格：紧接的下一模型步 pre-step 核资格不过 ⇒ 丢弃 ───────────────
 
-test('待发失格清理：目标 paused / complete / 待确认完成 / 等拍板 / 全部勾完 ⇒ 清掉待发、不注入、无审计', async () => {
+test('命中后目标失格（paused / complete / 待确认完成 / 等拍板 / 全部勾完）：pre-step 再核不过 ⇒ 丢弃、不注入、无审计、旧命中不复活', async () => {
     const acceptM1A1 = {
         kind: 'accept', revision: 1, at: 3100, from: CONTRACT, to: CONTRACT, reason: '勾 a1', by: 'model',
         accept: {
@@ -967,23 +1022,81 @@ test('待发失格清理：目标 paused / complete / 待确认完成 / 等拍�
         const api = boot();
         try {
             await api.declare();
+            // 命中时目标仍 active 且冷却满足 ⇒ 只在内存留下一次命中（不写状态文件/待发）。
             api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 1, step: 1 });
             await api.stopTurn();
-            assert.ok(api.stateFile().sessions[S1].pendingReminder, `★ ${label}：先有待发落盘`);
+            assert.equal(api.stateFile(), null, `★ ${label}：命中只存内存，不落盘待发`);
             for (const entry of entries) {
                 await api.append(S1, { revision: 1, at: 3000, ...entry });
             }
             const { reminders, failedReminders, texts } = await api.step(1);
-            assert.equal(reminders.length, 0, `★ ${label}：目标失格 ⇒ 不补发旧提醒：${JSON.stringify(texts)}`);
+            assert.equal(reminders.length, 0, `★ ${label}：pre-step 资格复核不过 ⇒ 丢弃不注入：${JSON.stringify(texts)}`);
             assert.equal(failedReminders.length, 0);
-            assert.equal((await api.audit()).length, 0, `★ ${label}：失格清理不写注入审计`);
-            assert.equal(api.stateFile().sessions[S1].pendingReminder, null, `★ ${label}：失格后待发清掉`);
-            // 之后即便目标恢复/新命中，也不会把旧待发补出来；只有新命中才重新置待发。
+            assert.equal((await api.audit()).length, 0, `★ ${label}：失格丢弃不写注入审计`);
+            const state = api.stateFile().sessions[S1];
+            assert.equal(Object.hasOwn(state, 'pendingReminder'), false, `★ ${label}：状态文件无待发字段`);
+            assert.equal(state.lastInjectedStep, 0, `★ ${label}：未注入不更新冷却步`);
+            assert.equal(state.lastInjectedTurn, 0, `★ ${label}：未注入不更新冷却 turn`);
+            // 之后即便目标恢复，也不会把这次命中补出来；只有新的命中才重新在内存记一次。
             const next = await api.step(2);
-            assert.equal(next.reminders.length, 0, `★ ${label}：旧待发不复活`);
+            assert.equal(next.reminders.length, 0, `★ ${label}：旧命中不复活`);
+            assert.equal((await api.audit()).length, 0, `★ ${label}：仍无审计`);
         } finally {
             api.cleanup();
         }
+    }
+});
+
+test('旧状态残留 pendingReminder（v2 待发对象）：升级后忽略、不补发、写回时删除该字段；冷却满足后仍须新命中才注入', async () => {
+    const api = boot({
+        state: {
+            version: 2,
+            sessions: {
+                [S1]: {
+                    stepSeq: 130,
+                    lastInjectedStep: 100,
+                    lastInjectedTurn: 10,
+                    lastInjectedAt: 900,
+                    pendingReminder: { at: 999, step: 130, turn: 15 },
+                    pendingFailedReminder: false,
+                    acceptanceFailedWatermark: 0,
+                },
+            },
+        },
+    });
+    try {
+        await api.declare();
+        // 冷却早已满足（步差 30、turn 差 5）：但旧 pendingReminder 必须被忽略 —— 不补发、不写审计、不注入。
+        const first = await api.step(16);
+        assert.equal(first.reminders.length, 0, '★★ 旧状态里的 pendingReminder 不补发');
+        assert.equal(first.failedReminders.length, 0);
+        assert.equal((await api.audit()).length, 0, '★ 忽略旧待发不写审计');
+        const state = api.stateFile();
+        assert.equal(state.sessions[S1].stepSeq, 131, '★ 步数照常续算');
+        assert.equal(state.sessions[S1].lastInjectedStep, 100, '★ 上次注入保持不变');
+        assert.equal(state.sessions[S1].lastInjectedTurn, 10);
+        assert.equal(Object.hasOwn(state.sessions[S1], 'pendingReminder'), false, '★ 写回时 pendingReminder 字段被删除');
+        // 没有新命中 ⇒ 继续推进也不补发。
+        for (const turn of [17, 18]) {
+            assert.equal((await api.step(turn)).reminders.length, 0, `★ turn ${turn} 不补发旧待发`);
+        }
+        assert.equal((await api.audit()).length, 0);
+        // 新最终回复命中（当前 stepSeq=133，步差 33≥24、turn 18-10=8≥4）⇒ 紧接的下一模型步注入一次。
+        api.reply('已完成：里程碑更新提醒已经接入统一注入出口。', { turn: 18, step: 1 });
+        await api.stopTurn();
+        const ready = await api.step(18);
+        assert.equal(ready.reminders.length, 1, '★ 只有新命中才注入一次');
+        assert.equal(ready.reminders[0], REMINDER_TEXT);
+        const rows = await api.audit();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].injected, true);
+        assert.equal(rows[0].turn, 18);
+        const after = api.stateFile().sessions[S1];
+        assert.equal(after.lastInjectedStep, 134);
+        assert.equal(after.lastInjectedTurn, 18);
+        assert.equal(Object.hasOwn(after, 'pendingReminder'), false, '★ 新命中也不写 pendingReminder 字段');
+    } finally {
+        api.cleanup();
     }
 });
 
@@ -1137,7 +1250,7 @@ test('未过提醒：旧账本（升级前已有 reject / 验收相关 owe）不
         const v1State = api2.stateFile();
         assert.equal(v1State.version, 2);
         assert.equal(v1State.sessions[S1].acceptanceFailedWatermark, 2, '★ 水位记到旧账当前值');
-        assert.equal(v1State.sessions[S1].pendingReminder, null, '★ 旧 v1 默认无待发');
+        assert.equal(Object.hasOwn(v1State.sessions[S1], 'pendingReminder'), false, '★ 旧 v1 写回后无待发字段');
         // 新事件 ⇒ 提醒一次。
         await api2.append(S1, oweEntry('reviewer-down:new00003', { at: 4300, id: 'd-new-3', content: '验收员未评审：升级后新出现的未评审' }));
         const secondStep = await api2.step(4);

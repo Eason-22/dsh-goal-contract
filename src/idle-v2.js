@@ -1,5 +1,5 @@
 /**
- * 空转判定 v2（施工总纲 §8）—— 四层确定性判定内核。
+ * 空转判定 v2（施工总纲 §8；2026-12-19 方案模块 3 清理）—— 确定性判定内核。
  *
  * ★★★ 三条硬约束（写在这里就是为了让后来的人别动它）：
  *   ① **纯函数**：不读盘、不调模型、不看时钟。所有的「现在几点」都由调用方通过
@@ -9,7 +9,7 @@
  *   ③ **不碰待答问题**：「有挂起待答问题」不再作为空转判据（总纲 §5.3 / §8.5）。
  *      本模块**根本没有** pendingQuestions 这个入参 —— 传了也会被忽略。
  *
- * 四层（总纲 §8，从便宜到贵，命中即停）：
+ * 判定顺序（从便宜到贵，命中即停）：
  *   层1 等待态：**只认宿主给的子代理运行状态** —— 这个会话名下还有子代理正在跑
  *             （调用方把宿主接口读到的 `runningSubagents` 传进来，> 0 才算）
  *             ⇒ verdict=waiting，**这一轮不判空转**。**没有时间窗、也没有轮数/时长预算**：
@@ -19,20 +19,21 @@
  *             ★ 也不再看团队任务状态（任务状态≠有没有人在干活；且本插件拿不到可靠来源）。
  *   层2 终态：里程碑全部终态 + 没有自己能做的活
  *             ⇒ verdict=terminal（这是「完成收尾」，**不是空转**，文案必须区分）。
- *   层3 证据式重复（**只在同一用户轮内统计**）：同一动作→同一观察 4 次、
- *             同一动作→同一报错 3 次、连续自说自话 3 条、两种动作乒乓 6 个来回。
  *   层4 多窗口 + 迟滞：长窗 8 轮燃烧率（无推进轮占比）> 0.6 **且**短窗（最近 1 轮）
  *             仍无推进才提示；恢复阈值 0.3；提示上限 2 次、有冷却；
  *             停止要四个条件同时成立（停止模式开 + 提示用尽 + 判定被确认 + 有证据）。
+ *   其余 ⇒ not-idle。
  *
- * ★ 「乒乓 6 个来回」的口径：一次「来回」= 动作指纹的一次**切换**（A→B 算 1 次），
- *   所以 6 个来回 = 7 轮在两种动作之间来回切。
- * ★ 「同一动作→同一观察 4 次」按**不同轮次**计（同一轮里重复调同一个工具只算一次）。
+ * ★★ 2026-12-19（方案模块 3.1）：**原来的「层3 证据式重复」已整条删除**
+ *   （同一动作→同一观察 4 次、同一动作→同一报错 3 次、自说自话 3 条、乒乓 6 个来回
+ *    以及它们的硬编码阈值与导出）。空转只由等待态/终态豁免 + 多窗口燃烧率决定；
+ *   「工具连续同错 / 循环检测 / 文本重复」属于强制打断（src/interrupt.js），与本模块无关。
+ *   层号沿用 1 / 2 / 4（3 已删除，不再保留任何常量或分支）。
  *
- * 与老判定（src/idle-guard.js 的 decideIdleAction）的关系：
- *   本模块**只判、不动节奏**。它给出的 verdict 里带了老节奏认识的字段
+ * 与节奏层（src/idle-guard.js 的 decideIdleAction）的关系：
+ *   本模块**只判、不动节奏**。它给出的 verdict 里带了节奏层认识的字段
  *   （idle / confirmation / codeEvidence.hasEvidence），
- *   所以老 decideIdleAction 可以**一个字不改**直接吃这个 verdict；
+ *   所以 decideIdleAction 可以直接吃这个 verdict；
  *   新节奏想自己控制提示次数与冷却，用本模块的 decideIdleV2Action（也是纯函数）。
  *   ★ 两者**二选一**，不要同时用（否则提示会算两遍）。
  */
@@ -47,14 +48,7 @@
 //   · 现在只看宿主给的子代理运行状态（`runningSubagents > 0`）：有 running 就等，
 //     没有 running（含读不到 / 读失败 ⇒ 0）就立即回到其它层判定，不再空等任何时间。
 
-/** 层3：同一动作 → 同一观察，反复多少**轮**算卡死。 */
-export const IDLE_V2_REPEAT_OBSERVATION_MIN = 4;
-/** 层3：同一动作 → 同一报错，反复多少轮算卡死。 */
-export const IDLE_V2_REPEAT_ERROR_MIN = 3;
-/** 层3：连续自说自话多少条算卡死。 */
-export const IDLE_V2_SELF_TALK_MIN = 3;
-/** 层3：两种动作来回乒乓多少**次切换**算卡死。 */
-export const IDLE_V2_PING_PONG_MIN = 6;
+// ★★ 2026-12-19（方案模块 3.1）：层3 的四个硬编码阈值（4 / 3 / 3 / 6）已随层3 整条删除。
 
 /** 层4：长窗多少轮。 */
 export const IDLE_V2_LONG_WINDOW_ROUNDS = 8;
@@ -82,11 +76,10 @@ export const IDLE_V2_VERDICT_WAITING = 'waiting';
 /** 终态（完成收尾）—— 与 idle 明确区分。 */
 export const IDLE_V2_VERDICT_TERMINAL = 'terminal';
 
-/** 哪一层判出来的（0 = 四层都没命中）。 */
+/** 哪一层判出来的（0 = 都没命中；层号沿用 1 / 2 / 4，层3 已删除）。 */
 export const IDLE_V2_LAYER_NONE = 0;
 export const IDLE_V2_LAYER_WAITING = 1;
 export const IDLE_V2_LAYER_TERMINAL = 2;
-export const IDLE_V2_LAYER_REPEAT = 3;
 export const IDLE_V2_LAYER_BURN = 4;
 
 /** 策略动作（与老 idle-guard 的四个动作同名同义）。 */
@@ -97,10 +90,6 @@ export const IDLE_V2_ACTION_STOP = 'stop';
 
 /** 默认参数（可被调用方逐项覆盖）。 */
 const IDLE_V2_DEFAULT_OPTIONS = Object.freeze({
-    repeatObservationMin: IDLE_V2_REPEAT_OBSERVATION_MIN,
-    repeatErrorMin: IDLE_V2_REPEAT_ERROR_MIN,
-    selfTalkMin: IDLE_V2_SELF_TALK_MIN,
-    pingPongMin: IDLE_V2_PING_PONG_MIN,
     longWindowRounds: IDLE_V2_LONG_WINDOW_ROUNDS,
     shortWindowRounds: IDLE_V2_SHORT_WINDOW_ROUNDS,
     burnTrigger: IDLE_V2_BURN_TRIGGER,
@@ -119,8 +108,6 @@ const IDLE_V2_DEFAULT_OPTIONS = Object.freeze({
      * ★ 默认 **算** —— 总纲 §5.3 说「待答问题不作为判定空转的依据」：
      *   如果「等人类拍板」不算推进，等人的会话会被层4 判成空转 ——
      *   而那正是历史上 109 次误判里占 52 次的那一类（§3）。
-     * ★ 层3 的「同一动作→同一观察」会把**反复问同一句**照出来，所以这条不会变成
-     *   「问一句就假装有进展」的漏洞。
      */
     questionCallsCountAsProgress: true,
 });
@@ -144,12 +131,10 @@ const IDLE_V2_WRITE_TOOL_NAMES = new Set([
     'ops_write', 'ops_edit', 'apply_patch', 'file_write', 'str_replace',
 ]);
 /** 「向用户提问并挂起」的工具名。 */
-// ★★★ v5（0.5.0）/ P3-1：v5 的提问工具叫 **`ask`**。
-//   表里不登记它 = 「提问」不再算「把球交给用户」⇒ 空转检测把「等用户回答」误判成空转。
-// ★★ t59：老名 `goal_ask` 已随 8 个老定义一起下线、**不再注册**（任何新会话都调不出这个名字）
-//   ⇒ 从这张表里删掉。旧会话日志里可能还有它，但那是历史记录，不是「现在还会发生的提问」；
-//   留着反而会让「这个名字还能用」的错觉继续存在。新面 `ask` 与宿主的
-//   `ask_user_question` 两个入口**一个不少**。
+// ★★★ 提问 = 把球交给用户 ⇒ 必须算推进，否则空转检测会把「等用户回答」误判成空转。
+// ★★ t24（2026-12-19）：旧注释曾说过 `goal_ask` 已经不在宿主工具表里 —— 那句已过期：
+//   宿主工具表里当前有 `goal_ask`，它是现行提问工具；把它与宿主的 `ask_user_question`
+//   一起登记为提问工具、算作推进，是正确的。
 const IDLE_V2_QUESTION_TOOL_NAMES = new Set(['goal_ask', 'ask_user_question']);
 /** 任务/里程碑的终态取值。 */
 const IDLE_V2_TERMINAL_STATUS = new Set([
@@ -190,29 +175,8 @@ function idleV2ArgsText(args) {
     return String(args);
 }
 
-/**
- * 一次工具调用的「动作指纹」：工具名 + 归一化参数（数字全变 #）。
- *
- * @param {{name?: string, args?: unknown}} call
- * @returns {string}
- */
-export function idleV2CallSignature(call) {
-    const name = String(call?.name ?? '');
-    const args = idleV2ArgsText(call?.args).replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 160);
-    return name + ':' + args;
-}
-
-/**
- * 一轮的「动作指纹」：这一轮所有工具调用的指纹（排序 ⇒ 与调用顺序无关）。
- *
- * @param {{calls?: Array<object>}} round
- * @returns {string} 空串 = 这一轮没调工具。
- */
-export function idleV2RoundActionSignature(round) {
-    const calls = Array.isArray(round?.calls) ? round.calls : [];
-    if (calls.length === 0) return '';
-    return calls.map((c) => idleV2CallSignature(c)).sort().join('>');
-}
+// ★★ 2026-12-19（方案模块 3.1）：动作指纹 / 轮次动作指纹（idleV2CallSignature /
+//   idleV2RoundActionSignature）原本只服务层3 的重复证据，已随层3 一起删除。
 
 /**
  * 易变内容的归一化（时间→<time>、UUID→<uuid>、地址→<addr>、临时路径→<tmp>、数字→#，空白折叠）。
@@ -253,8 +217,8 @@ export function idleV2ResultFingerprint(text) {
  *   都可能带着它们）⇒ 只认宿主明确报告的 `isError === true`，其余一律返回空串。
  * ★ 输入是调用方按确定性位置口径取出的**报错正文**（见 src/activity.js 的 toolErrorTextOf），
  *   本函数不猜哪行像报错、也不做固定长度截断：整条归一化（时间→<time>、UUID→<uuid>、
- *   地址→<addr>、临时路径→<tmp>、数字→#）后整条返回，供层3「同一动作→同一报错」
- *   与轮次控制比较「同一个错」。空 / 取不到正文 ⇒ 空串（调用方按未知兜底）。
+ *   地址→<addr>、临时路径→<tmp>、数字→#）后整条返回，供轮次控制比较「同一个错」
+ *   （采集层也用它生成报错签名）。空 / 取不到正文 ⇒ 空串（调用方按未知兜底）。
  *
  * @param {{text?: string, isError?: boolean}} result
  * @returns {string} 空串 = 这一条没有宿主明确报告失败（或没有错误正文）。
@@ -358,15 +322,10 @@ export function idleV2IsDispatchTool(name) {
 }
 
 /**
- * 这个工具名算不算「派活类」？（**推进标记**与**层3 跳过集合**必须用同一份判定。）
+ * 这个工具名算不算「派活类」？（推进标记 {@link idleV2WindowAdvance} 用。）
  *
- * ★★★ R10-F2：以前这两处**各写一份** ——
- *   · 推进标记（{@link idleV2WindowAdvance}）只认 `idleV2IsDispatchTool` + 宿主那个 `subagent`；
- *   · 层3 的跳过集合（{@link idleV2ActionPairs}）**多认**了一个 `*_subagent` 后缀。
- *   ⇒ 像 `defer_execute_subagent` 这种「名字像派活、却不在派活后缀表里」的工具：
- *   **被层3 跳过**（不算重复动作）**却不算推进** ⇒ 反复调用它反而撞上第三条证据
- *   「连续自说自话」⇒ 误判空转（假空转）。
- *   ⇒ 现在两份判定合到这一处（一个决定一条路）：派活类工具**既算推进、也不进层3 重复证据**。
+ * ★★ 派活类工具（后缀表命中的 + 宿主的 `subagent` + `*_subagent`）算「这一轮有推进」。
+ *   （层3 的重复证据已于 2026-12-19 整条删除；这里只剩推进口径这一处用途。）
  *
  * @param {unknown} name 工具名。
  * @returns {boolean} true = 算派活类。
@@ -475,9 +434,8 @@ export function idleV2WindowAdvance(rounds = [], options = {}) {
         }
         for (const call of calls) {
             const name = String(call?.name ?? '');
-            // ★★★ R10-F2：**派活类**的判定用同一份（与层3 的跳过集合一致）——
-            //   名字像派活但不在派活后缀表里的工具（如 `defer_execute_subagent`）
-            //   **也算推进** ⇒ 不会因为「被层3 跳过」而反被第三条证据判成空转。
+            // ★★ R10-F2：派活类判定含宿主的 `subagent` 与 `*_subagent` 后缀 ——
+            //   名字像派活但不在派活后缀表里的工具（如 `defer_execute_subagent`）也算推进。
             if (idleV2IsDispatchLikeTool(name)) {
                 advance = true; why.push('新派活:' + name);
             }
@@ -505,178 +463,6 @@ export function idleV2WindowAdvance(rounds = [], options = {}) {
         out.push({ turn: Number(round?.turn ?? -1), advance, why });
     }
     return out;
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-// 层3：证据式重复（只在同一用户轮内统计）
-// ════════════════════════════════════════════════════════════════════════════
-
-/**
- * 把轮次按「同一个用户轮」分组。
- *
- * ★ 分组口径：轮次带 `userTurn`（用户轮 id）就按它分；带 `userInput: true`
- *   就说明这是一个新用户轮的开始；都没有 ⇒ 沿用上一轮的分组。
- *
- * @param {Array<object>} rounds
- * @returns {Array<{key: string, rounds: Array<object>}>}
- */
-export function idleV2UserTurnGroups(rounds = []) {
-    const list = Array.isArray(rounds) ? rounds : [];
-    const groups = [];
-    let current = null;
-    for (let i = 0; i < list.length; i++) {
-        const round = list[i];
-        const explicit = round?.userTurn ?? round?.userTurnId;
-        let key;
-        if (explicit !== undefined && explicit !== null && String(explicit) !== '') {
-            key = 'ut:' + String(explicit);
-        } else if (round?.userInput === true) {
-            key = 'ut@' + i;
-        } else {
-            key = current ? current.key : 'ut@0';
-        }
-        if (!current || current.key !== key) {
-            current = { key, rounds: [], startIndex: i };
-            groups.push(current);
-        }
-        current.rounds.push(round);
-    }
-    return groups;
-}
-
-/** 一轮里「动作 → 观察/报错」的配对。 */
-function idleV2ActionPairs(round, kind) {
-    const calls = Array.isArray(round?.calls) ? round.calls : [];
-    const results = Array.isArray(round?.results) ? round.results : [];
-    const out = [];
-    for (const call of calls) {
-        const callId = String(call?.callId ?? '');
-        if (callId === '') continue;
-        // ★★★ t32 / F3（t30 复审）：**派活类工具不进层3「同一动作→同一观察 / 同一报错」的证据**。
-        //   派活在推进口径里算「新派活 = 有推进」（advance=true），但层3 不看推进标记 ——
-        //   不跳过的话，反复用同一个派活工具（同名同参同结果）第 1 次就可能被层3 判空转；
-        //   而它没有子代理 running 时又不再算等待 ⇒ 单纯派活会被误报成空转。
-        //   ⇒ 跳过派活类（含宿主自带的 subagent 入口）。真实重复的非派活动作照常走层3。
-        //   ★★ R10-F2：跳过集合与**推进标记**用同一份判定（{@link idleV2IsDispatchLikeTool}）——
-        //   否则「被跳过却不算推进」的工具（`*_subagent` 后缀那一类）会反被第三条证据判成空转。
-        const callName = String(call?.name ?? '');
-        if (idleV2IsDispatchLikeTool(callName)) continue;
-        const result = results.find((r) => String(r?.callId ?? '') === callId);
-        if (!result) continue;
-        const sig = kind === 'error' ? idleV2ErrorSignature(result) : idleV2ResultFingerprint(result?.text ?? '');
-        if (!sig) continue;
-        const action = idleV2CallSignature(call);
-        out.push({ key: action + ' ⇒ ' + sig, action, sig });
-    }
-    return out;
-}
-
-/**
- * 乒乓计数：连续轮次里，动作指纹在**两种**之间来回切的次数。
- *
- * @param {Array<string>} sigs 每轮的动作指纹。
- * @returns {number}
- */
-export function idleV2PingPongSwitches(sigs = []) {
-    const list = (Array.isArray(sigs) ? sigs : []).filter((s) => String(s ?? '') !== '');
-    let best = 0;
-    let i = 0;
-    while (i < list.length) {
-        const distinct = new Set();
-        const seg = [];
-        let j = i;
-        while (j < list.length) {
-            const s = list[j];
-            if (distinct.size === 2 && !distinct.has(s)) break;
-            distinct.add(s);
-            seg.push(s);
-            j++;
-        }
-        let switches = 0;
-        for (let k = 1; k < seg.length; k++) if (seg[k] !== seg[k - 1]) switches++;
-        if (switches > best) best = switches;
-        if (j > i) i = j; else i++;
-    }
-    return best;
-}
-
-/**
- * 层3：找证据式重复（四种模式）。
- *
- * @param {Array<object>} rounds
- * @param {Array<object>|null} advance 预先算好的逐轮推进（不给就自己算）。
- * @param {object} [options]
- * @returns {{hits: Array<object>, evidence: string[]}}
- */
-export function idleV2RepeatEvidence(rounds = [], advance = null, options = {}) {
-    const opts = { ...IDLE_V2_DEFAULT_OPTIONS, ...(options && typeof options === 'object' ? options : {}) };
-    const list = Array.isArray(rounds) ? rounds : [];
-    const adv = Array.isArray(advance) ? advance : idleV2WindowAdvance(list, opts);
-    const groups = idleV2UserTurnGroups(list);
-    const hits = [];
-    const evidence = [];
-    for (const group of groups) {
-        const rs = group.rounds;
-        // ① 同一动作 → 同一观察，反复（按**不同轮次**计）
-        const obsCount = new Map();
-        for (const r of rs) {
-            const inThisRound = new Set();
-            for (const pair of idleV2ActionPairs(r, 'observation')) {
-                if (inThisRound.has(pair.key)) continue;
-                inThisRound.add(pair.key);
-                obsCount.set(pair.key, (obsCount.get(pair.key) ?? 0) + 1);
-            }
-        }
-        for (const [key, count] of obsCount) {
-            if (count >= opts.repeatObservationMin) {
-                hits.push({ pattern: 'same-observation', group: group.key, count, detail: key });
-                evidence.push('同一动作→同一观察反复 ' + count + ' 次：' + key.slice(0, 120));
-            }
-        }
-        // ② 同一动作 → 同一报错，反复
-        const errCount = new Map();
-        for (const r of rs) {
-            const inThisRound = new Set();
-            for (const pair of idleV2ActionPairs(r, 'error')) {
-                if (inThisRound.has(pair.key)) continue;
-                inThisRound.add(pair.key);
-                errCount.set(pair.key, (errCount.get(pair.key) ?? 0) + 1);
-            }
-        }
-        for (const [key, count] of errCount) {
-            if (count >= opts.repeatErrorMin) {
-                hits.push({ pattern: 'same-error', group: group.key, count, detail: key });
-                evidence.push('同一动作→同一报错反复 ' + count + ' 次：' + key.slice(0, 120));
-            }
-        }
-        // ③ 连续自说自话（无用户输入、无实质推进）
-        let streak = 0;
-        let best = 0;
-        for (let i = 0; i < rs.length; i++) {
-            const r = rs[i];
-            const noUser = r?.userInput !== true;
-            // ★ adv 是**全局**逐轮推进表 ⇒ 这里要用组内起点换算成全局下标
-            //   （否则第二个用户轮会拿第一个用户轮的推进标记来判）。
-            const noAdvance = adv[group.startIndex + i]?.advance !== true;
-            if (noUser && noAdvance) {
-                streak++;
-                if (streak > best) best = streak;
-            } else {
-                streak = 0;
-            }
-        }
-        if (best >= opts.selfTalkMin) {
-            hits.push({ pattern: 'self-talk', group: group.key, count: best });
-            evidence.push('连续自说自话 ' + best + ' 条（无用户输入、无实质推进）');
-        }
-        // ④ 两种动作来回乒乓
-        const switches = idleV2PingPongSwitches(rs.map((r) => idleV2RoundActionSignature(r)));
-        if (switches >= opts.pingPongMin) {
-            hits.push({ pattern: 'ping-pong', group: group.key, count: switches });
-            evidence.push('两种动作来回乒乓 ' + switches + ' 个来回');
-        }
-    }
-    return { hits, evidence };
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -783,7 +569,7 @@ function idleV2Verdict({
 }
 
 /**
- * ★★★ 四层空转判定（总纲 §8）。
+ * ★★★ 空转判定（总纲 §8；2026-12-19 起只保留等待态豁免 → 终态豁免 → 多窗口燃烧率 → not-idle）。
  *
  * ★ 纯函数：不读盘、不调模型、不看时钟（`now` 由调用方给）⇒ 同输入同输出。
  * ★ **不接** pendingQuestions / 账本写入数 —— 这两样按总纲 §5.3 / §8.5 不再是判据。
@@ -821,7 +607,7 @@ export function detectIdleV2(input = {}) {
     const windows = idleV2BurnWindows(advance, opts);
     const burnRate = windows.long.rate;
     // ★ 迟滞状态先算好：燃烧率掉到恢复阈值以下就把「已触发」复位 ——
-    //   哪一层先返回都带着这份最新状态（不然层3 先命中时复位会丢）。
+    //   哪一层先返回都带着这份最新状态（不然等待/终态先命中时复位会丢）。
     let burnActive = state.burn.active;
     if (burnActive && burnRate <= opts.burnRecover) burnActive = false;
     const burnThreshold = burnActive ? opts.burnRecover : opts.burnTrigger;
@@ -834,7 +620,7 @@ export function detectIdleV2(input = {}) {
     //   见 src/index.js 的 readRunningSubagents）。**只对树根会话采用**，读不到 / 抛错 ⇒ 0。
     //   · 有 running（> 0）⇒ 等待：不判空转、不提示、不拦截；**没有时间窗、也没有轮数/时长预算**
     //     —— 只要还在跑就一直等，跑完了（running=0）当轮就回到其它层判定。
-    //   · 没有 running（含读不到 / 读失败 ⇒ 0）⇒ **这里不命中**，立即走层2/3/4（fail-open：
+    //   · 没有 running（含读不到 / 读失败 ⇒ 0）⇒ **这里不命中**，立即走层2/层4（fail-open：
     //     不冒充等待，也就不会因为最近派过活而白等一段时间）。
     //   · **不再看**工具调用记录里的派活类调用、**不再看**团队任务状态 —— 那些是猜的规则：
     //     派了活不代表有人还在跑，任务状态也不等于有没有人在干活。
@@ -880,22 +666,9 @@ export function detectIdleV2(input = {}) {
         });
     }
 
-    // ── 层3：证据式重复（只在同一用户轮内统计）─────────────────────────
-    const repeat = idleV2RepeatEvidence(rounds, advance, opts);
-    if (repeat.hits.length > 0) {
-        return idleV2Verdict({
-            verdict: IDLE_V2_VERDICT_IDLE,
-            layer: IDLE_V2_LAYER_REPEAT,
-            idle: true,
-            evidence: repeat.evidence,
-            reason: '层3 证据式重复：' + repeat.evidence.join('；'),
-            burnRate,
-            windows,
-            confirmed: true,
-            hasEvidence: true,
-            state: nextState,
-        });
-    }
+    // ★★ 2026-12-19（方案模块 3.1）：层3 证据式重复（及其硬编码阈值）已整条删除。
+    //   同样的动作重复 / 同错重复 / 自说自话 / 乒乓不再单独使 verdict.idle=true；
+    //   只有层4 多窗口燃烧率达到阈值才判空转（层1 等待 / 层2 终态仍豁免）。
 
     // ── 层4：多窗口 + 迟滞 ──────────────────────────────────────────────
     const threshold = burnThreshold;
@@ -924,13 +697,13 @@ export function detectIdleV2(input = {}) {
         });
     }
 
-    // ── 四层都没命中 ────────────────────────────────────────────────────
+    // ── 都没命中 ────────────────────────────────────────────────────────
     return idleV2Verdict({
         verdict: IDLE_V2_VERDICT_NOT_IDLE,
         layer: IDLE_V2_LAYER_NONE,
         idle: false,
         evidence: [],
-        reason: '四层都没命中：没有等待态、没有终态、没有证据式重复，双窗也没到阈值'
+        reason: '未判空转：没有等待态、没有终态，双窗也没到阈值'
             + '（燃烧率 ' + burnRate + '，阈值 ' + threshold + '）。',
         burnRate,
         windows,

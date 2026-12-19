@@ -180,6 +180,55 @@ export const NO_ACTION_PHRASES = Object.freeze([
     '无需跟进',
     '不用跟进',
     '不需要跟进',
+    // 英文「明确无需处理」（词边界、大小写不敏感）。
+    'no action needed',
+    'no action is needed',
+    'no action required',
+    'no action necessary',
+    'no action is necessary',
+    'no further action needed',
+    'no further action is needed',
+    'no further action required',
+    'no further action necessary',
+    'nothing to do',
+    'nothing else to do',
+    'nothing more to do',
+    'nothing else needed',
+    'nothing more is needed',
+    'nothing needs to be done',
+    'nothing to change',
+    'no changes needed',
+    'no changes are needed',
+    'no changes required',
+    'no changes are required',
+    'no changes necessary',
+    'no change needed',
+    'no change required',
+    'no change necessary',
+    'no need to change',
+    'no need to act',
+    'no need to do anything',
+    'for your information',
+    'just for your information',
+    'fyi',
+    'just an fyi',
+    'just fyi',
+    'no follow-up needed',
+    'no follow-up is needed',
+    'no follow-up required',
+    'no follow-up is required',
+    'no follow-up necessary',
+    'no follow up needed',
+    'no follow up is needed',
+    'no follow up required',
+    'no response needed',
+    'no response is needed',
+    'no reply needed',
+    'no reply is needed',
+    'informational only',
+    'informational',
+    'not actionable',
+    'nothing actionable',
 ]);
 
 /**
@@ -207,11 +256,14 @@ export function fingerprintText(text, prefix = 'h') {
 /**
  * 结果原文 → **稳定**指纹（**先归一化，再哈希**）。
  *
- * ★★★ t101：为什么不能直接哈希原文 ——
+ * ★★★ t101（历史背景）：为什么不能直接哈希原文 ——
  *   失败命令的输出里带一堆**运行期信息**（耗时、临时路径、时间戳、地址、uuid），
- *   同一条命令跑四次 ⇒ 四份原文不同 ⇒ 四个哈希不同 ⇒ 判定内核的
+ *   同一条命令跑四次 ⇒ 四份原文不同 ⇒ 四个哈希不同 ⇒ 当时的判定内核
  *   「同一动作 → 同一观察/同一报错，反复 N 次」**永远凑不齐**
  *   （真机实测 t87：模型真跑了 4 次同一失败命令，层3 仍不命中）。
+ *   ★ 注：层3 证据式重复（上述「同一动作→同一观察/同一报错反复」判据）已在 2026-12-19
+ *     《提醒与双语关键词》方案中删除；这里只保留稳定指纹给历史排查 / 其它不同机制使用，
+ *     它不再是现行空转判据。
  *   ⇒ 归一化放在**采集层**（这里），把运行期信息挡在指纹**外面** ——
  *     内核自带的归一化（数字→#、时间→<time>、临时路径→<tmp>、地址→<addr>、uuid→<uuid>）
  *     就用在这一步（**不另抄一份**：抄一份迟早漂）。
@@ -241,8 +293,9 @@ export function stableResultFingerprint(text) {
  *   整条归一化后再哈希（前 100 字符相同、后面不同的两个错必须得到不同签名）。
  *   ★ **只留指纹**：归一化后的文本算完即扔，不落盘、不喂回内核。
  * ★ 空 / 取不到报错正文 ⇒ 返回空串（不产生共用签名 `e-0-0`）：调用方按「未知」兜底 ——
- *   轮次控制（src/interrupt.js 的 record）遇到 errorText 为空断链不累计；空转层3 按
- *   idleV2ActionPairs 的 `sig === ''` 跳过。
+ *   轮次控制（src/interrupt.js 的 record）遇到 errorText 为空断链不累计。
+ *   （历史注：空转层3 证据式重复已在 2026-12-19《提醒与双语关键词》方案中删除；
+ *   当年的 idleV2ActionPairs 曾按 `sig === ''` 跳过，现已不存在。）
  *
  * @param {unknown} text 已确认失败工具的报错正文（只在内存里活这一瞬间）。
  * @returns {string} 稳定报错签名（形如 `e-1a2b3c-42`）；空正文返回空串。
@@ -298,11 +351,19 @@ export function isInjectedText(text) {
  * @param {unknown} text 任意值。
  * @returns {boolean} 声明了「无需处理」返回 true。
  */
+function noActionPhraseMatches(source, phrase) {
+    if (!/^[\x20-\x7e]+$/u.test(phrase)) return source.includes(phrase);
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(/ /g, '\\s+');
+    // 「nothing to do with …」是「与…无关」的习语，不是「无需处理」。
+    const idiomGuard = phrase === 'nothing to do' ? '(?!\\s+with\\b)' : '';
+    return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])${idiomGuard}`, 'iu').test(source);
+}
+
 export function hasNoActionDeclaration(text) {
     const source = String(text ?? '');
     if (source.trim() === '') return false;
     if (/[?？]/.test(source)) return false;
-    return NO_ACTION_PHRASES.some((phrase) => source.includes(phrase));
+    return NO_ACTION_PHRASES.some((phrase) => noActionPhraseMatches(source, phrase));
 }
 
 /**
@@ -827,15 +888,16 @@ export function applyToolStart(turn, { tool = '', args = null, at = 0 } = {}) {
  *     失败也算「调过了」，但**不构成「处理了」**（施工总纲 §7.2 只认「成功的工具结果」））。
  *   · `resultFingerprint` —— 结果文本的**稳定**指纹（**归一化之后**再哈希，见
  *     {@link stableResultFingerprint}：耗时/临时路径/时间戳这类运行期信息不许打散指纹）。
- *     例外：失败但取不到报错正文（未知错误）时置空，避免接线层拿结果指纹当报错签名
- *     喂进空转层3（见下方实现注释）。
+ *     例外：失败但取不到报错正文（未知错误）时置空，避免接线层拿结果指纹当报错签名兜底
+ *     （见下方实现注释）。★ 历史上这个兜底曾喂给空转层3；层3 证据式重复已在 2026-12-19
+ *     《提醒与双语关键词》方案中删除，现值空只为「未知失败不产生假签名」。
  *   · `errorSignature` —— 失败时的**稳定报错签名**（**报错消息**的稳定指纹，形如
  *     `e-xxxx-12`；见 {@link stableErrorSignature}）；成功时为空串。
  *     签名输入是 {@link toolErrorTextOf} 取出的**已经确认失败那条的报错正文**
  *     （不属于 `resultTextOf` 的 content+value 拼接串）。
  *     **失败但正文为空 ⇒ 也是空串**（不产出共用 `e-0-0`）：由调用方按「未知」兜底 ——
- *     轮次控制 `src/interrupt.js` 的 record 遇到 errorText 为空断旧链、不累计；
- *     空转层3 的 idleV2ActionPairs 遇到空签名跳过，不参与「同一个错」比较。
+ *     轮次控制 `src/interrupt.js` 的 record 遇到 errorText 为空断旧链、不累计。
+ *     （历史注：层3 证据式重复已删除；当年的 idleV2ActionPairs 遇到空签名跳过，不再存在。）
  *   · `wrote` / `dispatched` —— 由工具名推出（写类 / 派活类）。
  *
  * @param {object} turn 回合活动对象（**就地改**）。
@@ -867,22 +929,24 @@ export function applyToolResult(turn, { tool = '', args = null, isError = false,
         entry = turn.tools[turn.tools.length - 1];
     }
     entry.ok = !failed;
-    // ★★★ t101：**先归一化再哈希** —— 运行期信息（耗时/临时路径/时间戳）不许打散指纹。
+    // ★★★ t101（历史背景）：**先归一化再哈希** —— 运行期信息（耗时/临时路径/时间戳）不许打散指纹。
     //   以前这里直接哈希原文 ⇒ 同一条失败命令跑四次得到四个不同指纹
-    //   ⇒ 层3 的「同一动作→同一观察/同一报错反复」真机上永远凑不齐（t87 实测）。
+    //   ⇒ 当时的层3「同一动作→同一观察/同一报错反复」真机上永远凑不齐（t87 实测）。
+    //   ★ 层3 证据式重复已在 2026-12-19《提醒与双语关键词》方案中删除；归一化继续保留给
+    //     稳定指纹与其它不同机制使用，不再是现行空转判据。
     entry.resultFingerprint = stableResultFingerprint(text);
     // ★ 报错签名**不再**用 resultTextOf 的 content+value 拼接串：只取这条已确认失败的报错正文
     //   （toolErrorTextOf 的确定性位置口径）；正文为空时 stableErrorSignature 返回空串，
-    //   由调用方（轮次控制 record / 空转层3）按「未知」兜底，不参与同一个错比较。
+    //   由调用方（轮次控制 record；历史上的空转层3 已删除）按「未知」兜底，不参与同一个错比较。
     entry.errorSignature = failed ? stableErrorSignature(toolErrorTextOf(result)) : '';
     if (failed && entry.errorSignature === '') {
         // ★★ 失败但取不到报错正文（未知）⇒ 明确不参与「同一个错」比较：
         //   报错签名为空之外，结果指纹也置空 —— 接线层（src/detect-runtime.js 的
-        //   `tool.errorSignature || tool.resultFingerprint || ''`）在失败时会把结果指纹兜底喂给
-        //   空转层3 当「报错签名」，若这里仍留结果指纹，空正文失败又会共用一个 token 被当真实报错
-        //   凑满 3 次。置空后层3 的 idleV2ActionPairs 因 sig 为空跳过；轮次控制 record 见
-        //   errorText 为空断旧链不累计（同一个错的比较由那边兜底）。真实原地循环仍由轮次控制的
-        //   循环检测负责，不靠这里的失败签名。
+        //   `tool.errorSignature || tool.resultFingerprint || ''`）在失败时会把结果指纹兜底塞进
+        //   errorSignature；若这里仍留结果指纹，空正文失败会共用一个 token 被当成真实报错。
+        //   （历史：层3 证据式重复曾在置空后让 idleV2ActionPairs 因 sig 为空跳过；该层已在
+        //   2026-12-19《提醒与双语关键词》方案中删除。）轮次控制 record 见 errorText 为空断旧链不累计
+        //   （同一个错的比较由那边兜底）。真实原地循环仍由轮次控制的循环检测负责，不靠这里的失败签名。
         entry.resultFingerprint = '';
     }
     entry.wrote = isWriteTool(name);
@@ -923,9 +987,11 @@ export function applyAssistantText(turn, { text = '', at = 0 } = {}) {
  * ★★★ t102：**键序无关**的稳定序列化 + **忽略 ID/指标**
  *   （口径与参照方 **OpenHands Stuck Detector** 的动作比较对齐：
  *    动作 = 工具名 + 动作内容 + 思考，其中 **ID/指标不算**）。
- *   病根（真机症状）：以前用 `JSON.stringify`，**键序不同就是两个动作**
+ *   病根（真机症状，历史背景）：以前用 `JSON.stringify`，**键序不同就是两个动作**
  *   （真机第 1 次调用是 `{"description","command"}`、后 3 次是 `{"command","description"}`
- *   ⇒ 判定内核看到的「同一动作→同一报错」根本对不上 ⇒ 层3 不命中）。
+ *   ⇒ 当时判定内核看到的「同一动作→同一报错」根本对不上 ⇒ 层3 不命中）。
+ *   ★ 注：层3 证据式重复已在 2026-12-19《提醒与双语关键词》方案中删除；键序无关 / 忽略 ID 的
+ *     稳定序列化继续保留为通用参数指纹口径（供轮次控制等不同机制使用）。
  *   ★ 键序无关这一条**与本仓老轮次控制 `src/interrupt.js` 的 `stableArgs` 同一把尺**
  *     （键排序、数组保序、字符串原样）—— 本地已评审过的实现，直接对齐，不另发明。
  *   ★ 忽略 ID 这一条也**直接复用**老闸的 `normalizeVolatile` 口径

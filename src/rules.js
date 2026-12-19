@@ -3921,18 +3921,63 @@ export function nativeGoalSetsComplete(args) {
  * @param {string} spoken 用户这一轮的原话。
  * @returns {'approve'|'reject'|''}
  */
-export function completionConfirmationVerdict(spoken) {
-    const text = String(spoken ?? '').trim().toLowerCase();
-    if (text === '') return '';
-    // ① 否定词优先（用户说「还没完」「等等」「还有 X」…）。
-    for (const marker of COMPLETION_REJECT_MARKERS) {
-        if (text.includes(marker)) return 'reject';
+/**
+ * 英文良性 / 无否定含义短语：在「否定优先」判断前先中和掉，避免 no / not / still / problem / wrong
+ * 这类单词把 `no problem`、`not bad`、`still fine`、`nothing wrong` 误判成拒绝。
+ * 只中和完整短语（词边界），真正否定（not done / still not done / still broken / there is a problem / no）不受影响。
+ */
+const COMPLETION_BENIGN_PHRASES = Object.freeze([
+    'no problem', 'no problems', 'no worry', 'no worries', 'no issue', 'no issues',
+    'not a problem', 'not an issue', 'not bad', "isn't bad", 'isnt bad',
+    'not wrong', 'nothing wrong', 'nothing is wrong', 'no complaints', 'no concern', 'no concerns',
+    'still fine', 'still good', 'still ok', 'still okay', 'still works', 'still working fine',
+    'no need to worry', "don't worry", 'dont worry', 'no harm', 'no harm done',
+]);
+
+/** 把良性短语替换成空白（保留原句其余部分，使 go ahead / done / ship it 等肯定词继续生效）。 */
+function neutralizeCompletionBenignPhrases(text) {
+    let out = text;
+    for (const phrase of COMPLETION_BENIGN_PHRASES) {
+        const escaped = phrase
+            .replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+            .replace(/'/g, "['\u2019]")
+            .replace(/ /g, '\\s+');
+        out = out.replace(new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'gu'), ' ');
     }
-    // ② 肯定词（用户说「完成了」「可以了」「收工吧」…）。
+    return out;
+}
+
+export function completionConfirmationVerdict(spoken) {
+    const raw = String(spoken ?? '').trim().toLowerCase();
+    if (raw === '') return '';
+    // ⓪ 先中和英文良性 / 无否定含义的完整短语，避免把「no problem」「not bad」等误判成拒绝。
+    const text = neutralizeCompletionBenignPhrases(raw);
+    // ① 否定优先：英文否定缩写（don't / isn't / hasn't / won't …）。
+    if (/n['\u2019]t(?![a-z])/u.test(text)) return 'reject';
+    // ② 否定词优先（用户说「还没完」「等等」「还有 X」…）。
+    for (const marker of COMPLETION_REJECT_MARKERS) {
+        if (completionMarkerMatches(text, marker)) return 'reject';
+    }
+    // ③ 肯定词（用户说「完成了」「可以了」「收工吧」…）。
     for (const marker of COMPLETION_APPROVE_MARKERS) {
-        if (text.includes(marker)) return 'approve';
+        if (completionMarkerMatches(text, marker)) return 'approve';
     }
     return '';
+}
+
+/**
+ * 完成确认词条匹配：中文沿用子串；英文按词边界、大小写不敏感（不把 undone / 更长单词当 done）。
+ *
+ * @param {string} text 已转小写的用户原话。
+ * @param {string} marker 词条（中文或英文）。
+ * @returns {boolean}
+ */
+function completionMarkerMatches(text, marker) {
+    if (!/^[\x20-\x7e]+$/u.test(marker)) return text.includes(marker);
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+        .replace(/'/g, "['\u2019]")
+        .replace(/ /g, '\\s+');
+    return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'iu').test(text);
 }
 
 /**
@@ -3965,6 +4010,47 @@ export const COMPLETION_REJECT_MARKERS = Object.freeze([
     '再改',
     '再看看',
     '再想想',
+    // 英文否定 / 未完成 / 要求继续（否定优先：not done 先命中 not，不会被 done 当肯定）。
+    'not',
+    'never',
+    'no',
+    'nope',
+    'wait',
+    'waiting',
+    'hold on',
+    'hold up',
+    'keep going',
+    'keep working',
+    'continue',
+    'redo',
+    'still',
+    'broken',
+    'failed',
+    'failing',
+    'unfinished',
+    'incomplete',
+    'pending',
+    'not yet',
+    'not done',
+    'not finished',
+    'not complete',
+    'not completed',
+    'not ready',
+    'more to do',
+    'more work',
+    'still broken',
+    'still not',
+    'wrong',
+    'problem',
+    'problems',
+    'error',
+    'errors',
+    'fix it',
+    'fix that',
+    'still needs work',
+    'needs work',
+    'needs fixing',
+    'needs more',
 ]);
 
 /**
@@ -3996,6 +4082,39 @@ export const COMPLETION_APPROVE_MARKERS = Object.freeze([
     'done',
     'finish it',
     'ship it',
+    // 英文肯定（按词边界、大小写不敏感；否定词先判，见 completionConfirmationVerdict）。
+    'all done',
+    'completed',
+    'finished',
+    'go ahead',
+    'approved',
+    'approve',
+    'looks good',
+    'looks great',
+    'looks fine',
+    'all good',
+    'sounds good',
+    'good to go',
+    'lgtm',
+    'proceed',
+    'go for it',
+    'confirmed',
+    'confirm',
+    'it is done',
+    "it's done",
+    "that's it",
+    "that's all",
+    'that is all',
+    "we're done",
+    'we are done',
+    "i'm done",
+    'i am done',
+    'ok to finish',
+    'okay to finish',
+    'complete it',
+    'close it',
+    'wrap it up',
+    'wrap up',
 ]);
 
 /**
@@ -4762,6 +4881,10 @@ export const INJECTION_TOGGLE_CLASSES = Object.freeze([
     //   （第 2、4、6…轮）时，经统一注入出口提醒：只有已确认实施方案要落地时才建目标；
     //   讨论方案 / 查资料 / 改文档这类小活不用建（默认开启，可单独关闭；同回合至多一次）。
     'goal-create-reminder',
+    // ★★ 2026-12-19（方案模块 4）：「待用户决定提醒」—— 模型在最终回复里向用户要决定、却还没用
+    //   goal_ask 把问题挂起时，下一次模型步（提问后紧接的下一 turn 结束，或累计第 12 个模型步，先到者）
+    //   经统一注入出口提醒一次「用 goal_ask(action:"ask") 挂起问题」；独立于空转/里程碑/待答陪伴，默认开启，可单独关闭。
+    'goal-ask-followup',
 ]);
 
 /**
@@ -5638,10 +5761,29 @@ export const CUE_STOP_WORDS = Object.freeze([
     '将来', '未来', '最近', '近期', '下周', '上周', '本周', '这周', '上班前', '下班前',
     '再说', '改天', '另约', '到时候', '届时', '今早', '今晚', '明早', '明晚',
     'tomorrow', 'later', 'next', 'week', 'soon', 'afterwards', 'eventually',
+    'today', 'yesterday', 'tonight',
     // 虚词 / 泛指（点了也不会让人想起某件事）
     '这个', '那个', '这些', '那些', '这样', '那样', '什么', '怎么', '一点', '一些',
     '事情', '东西', '一下', '我们', '你们', '他们', '大家', '自己', '然后', '或者',
     '现在', '本身', '之类的', '什么的', 'okay', 'something',
+    // 英文停用词（词边界、大小写不敏感；英文线索不该被 the / is / to / and 这类词凑出来）
+    'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'am',
+    'and', 'or', 'but', 'nor', 'so', 'yet', 'for', 'of', 'in', 'on', 'at', 'to', 'from',
+    'by', 'with', 'without', 'about', 'into', 'onto', 'over', 'under', 'after', 'before',
+    'between', 'through', 'during', 'as', 'than', 'then', 'if', 'else', 'because', 'while',
+    'although', 'though', 'since', 'until', 'unless', 'whether',
+    'have', 'has', 'had', 'having', 'do', 'does', 'did', 'will', 'would', 'shall', 'should',
+    'can', 'could', 'may', 'might', 'must',
+    'i', 'me', 'my', 'mine', 'myself', 'you', 'your', 'yours', 'yourself',
+    'he', 'him', 'his', 'himself', 'she', 'her', 'hers', 'herself',
+    'it', 'its', 'itself', 'we', 'us', 'our', 'ours', 'ourselves',
+    'they', 'them', 'their', 'theirs', 'themselves', 'there', 'here',
+    'who', 'whom', 'whose', 'which', 'what', 'when', 'where', 'why', 'how',
+    'this', 'that', 'these', 'those', 'some', 'any', 'all', 'both', 'each', 'every',
+    'either', 'neither', 'another', 'other', 'others', 'such', 'much', 'many', 'more',
+    'most', 'less', 'least', 'few', 'own', 'same',
+    'not', 'no', 'never', 'also', 'too', 'very', 'just', 'only', 'already', 'still',
+    'again', 'now', 'up', 'down', 'out', 'off',
 ]);
 
 /**
@@ -5682,7 +5824,20 @@ export function stripCueStopWords(text) {
     let out = String(text ?? '');
     for (const word of CUE_STOP_WORDS) {
         if (word === '') continue;
-        out = out.split(word).join(' ');
+        // 英文停用词：词边界、大小写不敏感（不伤文件名 / 路径 / 更长英文单词）；中文仍按子串抹。
+        // ★ 2026-12-19：句末的英文停用词（Send it. / Nothing to do.）也要剥掉：右侧允许句号；
+        //   但「句号后面紧跟字母/数字/路径字符」的写法（a.js / i.e. / it.js / Node.js / v1.2 / src/a.js）
+        //   仍视为标识符的一部分，不剥。
+        if (/^[A-Za-z][A-Za-z'’-]*$/u.test(word)) {
+            const escaped = word.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+            const pattern = new RegExp(
+                `(?<![A-Za-z0-9_./\\\\-])${escaped}(?![A-Za-z0-9_/\\\\-])(?!\\.[A-Za-z0-9_/\\\\-])`,
+                'giu',
+            );
+            out = out.replace(pattern, ' ');
+        } else {
+            out = out.split(word).join(' ');
+        }
     }
     return out;
 }

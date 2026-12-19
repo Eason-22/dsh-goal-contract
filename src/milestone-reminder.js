@@ -47,13 +47,35 @@ export const MILESTONE_REMINDER_TEXT = `${MILESTONE_REMINDER_HEADLINE}检测到�
 /** 里程碑未过提醒文案（逐字：新出现验收被拒或验收员未评审之后的下一个模型步注入一次）。 */
 export const MILESTONE_FAILED_REMINDER_TEXT = `${MILESTONE_FAILED_REMINDER_HEADLINE}你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。`;
 
-/** 句级「明确完成句」的正向完成表达（子串命中，按此表唯一口径；不得只靠再加泛词放宽）。 */
+/** 句级「明确完成句」的中文正向完成表达（子串命中，按此表唯一口径；不得只靠再加泛词放宽）。 */
 export const MILESTONE_COMPLETION_MARKERS = Object.freeze([
     '已完成', '做完了', '完成了', '已交付', '交付完成',
     '已修复', '修复完成', '修好了', '已改完', '改完了',
-    '已实现', '实现完成', '已通过', '验证通过', '审查通过', '测试通过',
+    '已实现', '实现完成', '已通过', '验收通过', '验证通过', '审查通过', '测试通过',
     '全绿', '已合并', '合并完成', '已发布', '发布完成', '发版成功',
     '已上线', '上线成功',
+]);
+
+/**
+ * 英文正向完成表达（**仅用于词边界正则、大小写不敏感**；不得塞进中文 `includes` 表）。
+ * 覆盖完成 / 交付 / 测试通过 / “验收通过”的常用自然写法。
+ */
+export const MILESTONE_COMPLETION_EN_MARKERS = Object.freeze([
+    'done', 'completed', 'finished', 'implemented', 'fixed', 'resolved', 'passed', 'verified',
+    'merged', 'released', 'shipped', 'deployed', 'delivered', 'landed',
+    'tests pass', 'tests passed', 'all tests pass', 'all tests passed',
+    'test passes', 'test passed', 'test suite passes', 'test suite passed',
+    'acceptance passed', 'acceptance pass', 'acceptance check passed', 'acceptance checks passed',
+    'acceptance check passes', 'acceptance checks pass', 'acceptance criteria passed',
+    'acceptance criteria pass', 'acceptance criteria met', 'acceptance criteria are met',
+    'acceptance criteria have been met', 'acceptance criteria were met', 'acceptance criteria satisfied',
+    'met the acceptance criteria', 'met all acceptance criteria',
+    'acceptance tests passed', 'acceptance tests pass', 'acceptance test passed', 'acceptance test passes',
+    'acceptance check succeeded', 'acceptance checks succeeded', 'acceptance test succeeded', 'acceptance tests succeeded',
+    'acceptance succeeded', 'acceptance was successful', 'acceptance passed successfully',
+    'validation passed', 'validation passes', 'validation succeeded', 'verification passed', 'validated',
+    'is complete', 'are complete', 'now complete', 'fully complete', 'task complete', 'work complete',
+    'all complete', 'sign-off complete', 'signed off', 'completed successfully', 'finished successfully',
 ]);
 
 /**
@@ -61,12 +83,38 @@ export const MILESTONE_COMPLETION_MARKERS = Object.freeze([
  * 判定是「子串出现即排除」（保守：宁可少提醒）。
  */
 export const MILESTONE_SENTENCE_EXCLUDE_WORDS = Object.freeze([
-    '尚未', '还未', '还没', '未完成', '没完成', '未通过', '没通过', '不通过',
+    '尚未', '还未', '还没', '未完成', '没完成', '未通过', '没通过', '不通过', '未验收通过',
     '未修复', '没修复', '未实现', '没实现', '未交付', '没交付', '未合并', '没合并',
     '失败', '报错', '红了', '不行', '不对', '不算', '不能', '无法', '没有', '没能', '未能',
     '并非', '不是', '待办', '待做', '待完成', '待修复', '待验证', '待交付', '待确认',
     '还需', '仍需', '还要', '需要继续', '接下来', '下一步', '后续', '稍后', '回头',
     '计划', '打算', '预计', '即将', '将要', '准备', '争取', '希望', '目标是',
+]);
+
+/**
+ * 英文否定 / 未完成 / 计划 / 将来 / 不确定词（按词边界、大小写不敏感排除；保守：宁可少提醒）。
+ * 缩写否定（don't / isn't / hasn't …）另由 `n't` 形态统一排除。
+ */
+export const MILESTONE_SENTENCE_EXCLUDE_EN_WORDS = Object.freeze([
+    'not', 'never', 'failed', 'fails', 'fail', 'failure', 'failures', 'error', 'errors',
+    'broken', 'unresolved', 'pending', 'todo', 'to-do', 'to do', 'to be done',
+    'still need', 'still needs', 'still need to', 'still have to', 'still working', 'still broken', 'still failing',
+    'need to', 'needs to', 'have to', 'has to', 'need work', 'needs work',
+    'not yet', 'have yet to', 'yet to', 'plan', 'planned', 'planning', 'will', 'would',
+    'going to', 'gonna', 'next', 'later', 'if', 'should', 'maybe', 'perhaps', 'might', 'must',
+    'hope', 'hopefully', 'trying', 'try to', 'attempt', 'attempted', 'in progress', 'ongoing',
+    'working on', 'wip', 'partially', 'partial', 'remaining', 'left', 'once', 'after', 'before',
+    'until', 'unless', 'as soon as', 'supposed to', 'expected to', 'want to', 'wants to',
+    'intend', 'intends', 'intended', 'aim', 'aiming', 'upcoming', 'tomorrow', 'soon',
+    'eventually', 'follow-up', 'follow up', 'no longer', 'cannot', 'cant', 'dont', 'doesnt',
+    'didnt', 'isnt', 'arent', 'wasnt', 'werent', 'havent', 'hasnt', 'hadnt', 'wont',
+    'wouldnt', 'shouldnt', 'couldnt', 'mustnt',
+]);
+
+/** 英文句首助动词 / 疑问词（词边界；命中即整句不是完成句）。 */
+const MILESTONE_QUESTION_EN_START_WORDS = Object.freeze([
+    'should', 'would', 'could', 'can', 'will', 'shall', 'is', 'are', 'was', 'were', 'do', 'does', 'did',
+    'have', 'has', 'had', 'why', 'how', 'what', 'when', 'where', 'which', 'who', 'whom', 'whose', 'whether',
 ]);
 
 /** 问句判据（任一命中即不是完成句）；固定内部常量，不允许关闭。 */
@@ -76,12 +124,15 @@ const MILESTONE_QUESTION_MARKERS = Object.freeze([
     '会不会', '能不能', '可不可以',
 ]);
 
-/** 泛词黑名单：只凭这些词重合不算「共有实词线索」。同时用于从线索里剔除。 */
+/** 泛词黑名单：只凭这些词重合不算「共有实词线索」。同时用于从线索里剔除（英文不区分大小写）。 */
 export const MILESTONE_GENERIC_CLUES = Object.freeze([
     '完成', '已完成', '做完', '做了', '测试', '通过', '已通过', '验证', '审查', '检查',
     '修复', '修好', '实现', '合并', '发布', '上线', '交付', '全绿', '成功', '发版',
     '绿灯', '正常', '没问题', '确认', '已经', '全部', '所有', '可以', 'ok', 'pass',
-    'passed', 'done', 'green', 'test', 'tests', 'passing',
+    'passed', 'done', 'green', 'test', 'tests', 'passing', 'passes', 'all', 'finished',
+    'completed', 'complete', 'ready', 'checks', 'check', 'verified', 'validated', 'validation',
+    'acceptance', 'implemented', 'fixed', 'resolved', 'merged', 'released', 'shipped',
+    'deployed', 'delivered', 'landed', 'tested', 'success', 'successful',
 ]);
 
 /** 中文二元线索里要丢弃的虚字（命中任一即丢弃那个 2 字串）。 */
@@ -97,8 +148,85 @@ function escapeRegExp(text) {
     return String(text).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
+/** 英文短语 → 词边界、大小写不敏感正则（不误伤 undone / redone 等更长单词）。 */
+function englishPhrasePattern(phrase) {
+    return new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(phrase)}(?![A-Za-z0-9_])`, 'iu');
+}
+
+const EN_COMPLETION_PATTERNS = Object.freeze(MILESTONE_COMPLETION_EN_MARKERS.map((one) => englishPhrasePattern(one)));
+const EN_EXCLUDE_PATTERNS = Object.freeze(MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.map((one) => englishPhrasePattern(one)));
+/** 英文句首助动词 / 疑问词（允许前面有几个引号 / 括号 / 列表符号）。 */
+const EN_QUESTION_START_PATTERN = new RegExp(
+    `^[\\s>"'\\u201c\\u2018(\\[\\-*_#\\x60]*(${MILESTONE_QUESTION_EN_START_WORDS.map(escapeRegExp).join('|')})(?![A-Za-z0-9_])`,
+    'iu',
+);
+/** 英文否定缩写：don't / isn't / hasn't / won't …（含弯撇号）。 */
+const EN_NEGATIVE_CONTRACTION_PATTERN = /n['\u2019]t(?![A-Za-z])/iu;
+/** 英文常见缩写（句号不切句；e.g. / i.e. / etc. 等）。 */
+const EN_ABBREVIATIONS = Object.freeze(new Set([
+    'e.g.', 'i.e.', 'etc.', 'vs.', 'v.', 'eg.', 'ie.', 'mr.', 'mrs.', 'ms.', 'dr.', 'prof.',
+    'sr.', 'jr.', 'st.', 'fig.', 'no.', 'approx.', 'esp.', 'inc.', 'ltd.', 'co.', 'corp.',
+    'u.s.', 'u.k.', 'a.m.', 'p.m.',
+]));
+
+/**
+ * 按英文句号切一句（保留句末标点；不切小数 / 版本号 / Node.js / 常见缩写）。
+ * 只在「句号 + 可选收尾引号/括号 + 空白或行尾」处切；v1.2、Node.js 的句号后不是空白 ⇒ 天然不切。
+ *
+ * @param {string} line 一行文本。
+ * @returns {string[]}
+ */
+function splitByEnglishPeriods(line) {
+    const pieces = [];
+    let start = 0;
+    for (let i = 0; i < line.length; i += 1) {
+        if (line[i] !== '.') continue;
+        let j = i + 1;
+        while (j < line.length && '"\'”’)]}'.includes(line[j])) j += 1;
+        const atBoundary = j >= line.length || /\s/u.test(line[j]);
+        if (!atBoundary) continue;
+        let k = i - 1;
+        while (k >= start && !/\s/u.test(line[k])) k -= 1;
+        const token = line.slice(k + 1, i + 1);
+        const cleaned = token.replace(/^[("'“’\[\]*_`]+/u, '').toLowerCase();
+        if (EN_ABBREVIATIONS.has(cleaned)) continue;
+        if (/^[a-z]\.$/u.test(cleaned)) continue;
+        pieces.push(line.slice(start, j));
+        start = j;
+        i = j - 1;
+    }
+    if (start < line.length) pieces.push(line.slice(start));
+    return pieces;
+}
+
+/** 按中英文句末标点与换行切句（保留句末标点）。 */
+function splitSentences(replyText) {
+    const out = [];
+    for (const line of replyText.split(/\r?\n/u)) {
+        for (const chunk of line.split(/(?<=[。！？!?；;])/u)) {
+            for (const piece of splitByEnglishPeriods(chunk)) {
+                const sentence = piece.trim();
+                if (sentence !== '') out.push(sentence);
+            }
+        }
+    }
+    return out;
+}
+
+/** 英文句子是不是问句：句末问号（已由标点切句保留，? 在问题标点表里）或句首助动词/疑问词。 */
+function isEnglishQuestion(sentence) {
+    return EN_QUESTION_START_PATTERN.test(sentence);
+}
+
+/** 英文句子是否带否定 / 未完成 / 计划 / 不确定语境。 */
+function hasEnglishExclusion(sentence) {
+    if (EN_NEGATIVE_CONTRACTION_PATTERN.test(sentence)) return true;
+    return EN_EXCLUDE_PATTERNS.some((pattern) => pattern.test(sentence));
+}
+
 /**
  * 切句并筛出「明确完成句」：返回按原文顺序的句子数组（保留句末标点；空 / 非字符串 → []）。
+ * 中文沿用子串匹配；英文按词边界、大小写不敏感匹配，并做英文问句 / 否定 / 计划排除。
  *
  * @param {any} replyText 助手最终回复正文。
  * @returns {string[]}
@@ -106,15 +234,15 @@ function escapeRegExp(text) {
 export function extractCompletionSentences(replyText) {
     try {
         if (typeof replyText !== 'string' || replyText.trim() === '') return [];
-        // 按中文 / 英文句末标点（保留在句子里）与换行切分。
-        const chunks = replyText.split(/(?<=[。！？!?；;])|\r?\n/u);
         const out = [];
-        for (const raw of chunks) {
-            const sentence = String(raw ?? '').trim();
-            if (sentence === '') continue;
-            if (!MILESTONE_COMPLETION_MARKERS.some((one) => sentence.includes(one))) continue;
+        for (const sentence of splitSentences(replyText)) {
+            const hasCompletion = MILESTONE_COMPLETION_MARKERS.some((one) => sentence.includes(one))
+                || EN_COMPLETION_PATTERNS.some((pattern) => pattern.test(sentence));
+            if (!hasCompletion) continue;
             if (MILESTONE_QUESTION_MARKERS.some((one) => sentence.includes(one))) continue;
+            if (isEnglishQuestion(sentence)) continue;
             if (MILESTONE_SENTENCE_EXCLUDE_WORDS.some((one) => sentence.includes(one))) continue;
+            if (hasEnglishExclusion(sentence)) continue;
             out.push(sentence);
         }
         return out;
@@ -163,8 +291,8 @@ export function contentCluesOf(text) {
             if (GENERIC_SET.has(String(word).toLowerCase())) continue;
             push(word);
         }
-        // 拉丁 / 数字标识符（小写化）。
-        for (const word of latinWordsOf(source)) {
+        // 拉丁 / 数字标识符（小写化；从去停用词后的文本取，英文停用词不参与线索）。
+        for (const word of latinWordsOf(stripped0)) {
             const lower = String(word).toLowerCase();
             if (Array.from(lower).length < 2) continue;
             if (GENERIC_SET.has(lower)) continue;
@@ -370,10 +498,11 @@ function toNonNegativeNumber(value) {
 
 /**
  * 规整落盘状态（坏形状回落 `{version:2, sessions:{}}`；只保留白名单键与非负有限数值）。
- * 旧 v1 状态可直接读：`stepSeq` / 冷却字段保留，新字段默认「没有待发、没有未过待提醒、水位未初始化(-1)」。
+ * 旧 v1 状态可直接读：`stepSeq` / 冷却字段保留，新字段默认「没有未过待提醒、水位未初始化(-1)」。
+ * 旧数据里的待发字段（已撤掉）一律忽略丢弃，不出现在归一化结果里，也不会恢复待发。
  *
  * @param {any} raw 读盘解析后的对象。
- * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number,pendingReminder:{at:number,step:number,turn:number}|null,pendingFailedReminder:boolean,acceptanceFailedWatermark:number}>}}
+ * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number,pendingFailedReminder:boolean,acceptanceFailedWatermark:number}>}}
  */
 export function normalizeMilestoneReminderState(raw) {
     const empty = { version: MILESTONE_REMINDER_STATE_VERSION, sessions: {} };
@@ -388,14 +517,6 @@ export function normalizeMilestoneReminderState(raw) {
             if (sessionId === '' || sessionId === '__proto__' || sessionId === 'constructor' || sessionId === 'prototype') continue;
             const value = source[sessionId];
             if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-            const pendingRaw = value.pendingReminder;
-            const pendingReminder = pendingRaw && typeof pendingRaw === 'object' && !Array.isArray(pendingRaw)
-                ? {
-                    at: toNonNegativeNumber(pendingRaw.at),
-                    step: toNonNegativeNumber(pendingRaw.step),
-                    turn: toNonNegativeNumber(pendingRaw.turn),
-                }
-                : null;
             const watermarkRaw = value.acceptanceFailedWatermark;
             const acceptanceFailedWatermark = (typeof watermarkRaw === 'number'
                 && Number.isInteger(watermarkRaw) && watermarkRaw >= 0)
@@ -407,7 +528,6 @@ export function normalizeMilestoneReminderState(raw) {
                     lastInjectedStep: toNonNegativeNumber(value.lastInjectedStep),
                     lastInjectedTurn: toNonNegativeNumber(value.lastInjectedTurn),
                     lastInjectedAt: toNonNegativeNumber(value.lastInjectedAt),
-                    pendingReminder,
                     pendingFailedReminder: value.pendingFailedReminder === true,
                     acceptanceFailedWatermark,
                 },

@@ -2803,6 +2803,16 @@ test('★★ t78 敷衍理由识别：空/纯套话算敷衍，带依据的不�
   ]) {
     assert.equal(isLazyAckReason(concrete), false, `「${concrete}」有依据，不该判敷衍`);
   }
+  // 英文敷衍短句（低优先词表补齐）：只认整句套话，带依据的长句仍不算。
+  for (const lazy of ['looks fine', 'Looks fine!', 'looks good', 'no change', 'No changes.', 'same as before', 'LGTM', 'still accurate', 'as before', 'nothing changed']) {
+    assert.equal(isLazyAckReason(lazy), true, `「${lazy}」应判敷衍`);
+  }
+  for (const concrete of [
+    'looks fine because the acceptance item was reworded in revision 2',
+    'no change to the milestone list, but I added a new check for the export report',
+  ]) {
+    assert.equal(isLazyAckReason(concrete), false, `「${concrete}」有依据，不该判敷衍`);
+  }
 });
 
 test('★★★ t78 对账入口（goal_ack / goal_claim）已下线 —— 注册表里查不到它，指纹与 roundIntent 随之不再留痕', async () => {

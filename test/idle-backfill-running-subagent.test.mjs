@@ -9,16 +9,20 @@
  * 本文件用**真的 apply() 插件入口**（假宿主 ctx 只给最小面 + 宿主形状的 subagents/agents 服务）
  * 钉住：running 数确实从读取层经真实 agent/pre-step 接线走到 runtime.onTurnEnd，不是测试手传 context。
  *
+ * ★★ 2026-12-19（方案模块 3.1/3.2/3.3）：旧层3 已删 + detectFrom 生效 ⇒
+ *   上一轮用「8 次失败的同一工具调用」攒满长窗（全部无推进轮），补记时由层4 多窗口燃烧率判空转；
+ *   默认档 detectFrom=3 ⇒ 第一次判空转只 continue（不注入提示），但 verdict 已从 waiting 变为 idle。
+ *
  * 覆盖：
- *   a. 补记 + 运行中子代理>0（上一轮有本会命中层3 的重复工具调用）⇒ 层1 waiting/continue、无 idle 提示；
- *   b. 同场景 running=0 ⇒ 仍照常命中层3 并注入空转提示（检测器没被关掉/不冒充等待）；
+ *   a. 补记 + 运行中子代理>0（上一轮攒满 8 个无推进轮）⇒ 层1 waiting/continue、无 idle 提示；
+ *   b. 同场景 running=0 ⇒ 仍照常命中层4 空转（verdict=idle/layer4、continue、不冒充等待）；
  *   c. 正常收尾 running>0 仍等待；非树根成员读回 null 不采用（补记也照常判空转）；
  *   d. 补记读取抛错/服务缺失/超时 ⇒ fail-open 不冒充等待，仍照常判空转；超时不拖垮 pre-step；
  *   e. 补记回合的「未处理的消息」等合法提醒不被等待态压制；
  *   f. 懒读取对照：无 pending 的普通 pre-step 不做子代理查询；正常收尾查一次；之后普通 pre-step 不再查；
  *   g. 旧调用形状 runtime.onUserMessage(payload)（不传 context）向后兼容、不抛错、不冒充等待；
  *   h. 多会话隔离：同一插件实例下 A（running=2）补记等待、C（读取抛错）不继承 A 的数仍判空转、
- *      B（running=0）补记仍判空转给提示；各自树根/后代/审计/状态互不串、互不清。
+ *      B（running=0）补记仍判空转；各自树根/后代/审计/状态互不串、互不清。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -213,18 +217,21 @@ async function preStep(host, sessionId, turn, quote) {
 }
 
 /**
- * 开一个「上一轮被打断」的回合：用户发话 → 4 次同样的成功工具调用 → **不发 turn-stopping**。
+ * 开一个「上一轮被打断」的回合：用户发话 → 8 次失败的同一工具调用 → **不发 turn-stopping**。
  *
- * 4 次同一动作 + 同一观察在无人 running 时会命中层3「同一动作→同一观察反复 4 次」，
- * 补记时若没有正确进入等待态就会真的给出空转提醒 —— 这使「等待豁免」可判别。
+ * ★★ 2026-12-19：旧层3（4/3/3/6）已删。这里用 8 次失败调用 = 8 个「无推进轮」
+ *   （长窗 8 轮填满、燃烧率 1、最近 1 轮仍无推进）⇒ 无等待豁免时由**层4 多窗口燃烧率**
+ *   判空转（等待态下仍被层1 豁免）。这使「等待豁免」仍可判别。
  */
-async function openInterruptedTurnWithRepeatedCalls(host, sessionId) {
+async function openInterruptedTurnWithRepeatedCalls(host, sessionId, { failed = true } = {}) {
     await preStep(host, sessionId, 1, '先做这个任务');
     const onResult = host.handlers.get('tools/result');
     assert.equal(typeof onResult, 'function', 'tools/result 必须注册（工具结果从这里进采集层）');
     const execution = { name: 'ops_read', args: { path: 'a.txt' }, agent: { id: sessionId, session: { id: sessionId } } };
-    for (let i = 0; i < 4; i += 1) {
-        onResult(execution, { content: '文件内容：42 行', isError: false });
+    for (let i = 0; i < 8; i += 1) {
+        onResult(execution, failed
+            ? { content: '同样的报错', isError: true }
+            : { content: '文件内容：42 行', isError: false });
     }
 }
 
@@ -240,7 +247,9 @@ test('★★★ a. 真实 pre-step 补记 + 运行中子代理>0：补记回合�
         });
         try {
             const sid = 'root-1';
-            await openInterruptedTurnWithRepeatedCalls(host, sid);
+            // ★ 等待态用例：上一轮用成功工具调用（已处理用户消息 ⇒ 不应另有未处理消息提醒）；
+            //   等待豁免与这些调用是否成功无关（有 running 子代理 ⇒ 层1 waiting）。
+            await openInterruptedTurnWithRepeatedCalls(host, sid, { failed: false });
             assert.equal(host.calls.listDescendants, 0, '开回合本身不应查询子代理（首轮无 pending ⇒ 懒读取）');
             assert.equal(host.calls.rootOf, 0, '开回合本身不调用 subagents.rootOf');
 
@@ -273,10 +282,10 @@ test('★★★ a. 真实 pre-step 补记 + 运行中子代理>0：补记回合�
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
- * b. 对照：补记 running=0 ⇒ 仍照常命中空转提示（不冒充等待）
+ * b. 对照：补记 running=0 ⇒ 仍照常判空转（层4 多窗口燃烧率），不是无条件等待
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★★★ b. 对照：同一补记场景 but 子代理全部 inactive（running=0）⇒ 仍命中层3 空转并注入提示', async () => {
+test('★★★ b. 对照：同一补记场景 but 子代理全部 inactive（running=0）⇒ 仍命中层4 空转（首次判空转按 detectFrom 不提示）', async () => {
     await withIdleDefaults(async () => {
         const host = mountHost({
             entries: [{ id: 'sub-1', kind: 'child' }],
@@ -288,16 +297,17 @@ test('★★★ b. 对照：同一补记场景 but 子代理全部 inactive（ru
             const decision = await preStep(host, sid, 2, '算了先做别的');
             const texts = textsOf(decision);
             const hints = idleHintsOf(texts);
-            assert.equal(hints.length, 1, '★ 没有子代理在跑 ⇒ 检测器照常工作，补记时注入空转提醒：' + JSON.stringify(texts));
-            assert.ok(hints[0].includes('没有产生新的进展'), '提示正文是既有空转提醒文案：' + hints[0]);
+            assert.equal(hints.length, 0, '★ 这是第 1 次判空转（未到 detectFrom=3）⇒ 不注入提示：' + JSON.stringify(texts));
             assert.equal(host.calls.listDescendants, 1, '补记时仍读取了宿主运行态（读到 0）');
 
             const idle = lastIdleAudit(await readAudit(host.dir));
             assert.ok(idle);
             assert.equal(idle.interrupted, true);
             assert.equal(idle.verdict, 'idle', '★ running=0 ⇒ 照常判空转，不是无条件等待');
-            assert.equal(idle.layer, 3, '★ 命中层3「同一动作→同一观察反复 4 次」');
-            assert.equal(idle.action, 'hint', '★ 按默认档给第 1 次提示');
+            assert.equal(idle.layer, 4, '★ 命中层4「多窗口燃烧率」（旧层3 已删）');
+            assert.equal(idle.action, 'continue', '★ 默认档 detectFrom=3：第 1 次判空转只 continue');
+            assert.ok(JSON.stringify(idle.evidence).includes('燃烧率'), '★ 证据是层4 燃烧率：' + JSON.stringify(idle.evidence));
+            assert.ok(!JSON.stringify(idle.evidence).includes('同一动作'), '★ 不得出现旧层3 证据');
         } finally {
             host.cleanup();
         }
@@ -316,7 +326,8 @@ test('★★★ c1. 正常回合收尾（agent/turn-stopping）running>0：仍�
         });
         try {
             const sid = 'root-1';
-            await openInterruptedTurnWithRepeatedCalls(host, sid);
+            // ★ 等待态用例：成功工具调用（已处理用户消息）；有 running 子代理 ⇒ 层1 waiting。
+            await openInterruptedTurnWithRepeatedCalls(host, sid, { failed: false });
             const stop = host.handlers.get('agent/turn-stopping');
             assert.equal(typeof stop, 'function', 'agent/turn-stopping 必须注册');
             await stop({ ...sessionOf(sid), turn: { id: 'turn-1' } });
@@ -340,7 +351,7 @@ test('★★★ c1. 正常回合收尾（agent/turn-stopping）running>0：仍�
     });
 });
 
-test('★★★ c2. 非树根成员（成员/子代理会话）不采用该来源：补记时即使自己+兄弟在跑也照常判空转、给提示', async () => {
+test('★★★ c2. 非树根成员（成员/子代理会话）不采用该来源：补记时即使自己+兄弟在跑也照常判空转（层4、非 waiting）', async () => {
     await withIdleDefaults(async () => {
         const host = mountHost({
             rootId: 'root-1',
@@ -352,7 +363,7 @@ test('★★★ c2. 非树根成员（成员/子代理会话）不采用该来�
             await openInterruptedTurnWithRepeatedCalls(host, sid);
             const decision = await preStep(host, sid, 2, '算了先做别的');
             const texts = textsOf(decision);
-            assert.equal(idleHintsOf(texts).length, 1, '★ 非树根会话不被自己/兄弟的 running 压制：照常给空转提示');
+            assert.equal(idleHintsOf(texts).length, 0, '★ 首次判空转未到 detectFrom=3 ⇒ 暂不提示：' + JSON.stringify(texts));
             assert.equal(host.calls.rootOf, 1, '树根判定确实被调用（读回 null 后不采用）');
             assert.equal(host.calls.listDescendants, 0, '★ 非树根不采用时不再列后代');
 
@@ -360,8 +371,8 @@ test('★★★ c2. 非树根成员（成员/子代理会话）不采用该来�
             assert.ok(idle);
             assert.equal(idle.interrupted, true);
             assert.equal(idle.verdict, 'idle', '★ 非树根成员补记照常判空转，不是 waiting');
-            assert.equal(idle.layer, 3);
-            assert.equal(idle.action, 'hint');
+            assert.equal(idle.layer, 4, '★ 命中层4（旧层3 已删）');
+            assert.equal(idle.action, 'continue', '★ 第 1 次判空转只 continue（detectFrom=3）');
         } finally {
             host.cleanup();
         }
@@ -372,7 +383,7 @@ test('★★★ c2. 非树根成员（成员/子代理会话）不采用该来�
  * d. 读取异常 / 服务缺失 / 超时 ⇒ fail-open 不冒充等待
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★★★ d. 补记时读取抛错 / 服务缺失 / 超时 ⇒ fail-open 不冒充等待，仍照常判空转给提示；超时不拖垮 pre-step', async () => {
+test('★★★ d. 补记时读取抛错 / 服务缺失 / 超时 ⇒ fail-open 不冒充等待，仍照常判空转（层4）；超时不拖垮 pre-step', async () => {
     await withIdleDefaults(async () => {
         const cases = [
             { tag: '抛错', options: { throws: true }, listCalls: 1 },
@@ -390,7 +401,7 @@ test('★★★ d. 补记时读取抛错 / 服务缺失 / 超时 ⇒ fail-open �
                 const decision = await preStep(host, sid, 2, '算了先做别的');
                 const tookMs = Math.round(performance.now() - t0);
                 const texts = textsOf(decision);
-                assert.equal(idleHintsOf(texts).length, 1, `${one.tag}：读取不到 running ⇒ 不冒充等待，照常给空转提示`);
+                assert.equal(idleHintsOf(texts).length, 0, `${one.tag}：首次判空转未到 detectFrom=3 ⇒ 暂不提示（不是被等待压制的）`);
                 assert.equal(host.calls.listDescendants, one.listCalls, `${one.tag}：读取路径调用次数符合预期`);
                 if (one.tag.startsWith('超时')) {
                     assert.ok(tookMs >= 2500, `超时分支至少等到近 3000ms 上限才放行（实际 ${tookMs}ms）`);
@@ -400,8 +411,8 @@ test('★★★ d. 补记时读取抛错 / 服务缺失 / 超时 ⇒ fail-open �
                 assert.ok(idle, `${one.tag}：仍写出 idle 审计行`);
                 assert.equal(idle.interrupted, true);
                 assert.equal(idle.verdict, 'idle', `${one.tag}：fail-open ⇒ 不判 waiting`);
-                assert.equal(idle.layer, 3);
-                assert.equal(idle.action, 'hint');
+                assert.equal(idle.layer, 4, `${one.tag}：命中层4 多窗口燃烧率（旧层3 已删）`);
+                assert.equal(idle.action, 'continue', `${one.tag}：第 1 次判空转只 continue（detectFrom=3）`);
             } finally {
                 host.cleanup();
             }
@@ -486,7 +497,7 @@ test('★★★ f. 懒读取对照：无 pending 的普通 pre-step 不查子代
  * g. 旧调用形状向后兼容
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★★★ g. 向后兼容：runtime.onUserMessage(payload) 旧调用（不传 context）不抛错、正常开回合；补记旧调用不冒充等待', async () => {
+test('★★★ g. 向后兼容：runtime.onUserMessage(payload) 旧调用（不传 context）不抛错、正常开回合；补记旧调用不冒充等待（命中层4、首次判空转不提示）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-backfill-rs-compat-'));
     const runtime = createDetectRuntime({
         stateDir: dir,
@@ -505,11 +516,11 @@ test('★★★ g. 向后兼容：runtime.onUserMessage(payload) 旧调用（不
         assert.equal(opened, null, '没有待补记回合 ⇒ onUserMessage 旧调用返回 null，不抛错');
         assert.equal(runtime.listTurns('s1').length, 1, '正常开了第一回合');
 
-        // 4 次同动作同观察 —— 没有等待豁免时会命中层3。
-        for (let i = 0; i < 4; i += 1) {
+        // 8 次失败的同一工具调用 = 8 个无推进轮（长窗 8 轮填满、燃烧率 1）⇒ 没有等待豁免时由层4 判空转。
+        for (let i = 0; i < 8; i += 1) {
             runtime.onToolCall(
                 { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
-                { content: '文件内容：42 行', isError: false },
+                { content: '同样的报错', isError: true },
             );
         }
 
@@ -527,9 +538,10 @@ test('★★★ g. 向后兼容：runtime.onUserMessage(payload) 旧调用（不
         assert.ok(backfilled && typeof backfilled === 'object', '旧调用形状仍返回补记判定（不抛错）');
         assert.notEqual(backfilled.idle?.verdict?.verdict, 'waiting', '旧调用没传 runningSubagents ⇒ 不冒充等待');
         assert.equal(backfilled.idle?.verdict?.verdict, 'idle', '旧调用仍照常判空转');
-        assert.equal(backfilled.idle?.verdict?.layer, 3, '旧调用仍命中层3');
-        assert.equal(backfilled.injected, true, '旧调用补记的空转提示照常注入');
-        assert.ok(String(backfilled.text ?? '').startsWith('【空转提醒】'), '补记结果带既有空转提醒正文：' + backfilled.text);
+        assert.equal(backfilled.idle?.verdict?.layer, 4, '旧调用命中层4 多窗口燃烧率（旧层3 已删）');
+        assert.equal(backfilled.idle?.action, 'continue', '★ 第 1 次判空转只 continue（detectFrom=3）⇒ 暂不提示');
+        assert.equal(backfilled.idle?.hintText, '', '首次判空转不产空转提示正文');
+        assert.ok(!String(backfilled.text ?? '').includes('【空转提醒】'), '首次判空转未到 detectFrom ⇒ 不注入空转提示（其它合法提醒不算）');
         assert.equal(runtime.listTurns('s1').length, 2, '补记之后新一回合正常打开');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -540,7 +552,7 @@ test('★★★ g. 向后兼容：runtime.onUserMessage(payload) 旧调用（不
  * h. 专门的多会话隔离回归（同一插件实例，两棵/三棵宿主形状子代理树）
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★★★ h. 多会话隔离（同一插件实例）：A running=2 补记判等待；C 读取失败不继承 A 的数；B running=0 补记仍判空转给提示', async () => {
+test('★★★ h. 多会话隔离（同一插件实例）：A running=2 补记判等待；C 读取失败不继承 A 的数；B running=0 补记仍判空转（层4、非 waiting）', async () => {
     await withIdleDefaults(async () => {
         // 同一个真实 apply() 实例下，各会话有各自树根的后代与状态：
         //   root-A：2 个 running 子代理；
@@ -565,7 +577,7 @@ test('★★★ h. 多会话隔离（同一插件实例）：A running=2 补记�
         });
         try {
             // 三个会话的「被打断回合」都在同一实例里先开着（都还没有 turn-stopping）：
-            // 同动作同观察 4 次 —— 没有等待豁免时每一会话的补记都会命中层3 并给提示。
+            // 每会话 8 次失败调用（8 个无推进轮）—— 没有等待豁免时每一会话的补记都会命中层4 判空转。
             await openInterruptedTurnWithRepeatedCalls(host, 'root-A');
             await openInterruptedTurnWithRepeatedCalls(host, 'root-B');
             await openInterruptedTurnWithRepeatedCalls(host, 'root-C');
@@ -594,7 +606,7 @@ test('★★★ h. 多会话隔离（同一插件实例）：A running=2 补记�
             //   （这一步专抓「读不到时回退到上一次读到的运行数」这类跨会话全局兜底。）
             const decisionC = await preStep(host, 'root-C', 2, 'C 也先这样');
             const hintsC = idleHintsOf(textsOf(decisionC));
-            assert.equal(hintsC.length, 1, '★ C 读取失败 ⇒ fail-open 不冒充等待，补记照常注入空转提醒：' + JSON.stringify(textsOf(decisionC)));
+            assert.equal(hintsC.length, 0, '★ C 首次判空转未到 detectFrom=3 ⇒ 暂不提示（不是被等待压制）：' + JSON.stringify(textsOf(decisionC)));
             assert.equal(host.calls.listDescendants, 2, 'C 也走了一次自己的读取（抛错）');
 
             const auditAfterC = await readAudit(host.dir);
@@ -602,9 +614,10 @@ test('★★★ h. 多会话隔离（同一插件实例）：A running=2 补记�
             assert.ok(idleC, 'C 的补记要写 idle 审计行');
             assert.equal(idleC.interrupted, true);
             assert.equal(idleC.verdict, 'idle', '★ C 不能继承 A 的等待态/计数 ⇒ 仍判空转');
-            assert.equal(idleC.layer, 3, '★ C 命中自己的层3 证据');
-            assert.equal(idleC.action, 'hint', '★ C 照常按默认档给提示');
-            assert.ok(!JSON.stringify(idleC.evidence).includes('子代理'), 'C 的层3 证据不得混入 A 的「子代理正在跑」');
+            assert.equal(idleC.layer, 4, '★ C 命中自己的层4 多窗口燃烧率证据（旧层3 已删）');
+            assert.equal(idleC.action, 'continue', '★ C 第 1 次判空转只 continue（detectFrom=3）');
+            assert.ok(JSON.stringify(idleC.evidence).includes('燃烧率'), 'C 的证据是层4 燃烧率：' + JSON.stringify(idleC.evidence));
+            assert.ok(!JSON.stringify(idleC.evidence).includes('子代理'), 'C 的层4 证据不得混入 A 的「子代理正在跑」');
             // A 的记录不被 C/B 的补记改写；C 已消耗的 pending 不外溢。
             assert.deepEqual(
                 auditAfterC.filter((line) => line.kind === 'idle' && line.sessionId === 'root-A').at(-1),
@@ -616,16 +629,15 @@ test('★★★ h. 多会话隔离（同一插件实例）：A running=2 补记�
             const decisionB = await preStep(host, 'root-B', 2, 'B 也先这样');
             const textsB = textsOf(decisionB);
             const hintsB = idleHintsOf(textsB);
-            assert.equal(hintsB.length, 1, '★ B 没有运行中子代理 ⇒ 补记仍照常命中空转并注入提示：' + JSON.stringify(textsB));
-            assert.ok(hintsB[0].includes('没有产生新的进展'), 'B 的提示是既有空转提醒文案：' + hintsB[0]);
+            assert.equal(hintsB.length, 0, '★ B 首次判空转未到 detectFrom=3 ⇒ 暂不提示（不是被 A 的 running=2 压制）：' + JSON.stringify(textsB));
 
             const auditFinal = await readAudit(host.dir);
             const idleB = auditFinal.filter((line) => line.kind === 'idle' && line.sessionId === 'root-B').at(-1);
             assert.ok(idleB, 'B 的补记要写 idle 审计行（说明 A/C 没有清掉 B 的 pending 状态）');
             assert.equal(idleB.interrupted, true, 'B 确实是走补记判出来的');
             assert.equal(idleB.verdict, 'idle', '★ B 补记照常判空转，不能被 A 的 running=2 带成等待');
-            assert.equal(idleB.layer, 3);
-            assert.equal(idleB.action, 'hint');
+            assert.equal(idleB.layer, 4, '★ B 命中层4 多窗口燃烧率（旧层3 已删）');
+            assert.equal(idleB.action, 'continue', '★ B 第 1 次判空转只 continue（detectFrom=3）');
             assert.ok(!JSON.stringify(idleB.evidence).includes('子代理'), 'B 的审计证据不得出现 A 的「还有 N 个子代理正在跑」');
             assert.notEqual(idleB.verdict, 'waiting', '★ B 与 A 的等待态互不串');
 

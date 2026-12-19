@@ -13,7 +13,7 @@
 
 > 本契约把用户已拍板的改造钉成**可观察行为 + 精确接口 + 唯一写区**。实现时若现行代码与本契约冲突，以本契约为准；若要变更口径，先由队长修订本契约，不允许实现者各自另定口径。
 
-> ⚠️ **已被 2026-12-19 复核方案取代（仅里程碑提醒相关口径）**：本契约中与「里程碑更新提醒」有关的原始口径——§1.D、§2.4、§2.5 相关行、§3.2 的 `milestone-reminder` 测试说明、§4.3 的 T-D3 / T-D6 / T-D8、§5 的 ACC-D3 / ACC-D4、§7 第 5 条、§8 相关说明——已被 2026-12-19 复核方案取代。**唯一权威新口径见 [docs/requirements-milestone-reminder-acceptance-20261219.md](./requirements-milestone-reminder-acceptance-20261219.md)**：软提醒文案 B（不点名）、冷却期命中落盘待发不丢、一次性未过提醒、验收员 2048 额度 / 截断识别 / 加额重试 / 未评审回执、收尾闸覆盖无子验收里程碑、通过后自动结清过期 owed 欠账。以下旧文本仅作 2026-12-17 历史留档，与本文档冲突之处一律以新文档为准，不得再作为实现或验收依据；本契约其余部分（执行方案移除、面板两列、未完结事项等）仍然有效。
+> ⚠️ **已被 2026-12-19 复核方案取代（仅里程碑提醒相关口径）**：本契约中与「里程碑更新提醒」有关的原始口径——§1.D、§2.4、§2.5 相关行、§3.2 的 `milestone-reminder` 测试说明、§4.3 的 T-D3 / T-D6 / T-D8、§5 的 ACC-D3 / ACC-D4、§7 第 5 条、§8 相关说明——已被 2026-12-19 复核方案取代。**里程碑与验收员复核口径见 [docs/requirements-milestone-reminder-acceptance-20261219.md](./requirements-milestone-reminder-acceptance-20261219.md)；其中里程碑冷却 / 状态字段 / 双语相关口径已被 [docs/requirements-reminder-bilingual-20261219.md](./requirements-reminder-bilingual-20261219.md) 取代：冷却期命中当场丢弃、不落盘待发、无新命中不补发，状态 v2 彻底移除 `pendingReminder`，完成句补「验收通过 / 未验收通过」与英文词族。未过提醒、验收员 2048 额度 / 截断识别 / 加额重试 / 未评审回执、收尾闸覆盖无子验收里程碑、通过后自动结清过期 owed 欠账仍以那份复核文档为准。** 以下旧文本仅作 2026-12-17 历史留档，与本文档冲突之处一律以新文档为准，不得再作为实现或验收依据；本契约其余部分（执行方案移除、面板两列、未完结事项等）仍然有效。
 
 ---
 
@@ -47,7 +47,7 @@
 - 每次判定走现有统一注入出口 `injectWithAudit` 并写 `injections.jsonl`；关掉也写 `injected:false`。（仍有效）
 - 仅在目标仍进行中且存在未勾的里程碑 / 验收条目时评估。（仍有效）
 - 证据只取助手给用户看的**最终回复文本**；句级明确完成句必须与当前**仍未勾选**的条目有共有**实词**线索（不能只凭「完成 / 测试 / 通过」等泛词命中）；匹配不到不提醒；已勾的不提。（仍有效；命中项现在只决定是否提醒，不再点名）
-- 冷却：每会话独立、跨轮累计；距上次提醒至少 **24 个模型步** AND 至少 **4 个 turn**；上次在第 t turn 注入，t+1/t+2/t+3 不注入，最早 t+4；双条件同时满足才可注入；~~被冷却挡下的旧证据直接丢弃、不排队补发~~（**已被 2026-12-19 复核方案取代**：改为命中落盘为待发、冷却只延后不丢弃，到期发一次并清零，见新文档 §1.3）；步数按会话累计模型步序号（不是每轮重置的 step）。（仍有效）
+- 冷却：每会话独立、跨轮累计；距上次提醒至少 **24 个模型步** AND 至少 **4 个 turn**；上次在第 t turn 注入，t+1/t+2/t+3 不注入，最早 t+4；双条件同时满足才可注入；~~被冷却挡下的旧证据直接丢弃、不排队补发~~（**已被 2026-12-19 提醒与双语关键词方案取代，最终口径**：冷却中命中当场丢弃、不落盘待发、无新命中不补发；旧 v2 的「落盘待发保留」版本也已被取代，见 [requirements-reminder-bilingual-20261219.md](./requirements-reminder-bilingual-20261219.md) §2.1）；步数按会话累计模型步序号（不是每轮重置的 step）。（仍有效）
 - ~~文案：一句短提醒，只提命中的那一条（必要时最多 2 条）仍未勾的条目，并给出下一步 `goal_milestone(action:"accept")` 与附证据的指引；不列清单、不自动勾选、不阻断。~~（**已被 2026-12-19 复核方案取代**：改为不点名条目的软提醒文案 B，逐字文案与约束见新文档 §1.2；「最多 2 条 / 实词线索点名」退场）
 - 独立注入开关类名 / 中文标签、设置页 class 列表镜像（client 里同一份）同步纳入。（仍有效；新增的一次性未过提醒共用同一个开关，设置 hint 改为新文案，见新文档 §2 / §5）
 
@@ -61,7 +61,7 @@
 ### F. 测试 / 验证 / 真机验收
 
 - 给定可重跑命令（全量 `node --test test/`、相关定向测试、`node --check`、`node src/client.js` 后 dist 幂等）；每个验收点写成可观察行为。
-- 必须覆盖：旧账本兼容、notes 去重及超 200 条仍保留、temp-dir 临时物不出现 / 不挡收尾、提醒正反例、双冷却边界（23 vs 24 步、3 vs 4 turn）、开关关掉仍审计、非 active / 已勾不提醒、~~冷却内丢弃不补发~~（**已被 2026-12-19 复核方案取代**：改为冷却中命中保留待发、到期发一次并清零；并新增未过提醒 / 验收员 / 收尾闸 / 自动结清口径，见新文档 §6 / §8）。
+- 必须覆盖：旧账本兼容、notes 去重及超 200 条仍保留、temp-dir 临时物不出现 / 不挡收尾、提醒正反例、双冷却边界（23 vs 24 步、3 vs 4 turn）、开关关掉仍审计、非 active / 已勾不提醒、~~冷却内丢弃不补发~~（**最终口径恢复为冷却中命中当场丢弃、不落盘待发、无新命中不补发；并保留未过提醒 / 验收员 / 收尾闸 / 自动结清与中英双语口径，见 [requirements-reminder-bilingual-20261219.md](./requirements-reminder-bilingual-20261219.md) §2 / §8**）。
 - UI 真机验收在集成 / 队长重载后做（本契约与实现阶段不重载）。
 
 ### G. 版本 / 提交 / 发版不在本任务
@@ -178,7 +178,7 @@
 
 #### 2.2.3 文档同步
 
-- `README.md` / `README.en.md` 更新：不再宣称执行方案 / 执行文档 / 漂移提示 / 调整记录落盘；写明面板两列（目标里程碑详情 + 未完结事项）、改动记录浮窗含筛选与「加载全部」、未完结事项以服务端归约为准、系统临时目录验证脚本不算待办、~~里程碑更新提醒（默认开启，24 步 + 4 turn 双冷却，可在设置关闭，关掉仍审计但不注入）~~（⚠️ **里程碑提醒与验收员口径已被 2026-12-19 复核方案取代**：README 需写明软提醒文案 B 不点名、冷却中命中保留待发到期发一次、一次性未过提醒共用开关、验收员 2048 / 截断识别 / 加额重试 / 未评审≠被拒可原样重交、收尾闸覆盖无子验收里程碑与通过后自动结清过期欠账，见新文档 §1–§8）。两文语言不同、事实一致；不改版本号 / 不写发版记录。
+- `README.md` / `README.en.md` 更新：不再宣称执行方案 / 执行文档 / 漂移提示 / 调整记录落盘；写明面板两列（目标里程碑详情 + 未完结事项）、改动记录浮窗含筛选与「加载全部」、未完结事项以服务端归约为准、系统临时目录验证脚本不算待办、~~里程碑更新提醒（默认开启，24 步 + 4 turn 双冷却，可在设置关闭，关掉仍审计但不注入）~~（⚠️ **里程碑提醒与验收员口径已被 2026-12-19 复核方案取代**：README 需写明软提醒文案 B 不点名、冷却中命中当场丢弃不落盘待发且无新命中不补发、一次性未过提醒共用开关、验收员 2048 / 截断识别 / 加额重试 / 未评审≠被拒可原样重交、收尾闸覆盖无子验收里程碑与通过后自动结清过期欠账，见新文档 §1–§8）。两文语言不同、事实一致；不改版本号 / 不写发版记录。
 
 ### 2.3 C —— 未完结事项服务端归约 + 系统临时目录口径
 
@@ -294,7 +294,7 @@ export function actionableOpenNotes(notes, { tmpDir = os.tmpdir() } = {}) // -> 
 
 #### 2.4.1 新增纯模块 `src/milestone-reminder.js`（impl-B）
 
-> ⚠️ **以下常量 / 签名是 2026-12-17 旧口径，已被 2026-12-19 复核方案取代**（见新文档 §1）：`MILESTONE_REMINDER_MAX_ITEMS`、`MILESTONE_REMINDER_TITLE_MAX` 已删除；`MILESTONE_REMINDER_STATE_VERSION` 已升为 2；`matchPendingMilestones` 不排序、不截断、不返回 `score`；`milestoneReminderText(matches)` 返回逐字文案 B；`normalizeMilestoneReminderState` 新增 `pendingReminder / pendingFailedReminder / acceptanceFailedWatermark` 并兼容 v1。旧文本保留仅作历史对照。
+> ⚠️ **以下常量 / 签名是 2026-12-17 旧口径，已被 2026-12-19 复核方案取代**（见新文档 §1）：`MILESTONE_REMINDER_MAX_ITEMS`、`MILESTONE_REMINDER_TITLE_MAX` 已删除；`MILESTONE_REMINDER_STATE_VERSION` 已升为 2；`matchPendingMilestones` 不排序、不截断、不返回 `score`；`milestoneReminderText(matches)` 返回逐字文案 B；`normalizeMilestoneReminderState` 新增 `pendingFailedReminder / acceptanceFailedWatermark` 并兼容 v1（⚠️ **已被 2026-12-19 提醒与双语关键词方案最终口径取代**：状态 v2 彻底没有 `pendingReminder`，旧数据带该字段读入即忽略丢弃；冷却中命中当场丢弃、不落盘待发、无新命中不补发，见 [requirements-reminder-bilingual-20261219.md](./requirements-reminder-bilingual-20261219.md) §2）。旧文本保留仅作历史对照。
 
 纯函数模块：确定性、零 IO、不改入参、坏输入不抛错（返回空结果 / false）。可 import `./rules.js` 的线索纯函数与停用词表（`CUE_TOPIC_WORDS` / `topicWordsOf` / `latinWordsOf` / `stripCueStopWords`）与 `./ledger.js` 的归约纯函数（`reduceAcceptanceState`、`reduceGoalState`、`completionRequestOf`、`waitingHumanOf`），不 import `index.js`；不引入环（rules.js 不 import 本模块）。导出签名与常量全部定死：
 
@@ -380,7 +380,7 @@ export function milestoneReminderCoolingDown({ currentStep, currentTurn, lastInj
 /** ⚠️ 已被 2026-12-19 复核方案取代：现返回逐字软提醒文案 B，不取名、不截断（见新文档 §1.2）。生成注入文案（§2.4.6 逐字模板）；matches 为空 → ''。只取排序后的前 2 条。 */
 export function milestoneReminderText(matches) // -> string
 
-/** ⚠️ 已被 2026-12-19 复核方案取代：现为 v2，新增 pendingReminder / pendingFailedReminder / acceptanceFailedWatermark，旧 v1 可读（见新文档 §1.4）。规整落盘状态（坏形状回落 {version:1, sessions:{}}；只保留白名单键与非负有限数值）。 */
+/** ⚠️ 已被 2026-12-19 提醒与双语关键词方案最终口径取代：现为 v2，字段为 pendingFailedReminder / acceptanceFailedWatermark，彻底没有 pendingReminder（旧数据带该字段读入即丢弃），旧 v1 可读（见 requirements-reminder-bilingual-20261219.md §2.2）。规整落盘状态（坏形状回落 {version:2, sessions:{}}；只保留白名单键与非负有限数值）。 */
 export function normalizeMilestoneReminderState(raw) // -> {version:1, sessions: Record<string,{stepSeq,lastInjectedStep,lastInjectedTurn,lastInjectedAt}>}
 ```
 
@@ -462,7 +462,7 @@ export function normalizeMilestoneReminderState(raw) // -> {version:1, sessions:
 
 #### 2.4.4 双冷却（每会话独立、跨轮累计、持久化）
 
-> ⚠️ **已被 2026-12-19 复核方案取代**（见新文档 §1.3 / §1.4）：本节下方的落盘状态 v1、单槽内存候选、「旧证据直接丢弃、不排队补发」「回放禁令」、开关关闭消费候选等均已退场。现行口径是：命中落盘为 v2 状态里的 `pendingReminder`，冷却中保留待发、到期经统一出口发一次并清零，失格清掉、开关关掉写 `injected:false` 审计并清掉，待发跨重启保留，旧 v1 状态可读默认无待发。**双冷却阈值（24 模型步 AND 4 model turn）与「只有实际注入成功才更新冷却 / 开关关闭不算上次提醒」仍有效**；以下仅历史留档。
+> ⚠️ **已被 2026-12-19 提醒与双语关键词方案最终口径取代**（见 [requirements-reminder-bilingual-20261219.md](./requirements-reminder-bilingual-20261219.md) §2）：本节下方的落盘状态 v1、单槽内存候选、「旧证据直接丢弃、不排队补发」「回放禁令」、开关关闭消费候选等均已退场；此前一度改成的「落盘待发保留、到期补发」也已被最终口径取代。现行口径是：回合末命中先判冷却，冷却中命中**当场丢弃**——不写待发、不留候选、不补发、本步不注入不写审计；两个冷却条件都满足且出现新的最终回复命中，才在紧接的下一模型步经统一出口注入一次；开关关掉写 `injected:false` 审计且不更新冷却；状态 v2 彻底没有 `pendingReminder`，旧 v1 / v2 带该字段读入即忽略丢弃。**双冷却阈值（24 模型步 AND 4 model turn）与「只有实际注入成功才更新冷却 / 开关关闭不算上次提醒」仍有效**；以下仅历史留档。
 
 - 两个维度**同时满足**才可注入：距上次实际注入 `当前模型步序号 - lastInjectedStep >= 24` **AND** `当前 turn - lastInjectedTurn >= 4`。
 - 上次注入记为第 `t` turn：`t+1`、`t+2`、`t+3` 均不可注入，最早 `t+4`；任何连续 4 个 turn 最多注入一次。此前从未实际注入（`lastInjectedStep <= 0 || lastInjectedTurn <= 0`）⇒ 不冷却，可立即注入（只要当前有命中候选）。
@@ -479,7 +479,7 @@ export function normalizeMilestoneReminderState(raw) // -> {version:1, sessions:
 
 - **模型步序号**：按会话累计的模型步序号（不是每轮重置的 `event.data.step`，不是账本 turn）。在 `src/index.js` 每次 `agent/pre-step` 处理本会话时自增 1 并落盘；初始从状态文件读 `stepSeq` 续算（插件重载不倒退、不重新从 0 开始），`stepSeq` 只增不减。
 - **turn 序号**：注入发生时的 `agent/pre-step` 轮次号 = 现有 `injectionContext.turn`（即 `currentTurns.get(sessionId)`：优先宿主 `payload.turn` 数值，缺省按既有自增 pre-step 兜底）。`turn` 也跨 turn 累计（宿主给的轮次号单调递增；不是 `event.data.step`）。
-- **落盘状态文件（⚠️ 已被 2026-12-19 复核方案取代：现为 v2，新增 `pendingReminder` / `pendingFailedReminder` / `acceptanceFailedWatermark`，见新文档 §1.4；以下 v1 形状仅历史留档）**：`<stateDir>/milestone-reminder.json`（`stateDir` 即插件诊断/状态目录 `diagnosticDir`；文件名常量 `milestone-reminder.json`）。形状固定：
+- **落盘状态文件（⚠️ 已被 2026-12-19 提醒与双语关键词方案最终口径取代：现为 v2，含 `pendingFailedReminder` / `acceptanceFailedWatermark`，彻底没有 `pendingReminder`，见 requirements-reminder-bilingual-20261219.md §2.2；以下 v1 形状仅历史留档）**：`<stateDir>/milestone-reminder.json`（`stateDir` 即插件诊断/状态目录 `diagnosticDir`；文件名常量 `milestone-reminder.json`）。形状固定：
   ```json
   {
     "version": 1,
@@ -496,10 +496,10 @@ export function normalizeMilestoneReminderState(raw) // -> {version:1, sessions:
   读失败 / 文件不存在 / 损坏 ⇒ 按 `{version:1,sessions:{}}` 降级（不抛）；写失败只 debug（不阻断本轮，不连累注入判定）。只保留以上白名单键。每个会话独立记录，不共享冷却。运行时计数与待注入候选放在 `apply()` 的闭包状态里（不要做成跨 apply 实例的模块级全局 Map，避免不同实例 / 测试串状态）。
 - **判冷却与更新时机（仍有效）**：在 `agent/pre-step` **注入那一刻**判定（不是 turn-stopping 判定）；只有实际注入成功（`injectWithAudit` 返回 `injected === true`）才更新 `lastInjectedStep = 当前 stepSeq`、`lastInjectedTurn = 当前 injectionContext.turn`、`lastInjectedAt = Date.now()` 并落盘。开关关闭导致 `injected === false` **不算**上次提醒，不更新冷却时间（⚠️ 已被 2026-12-19 取代：开关关闭时仍写审计并**清掉待发标记**，不再有「消费掉本次候选」的单槽说法）。
 - ~~**旧证据直接丢弃、不排队补发**：turn-stopping 只计算匹配并写「单槽候选（每会话最多 1 个，新评估覆盖旧候选；无命中 / 不合法目标则清空）」；下一个 `agent/pre-step` **无论结果如何都先取走并删除该候选**：~~ **已被 2026-12-19 复核方案取代**（见新文档 §1.3）：
-  - ~~冷却中（`milestoneReminderCoolingDown === true`）⇒ 丢弃候选、不调注入、不写审计、不排队，之后的步数即使达到 24 / 4 也不得把这条旧证据补发；~~ ⇒ 现行：冷却中**保留落盘待发**、不注入、不写审计，到期后注入一次并清零；
+  - ~~冷却中（`milestoneReminderCoolingDown === true`）⇒ 丢弃候选、不调注入、不写审计、不排队，之后的步数即使达到 24 / 4 也不得把这条旧证据补发；~~ ⇒ 最终口径（2026-12-19 提醒与双语关键词方案，已取代中间版的「保留落盘待发」）：冷却中命中**当场丢弃**、不落盘待发、不注入、不写审计，到点无新命中不补发；
   - 开关关 / 空文本 / 文本不合法 ⇒ 不注入，但走统一出口写审计（`injected:false, chars:0`），并清掉待发（仍有效；待发不再是内存单槽候选）；
   - 只有实际注入成功才写冷却时间（仍有效）。
-- ~~**回放禁令**：冷却期内如果又来了新完成句，只按新评估覆盖候选；到下个 pre-step 若仍冷却中同样丢弃。任何情况下都不缓存多条证据、不延迟补发。~~ **已被 2026-12-19 复核方案取代**：现行同一会话最多一条待发、已有待发不覆盖（不叠队列），冷却中命中保留待发、到期发一次；不再「冷却中丢弃」。
+- ~~**回放禁令**：冷却期内如果又来了新完成句，只按新评估覆盖候选；到下个 pre-step 若仍冷却中同样丢弃。任何情况下都不缓存多条证据、不延迟补发。~~ **最终口径（已被 2026-12-19 提醒与双语关键词方案确认，中间版的待发队列已退场）**：冷却中命中当场丢弃，不缓存、不排队、不补发；冷却满足后只认新的最终回复命中。
 
 #### 2.4.5 统一注入出口 / 开关 / 审计
 
@@ -518,7 +518,7 @@ export function normalizeMilestoneReminderState(raw) // -> {version:1, sessions:
   decision = out.decision;
   ```
   不自己往 `decision.messages` 塞消息、不自己写 `injections.jsonl`。
-- 审计行沿用 `normalizeInjectionAudit` 形状：`{ at, sessionId, turn, class: 'milestone-reminder', chars, reason, injected }`；注入时 `injected:true`、`chars` = 文案码点数；关掉时 `injected:false`、`chars:0`、`reason` 末尾含 `该类注入被设置页开关关掉`；整个判定走 `appendBoundedLine` 异步封顶写入（测试读取前 `await flushBoundedAppends()`）。冷却中（保留待发、本步不注入） / 无命中 / 非 active 目标不产生 `milestone-reminder` 审计行。
+- 审计行沿用 `normalizeInjectionAudit` 形状：`{ at, sessionId, turn, class: 'milestone-reminder', chars, reason, injected }`；注入时 `injected:true`、`chars` = 文案码点数；关掉时 `injected:false`、`chars:0`、`reason` 末尾含 `该类注入被设置页开关关掉`；整个判定走 `appendBoundedLine` 异步封顶写入（测试读取前 `await flushBoundedAppends()`）。冷却中命中（已丢弃、本步不注入） / 无命中 / 非 active 目标不产生 `milestone-reminder` 审计行。
 - 不自动调用 `goal_milestone(action:"accept")`、不改契约 / 账本 / 进度、不写任何 note / 欠账、不取消或阻断工具调用 / turn；只追加一条 system 来源消息（`injectedSessionMessage` 生成稳定 id）。任何提醒相关异常 try/catch fail-open，只 debug / warn，不影响 turn 结束与下一步。
 
 #### 2.4.6 注入文案（逐字模板）
@@ -572,7 +572,7 @@ export function normalizeMilestoneReminderState(raw) // -> {version:1, sessions:
 | state.notes 归约 | `actionableOpenNotes(notesFromEntries(allEntries, debts))`，`allEntries` 是全量 | A state-route（调用 B notes） | C 只读消费 |
 | notes 共享 helper | `isUnderSystemTempDir(target,{tmpDir})`、`isSystemTempArtifactNote(note,{tmpDir})`、`actionableOpenNotes(notes,{tmpDir})`、`TEMP_DIR_ARTIFACT_CLEAR_REASON` 文案逐字 §2.3.1 | B `src/notes.js` | A tools/state-route；B index |
 | 提醒纯模块 | `src/milestone-reminder.js`，常量与函数签名 §2.4.1（⚠️ 已被 2026-12-19 复核方案取代：`matchPendingMilestones` 返回全部命中项、不排序不截断；`milestoneReminderText(matches)` 返回逐字文案 B；见新文档 §1） | B | B index 接线 + B 测试 |
-| 提醒状态文件 | `<stateDir>/milestone-reminder.json`，`{version:1,sessions:{[sessionId]:{stepSeq,lastInjectedStep,lastInjectedTurn,lastInjectedAt}}}`（⚠️ 已被 2026-12-19 复核方案取代：现为 v2，新增 `pendingReminder / pendingFailedReminder / acceptanceFailedWatermark`，见新文档 §1.4） | B index | B 测试 |
+| 提醒状态文件 | `<stateDir>/milestone-reminder.json`，`{version:1,sessions:{[sessionId]:{stepSeq,lastInjectedStep,lastInjectedTurn,lastInjectedAt}}}`（⚠️ 已被 2026-12-19 提醒与双语关键词方案最终口径取代：现为 v2，含 `pendingFailedReminder / acceptanceFailedWatermark`，彻底没有 `pendingReminder`，见 requirements-reminder-bilingual-20261219.md §2.2） | B index | B 测试 |
 | state payload 无 `execDoc` | `'execDoc' in buildStatePayload(...) === false` | A state-route | A 测试 / C 不读 |
 | 工具白名单 | declare/amend/add 最终键表 §2.1.2；无 plan/planPatch/execDoc/workItemId | A tools | A 测试 / B rules 契约规范化 |
 | 移除标识符 | `planPatch`, `execDoc`, `exec-doc`, `changelog-store`, `renderPlanExecDoc`, `writeExecDoc`, `PLAN_HINT_`, `runChangelogCleanupOnce`, `syncChangelogDoc`, `shouldSyncChangelog`, `workItemId`, `panel-plan-btn`, `panel-col-recent`, `PANEL_PLAN_BUTTON_LABEL`, `PANEL_CHANGE_LEDGER_CARD_TITLE` 等（详见 §4） | A+B+C | 全量验收 grep |
@@ -630,7 +630,7 @@ impl-A **不得**改：`src/index.js`、`src/rules.js`、`src/notes.js`、`src/m
 | `src/notes.js` | 改 | 新增 §2.3.1 四个导出（叶子，仅可 import Node 内置） |
 | `src/milestone-reminder.js` | 新增 | D 纯模块（常量 / 匹配 / 冷却 / 文案） |
 | `test/milestone-reminder.test.mjs` | 新增 | 纯模块正反例、阈值、线索、句子排除、pending 归约、冷却真值表、文案逐字（⚠️ 已被 2026-12-19 复核方案取代：文案改文案 B 逐字、不点名；匹配全部命中不排序不截断；新增未过提醒 / 状态 v2 / v1 兼容断言，见新文档 §6 / §8） |
-| `test/milestone-reminder-wiring.test.mjs` | 新增 | 运行层：最终回复来源 / 仅 active / 已勾不提醒 / 23-24 步、3-4 turn 边界、~~冷却丢弃不补发~~ / 开关关掉仍审计 / 默认开启 / 重启累计（⚠️ 已被 2026-12-19 复核方案取代：冷却中命中保留待发、到期发一次并清零；新增一次性未过提醒、待发跨重启 / 失格清理 / 开关清待发，见新文档 §6 / §8） |
+| `test/milestone-reminder-wiring.test.mjs` | 新增 | 运行层：最终回复来源 / 仅 active / 已勾不提醒 / 23-24 步、3-4 turn 边界、~~冷却丢弃不补发~~ / 开关关掉仍审计 / 默认开启 / 重启累计（⚠️ 已被 2026-12-19 提醒与双语关键词方案最终口径取代：冷却中命中当场丢弃、不落盘待发、无新命中不补发；状态 v2 无 pendingReminder；保留一次性未过提醒，见 requirements-reminder-bilingual-20261219.md §2 / §8） |
 | `test/temp-artifact-tempdir.test.mjs` | 新增 | temp-dir 路径谓词、新捕获不创建、历史自动 settle 留痕、不挡收尾、非 temp-dir / 非 temp-artifact 对照 |
 | `test/plan-runtime-removal.test.mjs` | 新增 | 运行层移除守卫：index 不再导出计划函数 / 不调 plan LLM / 启动不清理旧 data / 状态行无方案版本 |
 | `test/plan-hint-drift.test.mjs` | 删除（可改写为上述移除守卫后删） | 原测试已删功能；文件不再保留旧名字 |
@@ -758,10 +758,10 @@ node --test test/client-two-cols-changes.test.mjs test/client-boot.test.mjs test
 | T-D2 | `milestone-reminder.test.mjs` | 明确完成句正例：`已完成`、`已交付`、`已修复`、`已实现`、`已通过`、`全绿`、`已合并`、`已发布`、`发版成功`、`上线`、`交付完成`、`验证通过`、`审查通过` 等命中表内表达；问句（`？`/`?`/`吗`/`是否`…）、否定 / 失败（`尚未`/`没有`/`未通过`/`失败`…）、待办 / 计划 / 将来（`待`…/`还需`/`接下来`/`计划`/`即将`…）整句排除；多句回复只取合格句作证据 |
 | T-D3 | `milestone-reminder.test.mjs`、`milestone-reminder-wiring.test.mjs` | ⚠️ **已被 2026-12-19 复核方案取代**（见新文档 §1.1 / §1.2 / §8）：§2.4.3 正例全部命中对应条目；反例全部不命中；只靠泛词（`测试`/`全绿`/`完成`/`通过`）不命中；共享线索含实际实词；命中项只用于决定是否提醒（不落盘、不进审计理由；审计理由列的是当时全部未勾项的 key）；~~至多 2 条按分数排序；文案逐字符合 §2.4.6（1 条 / 2 条 / `milestoneId` / `acceptanceId` / 截断 40 字）~~ ⇒ 现行改为按 pending 原顺序返回全部命中项、不排序不截断；注入文案逐字等于文案 B 且不点名 / 不含 `milestoneId`；不自动勾选（accept 记录数不变）、不阻断（turn-stopping/pre-step 正常返回）仍有效 |
 | T-D4 | `milestone-reminder.test.mjs` | `milestoneReminderCoolingDown` 真值表：步 23 挡 / 24 放行；turn 3 挡 / 4 放行；从未注入不挡；两条件 AND；`lastInjectedStep = 100,lastInjectedTurn = 10` 的 6 行逐项断言（仍有效） |
-| T-D5 | `milestone-reminder-wiring.test.mjs` | 端到端：活跃目标 + pending + 构造 `session/event` `assistant/message`（含 `reasoning` 块与正文块，turn/step 已知）+ `turn-stopping` + 下一 `pre-step` → 注入消息逐字为提醒文案；审计一行 `{class:'milestone-reminder',injected:true,chars, turn, sessionId}`；`reasoning`/工具输出里的完成句不触发；同一会话上次注入在 `(step100,turn10)` 后，`(123,20)` 不注入（差 23 步、待发保留），`(124,20)` 注入（差 24 步且 turn 差 10）；`(200,13)` 不注入（差 3 turn、待发保留），`(200,14)` 注入（差 4 turn）；`t+1/t+2/t+3` 不注入且待发保留，`t+4` 且步差 ≥24 才注入（⚠️ 2026-12-19 起：冷却中命中保留待发、到期发一次并清零，见新文档 §1.3） |
+| T-D5 | `milestone-reminder-wiring.test.mjs` | 端到端：活跃目标 + pending + 构造 `session/event` `assistant/message`（含 `reasoning` 块与正文块，turn/step 已知）+ `turn-stopping` + 下一 `pre-step` → 注入消息逐字为提醒文案；审计一行 `{class:'milestone-reminder',injected:true,chars, turn, sessionId}`；`reasoning`/工具输出里的完成句不触发；同一会话上次注入在 `(step100,turn10)` 后，`(123,20)` 冷却中命中不注入（差 23 步，命中当场丢弃、不落盘待发）；`(124,20)` 仅步数到点而无新命中也不注入（不补发）；之后新的最终回复命中且冷却满足才注入一次并更新冷却；`(200,13)` 不注入（差 3 turn），`(200,14)` 有新的命中才可注入（差 4 turn）；`t+1/t+2/t+3` 不注入，`t+4` 且步差 ≥24 且出现新命中才注入（⚠️ 2026-12-19 提醒与双语关键词方案最终口径，见 requirements-reminder-bilingual-20261219.md §2.1） |
 | T-D6 | `milestone-reminder-wiring.test.mjs` | ⚠️ **已被 2026-12-19 复核方案取代**（见新文档 §1.3 / §8）：~~冷却内收到新完成句：在冷却中 `turn-stopping` 生成候选 → 下一 `pre-step` 不注入且候选被消费；之后不再有完成句，仅把步数 / turn 推进到满足 24 步 + 4 turn → 仍不注入、没有第二条 `milestone-reminder` 审计行（旧证据不排队补发）；同一 turn 多次评估只覆盖单槽候选不累积~~ ⇒ 现行：冷却中命中落盘为待发并**保留**，每个模型步仍不注入、不写审计，待步数 ≥24 且 turn 差 ≥4 后注入文案 B 一次、写一条 `injected:true` 审计并清零待发；同一 turn 多次评估只保留首次待发标记（同一会话最多一条，不累积） |
 | T-D7 | `milestone-reminder-wiring.test.mjs`、`injection-toggle.test.mjs` | 默认开启（不写开关文件时注入）；写 `injection-toggles.json` `{"milestone-reminder":false}` → 有匹配时不追加注入消息，但 `injections.jsonl` 有 `milestone-reminder` 行 `injected:false`、`chars:0`、reason 含开关说明；`injected:false` 不更新冷却时间（关掉期间多次匹配可多次审计 false，不注入）；重新打开后按上次实际注入算冷却；`INJECTION_TOGGLE_CLASSES` 含且仅含既有 + 新类、`INJECTION_TOGGLE_DEFAULTS['milestone-reminder'] === true`（仍有效；2026-12-19 起开关关闭还清掉待发 / 待提醒，未过提醒共用此开关，见新文档 §1.3 / §2 / §8） |
-| T-D8 | `milestone-reminder-wiring.test.mjs` | ~~状态文件 `<stateDir>/milestone-reminder.json` 形状 `{version:1,sessions:{sid:{stepSeq,lastInjectedStep,lastInjectedTurn,lastInjectedAt}}}`~~（⚠️ **已被 2026-12-19 复核方案取代**：现为 v2，新增 `pendingReminder / pendingFailedReminder / acceptanceFailedWatermark`，旧 v1 可读且默认无待发，见新文档 §1.4）；同 stateDir 下两个会话各自注入互不影响冷却；重新 `apply` 后 `stepSeq` 续算不从 0 重置、待发跨重启保留；文件损坏降级不抛（仍有效） |
+| T-D8 | `milestone-reminder-wiring.test.mjs` | ~~状态文件 `<stateDir>/milestone-reminder.json` 形状 `{version:1,sessions:{sid:{stepSeq,lastInjectedStep,lastInjectedTurn,lastInjectedAt}}}`~~（⚠️ **已被 2026-12-19 提醒与双语关键词方案最终口径取代**：现为 v2，含 `pendingFailedReminder / acceptanceFailedWatermark`，彻底没有 `pendingReminder`，旧 v1 / v2 带该字段读入即丢弃；见 requirements-reminder-bilingual-20261219.md §2.2）；同 stateDir 下两个会话各自注入互不影响冷却；重新 `apply` 后 `stepSeq` 续算不从 0 重置；冷却字段跨重启保留，冷却中命中丢弃不补发；文件损坏降级不抛（仍有效） |
 | T-B1 | `client-two-cols-changes.test.mjs`、`client-v5-panel.test.mjs`、`panel.test.mjs` | 仪表盘恰两列：`panel-col-next`（标题「目标里程碑详情」，内部标题行有 `panel-changes-btn` 文案「改动记录」）+ `panel-col-debts`（标题「未完结事项」，含 `panel-recall-btn`）；无 `panel-col-recent` / `panel-recent-*` / 「目标和里程碑变更台账」；顶栏无 `panel-plan-btn` / 「执行方案」，设置按钮仍在；整树无 `goal-page-plan` / `panel-plan-*` / `panel-plan-execdoc`；网格样式仍 `repeat(auto-fit, minmax(240px, 1fr))`，无新增定位（除既有 PANEL-OVERLAY 豁免段） |
 | T-B2 | `client-two-cols-changes.test.mjs`、`client-fetch-dedupe.test.mjs`、`lane-ledger-count.test.mjs` | 点 `panel-changes-btn` → `panel-overlay[data-overlay="changes"]` 标题「改动记录」；内含 `ledger-filter-chips` 三个按钮 `ledger-filter-all/root/member` 文案「全部/仅主代理/仅子代理」；点击 `root`/`member` 后 `panel-change-item` 行集合与 `filterLedgerRows` 一致、`aria-pressed` 切换；裁剪态下浮窗内有 `ledger-truncation` 文本与 `ledger-load-all` 按钮，点击触发 fetch `body.entryLimit === 0`；硬上限时不显示 `ledger-load-all`；空记录显示 `panel-changes-empty`；仪表盘主视图内不再有 `ledger-filter-*` / `ledger-load-all`；召回浮窗仍可用 |
 | T-B3 | `client-settings-toggles.test.mjs` | `INJECTION_TOGGLE_KEYS` 与 `INJECTION_TOGGLE_CLASSES` 逐项相等且末尾 `'milestone-reminder'`；`INJECTION_TOGGLE_CARDS` 的 event 卡含 `injection-toggle-row-milestone-reminder`、label「里程碑更新提醒」、hint 逐字；默认勾选；取消勾选保存 → POST body `{"toggles":{"milestone-reminder":false}}` → 读回 false；其它类不受影响；`readInjectionTogglesFile` 接受该类 |
@@ -786,7 +786,7 @@ node --test test/client-two-cols-changes.test.mjs test/client-boot.test.mjs test
 | ACC-C3 | 系统临时目录 temp-artifact：新捕获不创建、历史自动结清留痕或排除、不挡收尾/面板 | T-C4、T-C5 通过；T-C3 服务端排除断言 | B（+A tools/state） | 待实现 |
 | ACC-D1 | 仅 active 且存在未勾项评估；已勾不提；证据只看最终回复（非 reasoning/工具） | T-D1、T-D5 通过 | B | 待实现 |
 | ACC-D2 | 明确完成句 + 共有实词线索（阈值钉死、正反例） | T-D2、T-D3、T-D7（文案）通过 | B | 待实现 |
-| ACC-D3 | 双冷却 24 步 + 4 turn、跨轮累计、每会话独立；23/24 与 3/4 边界；~~冷却内证据丢弃不补发~~（⚠️ **已被 2026-12-19 复核方案取代**：改为冷却中命中落盘待发、到期发一次并清零，见新文档 §1.3 / §8） | T-D4、T-D5、T-D6、T-D8 通过（按新口径改写） | B | 待实现 |
+| ACC-D3 | 双冷却 24 步 + 4 turn、跨轮累计、每会话独立；23/24 与 3/4 边界；~~冷却内证据丢弃不补发~~（⚠️ **最终口径见 2026-12-19 提醒与双语关键词方案**：冷却中命中当场丢弃、不落盘待发、无新命中不补发，见 requirements-reminder-bilingual-20261219.md §2.1；中间版的待发保留已被取代） | T-D4、T-D5、T-D6、T-D8 通过（按新口径改写） | B | 待实现 |
 | ACC-D4 | ~~文案一句短提醒仅命中项（≤2）、给 `goal_milestone(action:"accept")` + 附证据指引、不列清单/不自动勾选/不阻断~~（⚠️ **已被 2026-12-19 复核方案取代**：改为不点名的软提醒文案 B，逐字见新文档 §1.2；不自动勾选 / 不阻断仍有效） | T-D3（按新口径：文案 B 逐字 + 不点名 + accept 记录数不变 + 返回正常）通过 | B | 待实现 |
 | ACC-D5 | 独立开关类名/中文标签/设置页镜像；默认开启；关掉仍写 `injected:false` 审计；统一出口 | T-D7、T-B3 通过；`injectWithAudit` 为唯一写入点 | B（rules/index）+ C（client） | 待实现 |
 | ACC-E1 | 三个实现写区互不重叠、跨任务接口唯一口径 | §3 写区表核对；实现阶段 `git status --porcelain` 每个改动文件只落在自己的表内；T-C1/T-C3/T-B3 共用接口断言一致 | 全 | 待实现 |
@@ -813,7 +813,7 @@ node --test test/client-two-cols-changes.test.mjs test/client-boot.test.mjs test
 - A → B：`notes.js` 新增导出（`actionableOpenNotes` 等）必须先存在；B → A：`state.notes` 消费方是 C，C 可先按形状编码，集成时需 A 落好。
 - B → C：`'milestone-reminder'` 类名与中文标签 / 开关默认值由 B 的 rules 与契约固定，C 镜像；client 产物不 import 服务端文件，必须照抄同一份清单。
 - C → A/B（测试）：UI 测试读取 `state.notes` 形状、设置页清单，依赖 A/B 接口最终一致；契约已钉死，可并行写。
-- 运行时顺序：B turn-stopping 捕获最终回复并归约 pending 候选 → B 下一个 pre-step 自增 `stepSeq`、取冷却、调用 `injectWithAudit` → `injections.jsonl`；与 A 的 state route 无关（不写 state）。（⚠️ **已被 2026-12-19 复核方案取代**：现行 turn-stopping 命中后把待发写进 `milestone-reminder.json`，不是内存候选；pre-step 读账本更新未过水位、预检资格、冷却中保留待发、到期经统一出口发一次并清零，另按待提醒注入一次性未过提醒；见新文档 §1.3 / §2。）
+- 运行时顺序：B turn-stopping 捕获最终回复并归约 pending 候选 → B 下一个 pre-step 自增 `stepSeq`、取冷却、调用 `injectWithAudit` → `injections.jsonl`；与 A 的 state route 无关（不写 state）。（⚠️ **已被 2026-12-19 提醒与双语关键词方案最终口径取代**：现行 turn-stopping 命中后先判冷却，冷却中命中当场丢弃、不写待发也不留内存候选；冷却满足后的新命中只存内存等紧接的下一模型步，pre-step 读后即删、预检资格并经统一出口注入一次；另按待提醒注入一次性未过提醒、更新未过水位；见 requirements-reminder-bilingual-20261219.md §2。）
 
 ---
 
@@ -823,7 +823,7 @@ node --test test/client-two-cols-changes.test.mjs test/client-boot.test.mjs test
 2. **旧数据目录**：`data/<goalId>/exec-doc.md`、`changelog.md` 等旧文件默认**原样保留**，不自动清理、不删除、不迁移、不改写；「迁移清理」另议。旧 `plain-notes.json` 里的 `plan-hint:*` / `plan-drift:*` 键不读取、不生效、不展示、不删除。
 3. **历史账本**：原始 JSONL 行一律不改写；历史 declare / amend 里的 `plan` / `execDoc` / `workItemId` 原样留；运行时读侧规范化不再暴露、不再参与任何判定 / 审批 / 渲染，后续新快照不继承。旧契约的 `acceptance` 投影 / 老式验收字符串仍按既有迁移兼容逻辑可读。
 4. **不回头做旧方案兼容**：不保留 `plan` / `planPatch` / `execDoc` 的「忽略但放行」分支（白名单直接拒）；不留旧 UI 入口、旧字段、旧测试名字、旧导出做兼容壳（「删掉机制连名字一起删」）。确有非 plan 价值的旧用例（canonical milestones 接受、claim 批准等）迁移到 `test/milestone-contract.test.mjs`，不重复计数。
-5. **提醒不做的事**：不调模型判断完成（纯确定性句子 + 共有实词线索）；不读 reasoning / 工具输出 / planSourceText / 持久化日志兜底；不自动 `accept`、不改契约 / 账本 / 不写 note；不阻断工具或 turn、~~不排队补发~~（⚠️ **已被 2026-12-19 复核方案取代**：现行改为冷却中命中的待发落盘保留、到期发一次，只在同一会话保留一条待发、不叠队列；见新文档 §1.3）；不列全部待办清单；不提醒已勾 / 已豁免 / 非 active 目标；不做跨会话聚合冷却；不做按标题以外的语义同义词扩展；不做新语言文案（中文固定文案）。
+5. **提醒不做的事**：不调模型判断完成（纯确定性句子 + 共有实词线索）；不读 reasoning / 工具输出 / planSourceText / 持久化日志兜底；不自动 `accept`、不改契约 / 账本 / 不写 note；不阻断工具或 turn、~~不排队补发~~（⚠️ **最终口径（2026-12-19 提醒与双语关键词方案）**：冷却中命中当场丢弃、不落盘待发、不排队、不补发，只在紧接的下一模型步处理新的命中；见 requirements-reminder-bilingual-20261219.md §2.1）；不列全部待办清单；不提醒已勾 / 已豁免 / 非 active 目标；不做跨会话聚合冷却；不做按标题以外的语义同义词扩展；提醒文案本身仍为中文固定文案（关键词判定中英覆盖见新文档 §5 / §6）。
 6. **临时物口径边界**：只排除 `source === 'temp-artifact'` 且全部非空 `cue.paths` 在 `os.tmpdir()` 下的 note；工作区 `docs/` 的 temp-doc、工作区其它临时文件、用户明确要求记的 note 不在排除范围。自动 settle 用固定 done 理由留痕，不删原事件、不静默丢账。
 7. **其它保留不动**：账本分片 30 天保留 `runLedgerRetentionOnce`、pending-settle 清理、原生目标同步、审批闸（对 allow/deny/验收）、note / 召回 / 发送器 / 设置页其余开关与卡片、`plain-notes` 其它既有用途（若有）均不在本次移除范围；`locale/**` 不新增 key（中文标签在 client 卡片常量内与现有一致）。
 8. **真机验收**：本契约与代码实现阶段不执行重载；UI 真机验收在集成 / 队长重载后进行并留证据。

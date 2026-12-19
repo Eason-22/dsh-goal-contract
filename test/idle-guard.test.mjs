@@ -19,11 +19,6 @@ import {
     readIdleRhythmProfile,
     writeIdleRhythmProfile,
     idleRhythmConfigPath,
-    // ★★★ 2026-12-15：第 2 轮固定注入的 ask 卡提示。
-    IDLE_ASK_CARD_PROMPT,
-    IDLE_ASK_CARD_ROUND,
-    idleAskCardDue,
-    idleAskCardText,
     setIdleEnabled,
 } from '../src/idle-guard.js';
 // ★★ 2026-12-06：把本文件**钉在默认档**上 ——
@@ -119,17 +114,16 @@ function idleVerdict(overrides = {}) {
     };
 }
 
-test('★★★ 策略：第3/4轮各提示一次（**不冷却**），第5轮拦截（用户 2026-12-06 拍板）', () => {
-    // ★ 口径：**连续没进展轮数**。
-    //   判定从第 3 轮才开始成立（detectFrom=3）⇒ 第 1、2 轮不是空转（continue）。
-    //   第 3 轮提示①、**第 4 轮提示②（两次之间不再冷却）**、第 5 轮四条件全中 ⇒ 停。
+test('★★★ 策略：第3/4次判空转各提示一次（**不冷却**），第5次拦截（用户 2026-12-06 拍板）', () => {
+    // ★★ 2026-12-19（方案模块 3.2）：档位 detectFrom 真正生效 —— 连续判为空转的计数达到它才提示。
+    //   默认档 detectFrom=3 ⇒ 第 1、2 次判空转只 continue；第 3 次提示①、第 4 次提示②（不冷却）、
+    //   第 5 次四条件全中 ⇒ stop。
     const actions = [];
     const hints = [];
     let state = null;
     for (let round = 1; round <= 6; round++) {
-        const idle = round >= 3;
         const p = decideIdleAction({
-            verdict: idle ? idleVerdict() : { idle: false },
+            verdict: idleVerdict(),
             state,
             stopEnabled: true,
             rhythm: 'r3-hint2-stop5',
@@ -141,8 +135,9 @@ test('★★★ 策略：第3/4轮各提示一次（**不冷却**），第5轮�
     assert.deepEqual(
         actions,
         ['continue', 'continue', 'hint', 'hint', 'stop', 'continue'],
-        '★ 第3轮提示①、第4轮提示②（不冷却）、第5轮拦截、第6轮进升级冷却',
+        '★ 第3次判空转提示①、第4次提示②（不冷却）、第5次拦截、第6次进升级冷却',
     );
+    assert.equal(Object.prototype.hasOwnProperty.call(decideIdleAction({ verdict: idleVerdict(), state: null, stopEnabled: true, rhythm: 'r3-hint2-stop5' }), 'askCardText'), false, '★ 决策对象不再带 askCardText 字段');
     // ★ 强度：第 4 轮那一次**确实是第二次提示**（不是第一次被重发）。
     assert.equal(hints.length, 2, '★ 提示恰好两次');
     assert.ok(hints[0].startsWith('【空转提醒】'), '★ 第一次提示文案：' + hints[0]);
@@ -150,14 +145,13 @@ test('★★★ 策略：第3/4轮各提示一次（**不冷却**），第5轮�
 });
 
 test('★★★ 策略：停止要同时满足四个条件（缺一不可）', () => {
-    // ★ 口径：**连续没进展轮数**（判定从第 3 轮成立 ⇒ 第 5 轮才可能停）。
+    // ★ 口径：连续判空转计数达到 detectFrom=3 才提示 ⇒ 第 5 次判空转才可能停。
     const run = (verdict, stopEnabled) => {
         const actions = [];
         let state = null;
         for (let round = 1; round <= 5; round++) {
-            const idle = round >= 3;
             const p = decideIdleAction({
-                verdict: idle ? verdict : { idle: false },
+                verdict,
                 state,
                 stopEnabled,
                 rhythm: 'r3-hint2-stop5',
@@ -168,8 +162,8 @@ test('★★★ 策略：停止要同时满足四个条件（缺一不可）', (
         return actions;
     };
     const base = idleVerdict();
-    // ★ 前四轮固定是：继续、继续、提示、提示（**不许**提前停）。
-    assert.deepEqual(run(base, true).slice(0, 4), ['continue', 'continue', 'hint', 'hint'], '★ 第5轮之前不许停');
+    // ★ 前四次固定是：继续、继续、提示、提示（**不许**提前停）。
+    assert.deepEqual(run(base, true).slice(0, 4), ['continue', 'continue', 'hint', 'hint'], '★ 第5次之前不许停');
     // ① stop 模式关掉 ⇒ 只升级、不停
     assert.equal(run(base, false)[4], 'escalate', '★ stop 模式关掉 ⇒ 不许停');
     // ③ 没被确认 ⇒ 不许停
@@ -184,9 +178,8 @@ test('★★★ 策略：升级文案最多每 8 轮重复一次（间隔仍是 
     const actions = [];
     let state = null;
     for (let round = 1; round <= 13; round++) {
-        const idle = round >= 3;
         const p = decideIdleAction({
-            verdict: idle ? idleVerdict() : { idle: false },
+            verdict: idleVerdict(),
             state,
             stopEnabled: false,
             rhythm: 'r3-hint2-stop5',
@@ -194,7 +187,7 @@ test('★★★ 策略：升级文案最多每 8 轮重复一次（间隔仍是 
         actions.push(p.action);
         state = p.state;
     }
-    // 提示在第 3、4 轮；升级在第 5 轮；下一次升级最早在第 13 轮（5 + 8）。
+    // 提示在第 3、4 次判空转；升级在第 5 次；下一次升级最早在第 13 次（5 + 8）。
     assert.deepEqual(
         actions.map((a, i) => (a === 'escalate' ? i + 1 : null)).filter((x) => x !== null),
         [5, 13],
@@ -206,11 +199,18 @@ test('★★★ 策略：升级文案最多每 8 轮重复一次（间隔仍是 
 
 test('★★★ t57 策略：不是空转 ⇒ 提示计数归零（下次循环重新给两次机会）', () => {
     let state = null;
-    state = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: true, rhythm: IDLE_DEFAULT_RHYTHM_ID }).state;
+    // ★ 默认档 detectFrom=3 ⇒ 前两次判空转只 continue；第 3 次才给第一次提示。
+    for (let i = 0; i < 3; i += 1) {
+        const step = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: true, rhythm: IDLE_DEFAULT_RHYTHM_ID });
+        if (i < 2) assert.equal(step.action, 'continue', '★ 未到 detectFrom 只 continue：' + (i + 1));
+        else assert.equal(step.action, 'hint', '★ 第 3 次判空转给第一次提示');
+        state = step.state;
+    }
     assert.equal(state.hintsUsed, 1);
     const reset = decideIdleAction({ verdict: { idle: false }, state, stopEnabled: true, rhythm: IDLE_DEFAULT_RHYTHM_ID });
     assert.equal(reset.action, 'continue');
     assert.equal(reset.state.hintsUsed, 0, '★ 循环断了 ⇒ 提示计数归零');
+    assert.equal(reset.state.consecutive, 0, '★ 连续判空转计数也归零');
 });
 
 // ── ★★★ 2026-12-06：空转哨兵的「节奏档位」（设置页那个下拉框）────────────────
@@ -274,9 +274,9 @@ test('★★★ 节奏档位：四个档位各自的逐轮行为（代码判出�
         const actions = [];
         let state = null;
         for (let round = 1; round <= 8; round++) {
-            const idle = round >= profile.detectFrom;
+            // ★★ 2026-12-19：每一轮都是「连续判为空转」；档位 detectFrom 由 decideIdleAction 自己读。
             const p = decideIdleAction({
-                verdict: idle ? idleVerdict() : { idle: false },
+                verdict: idleVerdict(),
                 state,
                 stopEnabled: true,
                 rhythm: profile.id,
@@ -288,137 +288,49 @@ test('★★★ 节奏档位：四个档位各自的逐轮行为（代码判出�
     }
 });
 
-// ── ★★★ 2026-12-15：第 2 轮固定注入的 ask 卡提示（加出来的一条）───────────────
-//
-// ★ 「轮」的口径 = **连续没进展的「回合」数**（**回合级**）：
-//   新判定数「整回合都没推进」的末尾连续回合（`idleNoAdvanceTurnStreak`）
-//   ⇒ 设置页那句「第2轮」说的就是这件事。
-//   ★★ t35：老判定（legacy）已下架 ⇒ 只有这一种口径（以前两种模式的基线不一样）。
-
-test('★★★ 第2轮固定提示：文案与用户 2026-12-15 逐字定稿的那句一模一样', () => {
-    assert.equal(
-        IDLE_ASK_CARD_PROMPT,
-        '【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:"ask") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。',
-        '★ 一字都不许差',
-    );
-    assert.ok(IDLE_ASK_CARD_PROMPT.startsWith('【空转提醒】'), '★ 前缀是【空转提醒】');
-    assert.ok(!IDLE_ASK_CARD_PROMPT.includes('·第二次'), '★ 不能是【空转提醒·第二次】');
-    assert.ok(IDLE_ASK_CARD_PROMPT.includes('goal_ask(action:"ask")'), '★ 要写清用 goal_ask 挂问题卡');
-    assert.ok(IDLE_ASK_CARD_PROMPT.includes('别把目标标成完成'), '★ 要写清别把目标标成完成');
-    assert.equal(IDLE_ASK_CARD_ROUND, 2, '★ 固定在第 2 轮');
-});
-
-test('★★★ 第2轮固定提示：判据 = 「连续没进展回合数 ≥ 第2轮」且「本段没给过」', () => {
-    assert.equal(idleAskCardDue({ noProgressRounds: 0 }), false, '★ 第 1 回合不给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 1 }), false, '★ 第 1 回合不给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 2 }), true, '★ 第 2 回合给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 3 }), true, '★ 本段还没给过 ⇒ 仍然给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 2, given: true }), false, '★ 本段给过了 ⇒ 不再给');
-    assert.equal(idleAskCardDue({ noProgressRounds: 3, given: true }), false, '★ 本段给过了 ⇒ 不再给');
-    assert.equal(idleAskCardText({ noProgressRounds: 2 }), IDLE_ASK_CARD_PROMPT, '★ 给的时候就是那句原文');
-    assert.equal(idleAskCardText({ noProgressRounds: 1 }), '', '★ 不给的时候是空串');
-});
-
-test('★★★ 第2轮固定提示：每个档位都在第 2 回合给一次（含「不拦截」那一档）', () => {
-    for (const profile of IDLE_RHYTHM_PROFILES) {
-        // ★ 口径：连续没进展的回合数 = 那一回合的序号（与档位文案「第N轮」同一层）。
-        const given = [];
-        let asked = false;
-        let state = null;
-        for (let round = 1; round <= 8; round += 1) {
-            const idle = round >= profile.detectFrom;
-            const p = decideIdleAction({
-                verdict: idle ? idleVerdict() : { idle: false },
-                state,
-                stopEnabled: true,
-                rhythm: profile.id,
-                enabled: true,
-                noProgressRounds: round,
-                askCardGiven: asked,
-            });
-            if (p.askCardText !== '') { given.push(round); asked = true; }
-            state = p.state;
-        }
-        assert.deepEqual(given, [2], '★ 档位「' + profile.label + '」只在第 2 回合给那一条');
-    }
-});
-
-test('★★★ 第2轮固定提示：不占 hintsUsed、不改现有提示的轮次与文案、不改 stop 条件', () => {
+test('★★★ 节奏档位：r4-hint2-stop6 第1-3次只 continue，第4次提示①、第5次提示②、第6次 stop（读 detectFrom）', () => {
+    const profile = idleRhythmProfileById('r4-hint2-stop6');
+    assert.equal(profile.detectFrom, 4, '★ 档位 detectFrom 必须是 4');
     const actions = [];
     const hints = [];
-    const askCards = [];
     let state = null;
-    let asked = false;
+    let last = null;
     for (let round = 1; round <= 6; round += 1) {
-        const idle = round >= 3;
-        const p = decideIdleAction({
-            verdict: idle ? idleVerdict() : { idle: false },
-            state,
-            stopEnabled: true,
-            rhythm: 'r3-hint2-stop5',
-            enabled: true,
-            noProgressRounds: round,
-            askCardGiven: asked,
-        });
-        actions.push(p.action);
-        if (p.action === 'hint') hints.push(p.hintText);
-        if (p.askCardText !== '') { askCards.push(round); asked = true; }
-        state = p.state;
+        last = decideIdleAction({ verdict: idleVerdict(), state, stopEnabled: true, rhythm: 'r4-hint2-stop6' });
+        actions.push(last.action);
+        if (last.action === 'hint') hints.push(last.hintText);
+        state = last.state;
     }
-    assert.deepEqual(
-        actions,
-        ['continue', 'continue', 'hint', 'hint', 'stop', 'continue'],
-        '★ 逐轮行为（默认档）与改之前逐字一致',
-    );
-    assert.equal(hints.length, 2, '★ 现有提示仍然两次');
-    assert.ok(hints[0].startsWith('【空转提醒】最近几轮看起来在重复同一件事'), '★ 第一次提示文案没变');
-    assert.ok(hints[1].startsWith('【空转提醒·第二次】'), '★ 第二次提示文案没变');
-    assert.deepEqual(askCards, [2], '★ 固定那条只在第 2 轮给');
-    assert.equal(state.hintsUsed, 2, '★ 固定那条**不占** hintsUsed（还是 2）');
+    assert.deepEqual(actions, ['continue', 'continue', 'continue', 'hint', 'hint', 'stop'], '★ 第1-3次 continue、第4/5次提示、第6次停');
+    assert.equal(hints.length, 2, '★ 提示恰好两次');
+    assert.ok(hints[0].startsWith('【空转提醒】') && !hints[0].includes('·第二次'), '★ 第4次是第一次提示：' + hints[0]);
+    assert.ok(hints[1].startsWith('【空转提醒·第二次】'), '★ 第5次是第二次提示：' + hints[1]);
+    assert.equal(last.action, 'stop');
+    assert.deepEqual(last.conditions, { stopMode: true, hintsUsed: true, confirmed: true, evidence: true });
 });
 
-test('★★★ 第2轮固定提示：每段只给一次；段断了（有进展）下一段重新给', () => {
-    // 段1：连续没进展 1、2、3 回合 ⇒ 第 2 回合给一次。
-    // 段2：第 4 回合**有进展**（没进展回合数归零 ⇒ 段断了）⇒ 第 5、6 回合又连着没进展 ⇒ 第 6 回合再给一次。
-    const rounds = [1, 2, 3, 0, 1, 2, 3];
-    const given = [];
-    let asked = false;
-    let state = null;
-    for (const round of rounds) {
-        const p = decideIdleAction({
-            verdict: { idle: false },
-            state,
-            stopEnabled: true,
-            rhythm: 'r3-hint2-stop5',
-            enabled: true,
-            noProgressRounds: round,
-            askCardGiven: asked,
-        });
-        if (p.askCardText !== '') { given.push(round); asked = true; }
-        // ★ 段断了 ⇒ 「本段给过了」清零（这一步由**调用方**做，见下面两条接线用例）。
-        if (round < IDLE_ASK_CARD_ROUND) asked = false;
-        state = p.state;
+// ── ★★★ 2026-12-19（方案模块 3.3）：旧 goal_ask 卡提示整套已从空转移除 ─────────────
+
+test('★★★ goal_ask 卡提示已移出空转：导出/字段/旁路全部不存在', async () => {
+    const guard = await import('../src/idle-guard.js');
+    for (const name of ['IDLE_ASK_CARD_PROMPT', 'IDLE_ASK_CARD_ROUND', 'idleAskCardDue', 'idleAskCardText']) {
+        assert.equal(Object.prototype.hasOwnProperty.call(guard, name), false, '★ 旧 ask 卡导出必须删除：' + name);
     }
-    assert.deepEqual(given, [2, 2], '★ 两段各给一次（段内不再重复）');
+    const fsMod = await import('node:fs');
+    const src = fsMod.readFileSync(new URL('../src/detect-runtime.js', import.meta.url), 'utf8');
+    for (const token of ['askCardGivenStates', 'askCardAllowed', 'IDLE_ASK_CARD_ROUND', 'idleNoAdvanceTurnStreak']) {
+        assert.ok(!src.includes(token), '★ detect-runtime 活代码不得残留：' + token);
+    }
+    const guardSrc = fsMod.readFileSync(new URL('../src/idle-guard.js', import.meta.url), 'utf8');
+    assert.ok(!/IDLE_ASK_CARD_PROMPT|IDLE_ASK_CARD_ROUND|idleAskCardDue|idleAskCardText/.test(guardSrc), '★ idle-guard 活代码不得残留旧 ask 卡名字');
+    const p = decideIdleAction({ verdict: idleVerdict(), state: null, stopEnabled: true, rhythm: 'r3-hint2-stop5', enabled: true, noProgressRounds: 2, askCardGiven: false, askCardAllowed: true });
+    assert.equal(Object.prototype.hasOwnProperty.call(p, 'askCardText'), false, '★ 决策对象不再产出 askCardText 字段');
+    assert.equal(p.action, 'continue', '★ 第1次判空转只 continue（不再被 noProgressRounds 旁路发卡）');
 });
 
-test('★★★ 第2轮固定提示：空转拦截那个开关关着 ⇒ 一条都不给', () => {
-    const off = decideIdleAction({
-        verdict: { idle: false },
-        state: null,
-        stopEnabled: true,
-        rhythm: 'r3-hint2-stop5',
-        enabled: false,
-        noProgressRounds: 2,
-        askCardGiven: false,
-    });
-    assert.equal(off.askCardText, '', '★ 开关关着 ⇒ 不给（整个空转拦截不参与）');
-    assert.equal(off.action, 'continue', '★ 行为与从前一致');
-});
-
-test('★★★ 第2轮固定提示：**新判定（active）**里真的注入了那一条，且只注入一次', async () => {
+test('★★★ 运行层：连续判空转达到 detectFrom 才提示（r3-hint2-stop5 第3/4次提示、第5次停），全程不注入 goal_ask 卡提示', async () => {
     const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-detectfrom-'));
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     const runtime = createDetectRuntime({
         stateDir: dir,
@@ -429,320 +341,47 @@ test('★★★ 第2轮固定提示：**新判定（active）**里真的注入�
     });
     try {
         const rows = [];
-        for (let turnNo = 1; turnNo <= 4; turnNo += 1) {
-            // ★ 每一轮：没有用户消息 + 一次**失败**的工具调用 ⇒ 这一轮「没有推进」
-            //   （idle-v2 的推进标记：失败的工具调用不算推进）⇒ 连续无推进轮数 +1。
+        for (let turnNo = 1; turnNo <= 6; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            runtime.onToolCall(
-                { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
-                { content: '同样的报错', isError: true },
-            );
-            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
-            rows.push({
-                turnNo,
-                text: String(decision?.text ?? ''),
-                askCard: String(decision?.idle?.askCardText ?? ''),
-                hint: String(decision?.idle?.hintText ?? ''),
-            });
-        }
-        assert.equal(rows[0].askCard, '', '★ 第 1 轮（连续第 1 轮没推进）不给');
-        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 轮（连续第 2 轮没推进）给那条');
-        assert.equal(rows[1].text, IDLE_ASK_CARD_PROMPT, '★ 第 2 轮注入的就是它');
-        assert.equal(rows[1].hint, '', '★ 它**不占**现有那三条提示的位置（那一轮现有提示还没开始给）');
-        assert.equal(rows[2].askCard, '', '★ 第 3 轮不再给（本段只给一次）');
-        assert.equal(rows[3].askCard, '', '★ 第 4 轮不再给');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-// ★★★ t34：老判定（legacy）已下架 ⇒ 「老判定那一侧也接上同一个判据」这条用例作废
-//   （那一侧**已经不存在**了：第 2 轮固定提示现在只有新判定那一条路，见上面的运行层用例）。
-
-// ════════════════════════════════════════════════════════════════════════════
-// ★★★ t5（2026-12-15 复审修①）：「本段给过了」**只在真的注入时**才置位
-// ════════════════════════════════════════════════════════════════════════════
-//
-// ★ 复审发现（t3）：以前是「该给就记上」（不等注入）⇒ 那一轮如果槽位被占
-//   （消息提醒 / 现有提示 / 暂停提示先到），那条固定提示就**永远丢了**：
-//   标记已经记了 ⇒ 同一段的后续轮次不会再给。
-//   ⇒ 现在：**真的注入出去了**才记；没注入就**不记** ⇒ 同一段后续轮次仍能补上。
-
-test('★★★ t5：同一轮现有提示占位（idle verdict 成立）⇒ 这一段仍会补上那条固定提示', async () => {
-    const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-slot-'));
-    const logger = { debug() {}, info() {}, warn() {}, error() {} };
-    const runtime = createDetectRuntime({
-        stateDir: dir,
-        now: () => 1_700_000_000_000,
-        logger,
-        rhythm: 'r3-hint2-stop5',
-        idleEnabled: true,
-    });
-    try {
-        const rows = [];
-        for (let turnNo = 1; turnNo <= 5; turnNo += 1) {
-            // 每一回合：没有用户消息 + 一次**失败**的工具调用 + 一句正文 ⇒ 这一回合「整回合没推进」
-            //   （失败的工具调用不算推进；没有用户消息时正文也不算推进）。
-            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            runtime.onToolCall(
-                { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
-                { content: '同样的报错', isError: true },
-            );
-            runtime.onAssistantText(
-                { id: 's1' },
-                { type: 'assistant/message', data: { turn: turnNo, message: { content: [{ text: '我再看看' }] } } },
-            );
-            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
-            rows.push({
-                turnNo,
-                text: String(decision?.text ?? ''),
-                hint: String(decision?.idle?.hintText ?? ''),
-                askCard: String(decision?.idle?.askCardText ?? ''),
-            });
-        }
-        // ★ 第 2 个回合：idle verdict 成立（层3「连续自说自话」4 条）⇒ 现有提示占着槽位
-        //   ⇒ t8 起，那条固定提示**跟它同一条**送出去（不再被顺延 / 不再被吃掉）。
-        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个回合它到期了');
-        assert.match(rows[1].hint, /^【空转提醒】/, '★ 第 2 个回合给的是现有提示：' + rows[1].hint);
-        assert.ok(rows[1].text.includes(rows[1].hint), '★ 现有提示的原文一字不改地留在同一条注入文本里：' + rows[1].text);
-        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 那条固定提示**同一条**送达（接在现有提示后面）：' + rows[1].text);
-        assert.ok(
-            rows[1].text.indexOf(rows[1].hint) < rows[1].text.indexOf(IDLE_ASK_CARD_PROMPT),
-            '★ 顺序：现有提示在前、ask 卡提示在后',
-        );
-        assert.ok(
-            !rows.slice(2).some((one) => one.text.includes(IDLE_ASK_CARD_PROMPT)),
-            '★ 同一段里不会重复送（各回合实际注入：'
-            + JSON.stringify(rows.map((one) => one.text.slice(0, 14))) + '）',
-        );
-        // ★ t8：它**在到期的那一回合**就送出去了 ⇒ 同一段里不会重复送、也不会丢。
-        const later = rows.find((one) => one.text.includes(IDLE_ASK_CARD_PROMPT));
-        assert.ok(
-            later,
-            '★ 那条固定提示确实送达了（各回合实际注入：'
-            + JSON.stringify(rows.map((one) => one.text.slice(0, 14))) + '）',
-        );
-        assert.equal(later.turnNo, 2, '★ 就在**到期的那一回合**送达（不是被顺延到后面）');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★★ t5：「第2轮」是**回合级**（一个回合里失败调用+正文仍只算 1 个没推进的回合）', async () => {
-    const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-turn-'));
-    const logger = { debug() {}, info() {}, warn() {}, error() {} };
-    const runtime = createDetectRuntime({
-        stateDir: dir,
-        now: () => 1_700_000_000_000,
-        logger,
-        rhythm: 'r3-hint2-stop5',
-        idleEnabled: true,
-    });
-    try {
-        const rows = [];
-        for (let turnNo = 1; turnNo <= 2; turnNo += 1) {
-            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            runtime.onToolCall(
-                { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
-                { content: '同样的报错', isError: true },
-            );
-            // ★ 这一回合**还有正文**（idle-v2 把它拆成第二个子轮）——
-            //   若按**子轮**数，第 1 个回合就会被数成 2 轮 ⇒ 提示提前一个回合冒出来。
-            runtime.onAssistantText(
-                { id: 's1' },
-                { type: 'assistant/message', data: { turn: turnNo, message: { content: [{ text: '我再看看' }] } } },
-            );
-            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
-            rows.push({
-                turnNo,
-                text: String(decision?.text ?? ''),
-                askCard: String(decision?.idle?.askCardText ?? ''),
-            });
-        }
-        // ★ 第 1 个回合：整回合没推进（哪怕它有 2 个子轮）⇒ **第 1 个回合不到期**。
-        assert.equal(rows[0].askCard, '', '★ 第 1 个没推进的回合不到期（哪怕这一回合里有 2 个子轮）');
-        // ★ 第 2 个没推进的回合：到期（判据 = 连续没推进的**回合**数 ≥ 2）。
-        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个没推进的回合才到期');
-        // ★ 这一回合的注入槽位被现有提示占着（idle verdict 成立）⇒ 那条固定提示
-        //   **跟它同一条**送出去（t8）⇒ 注入文本里两句都在。
-        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 第 2 个回合它跟现有提示同一条送达：' + rows[1].text);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★★ t8：槽位被**消息提醒**占住 ⇒ 那句没送出去，但「给过了」**没被吃掉**（后面还能补上）', async () => {
-    const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-msg-'));
-    const logger = { debug() {}, info() {}, warn() {}, error() {} };
-    const runtime = createDetectRuntime({
-        stateDir: dir,
-        now: () => 1_700_000_000_000,
-        logger,
-        rhythm: 'r3-hint2-stop5',
-        idleEnabled: true,
-    });
-    try {
-        const rows = [];
-        const quotes = ['帮我把周报发给张三', '还有别的吗', '那我等等'];
-        for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
-            // ★ 用户每一回合都说了**新**的一句话、模型**什么都没做**（没正文、没工具调用）
-            //   ⇒ 消息提醒先占住槽位；这一回合也**整回合没推进**
-            //   （有用户输入但没有正文 ⇒ 正文轮不算推进）。
-            runtime.onUserMessage({
-                sessionId: 's1',
-                turn: turnNo,
-                decision: {
-                    messages: [{
-                        role: 'user',
-                        source: { kind: 'user' },
-                        content: [{ type: 'text', text: quotes[turnNo - 1] }],
-                    }],
-                },
-            });
-            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
-            rows.push({
-                turnNo,
-                text: String(decision?.text ?? ''),
-                askCard: String(decision?.idle?.askCardText ?? ''),
-            });
-        }
-        // ★ 第 2 个回合它到期了，但槽位被消息提醒占着 ⇒ **没送出去**。
-        assert.equal(rows[1].askCard, IDLE_ASK_CARD_PROMPT, '★ 第 2 个回合它到期了');
-        assert.ok(!rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 槽位被占 ⇒ 这一回合没送出去：' + rows[1].text);
-        // ★ 但「给过了」**没有被吃掉** ⇒ 第 3 个回合它**仍然到期**（后面还能补上）。
-        assert.equal(rows[2].askCard, IDLE_ASK_CARD_PROMPT, '★ 下一回合它仍然到期（标记没被吃掉）');
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-
-test('★★★ t10：真实形态（第1回合把同一个文件读 4 次 ⇒ 有推进 + 重复证据）⇒ 第2回合的提示里带上 ask 卡那句', async () => {
-    const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-read4-'));
-    const logger = { debug() {}, info() {}, warn() {}, error() {} };
-    const runtime = createDetectRuntime({
-        stateDir: dir,
-        now: () => 1_700_000_000_000,
-        logger,
-        rhythm: 'r3-hint2-stop5',
-        idleEnabled: true,
-    });
-    try {
-        const rows = [];
-        for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
-            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            // ★ 这一回合把**同一个文件读了 4 次**（成功的读）⇒
-            //   ① 第一次读到了新内容 ⇒ 内核算「有推进」（连续没推进回合数 = 0）；
-            //   ② 四次「同样的动作 → 同样的观察」⇒ 层3「证据式重复」命中 ⇒ 判空转。
-            //   ★ 这正是真机上抓到的形态：第1回合就开始判空转，但「没推进回合数」还没到 2。
+            // 每回合 4 次失败的同一工具调用（无推进轮）：第 2 回合起长窗 8 轮填满 ⇒ 层4 idle；
+            // 旧层3 的重复证据已删除，这里只靠层4 判空转。
             for (let i = 0; i < 4; i += 1) {
                 runtime.onToolCall(
-                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
-                    { content: '文件内容：42 行' },
+                    { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+                    { content: '同样的报错', isError: true },
                 );
             }
             const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
             rows.push({
                 turnNo,
-                text: String(decision?.text ?? ''),
-                action: String(decision?.idle?.action ?? ''),
-            });
-        }
-        // ★ 第1回合：第1次提示（**还没到期** ⇒ 不带 ask 卡那句）。
-        assert.equal(rows[0].action, 'hint', '★ 第1回合给第1次提示');
-        assert.ok(!rows[0].text.includes(IDLE_ASK_CARD_PROMPT), '★ 第1次提示里没有那句（还没到期）：' + rows[0].text);
-        // ★★ 第2回合：**连续第 2 次判空转** ⇒ 到期 ⇒ 跟第2条现有提示**同一条**送出。
-        assert.equal(rows[1].action, 'hint', '★ 第2回合给第2次提示');
-        assert.ok(rows[1].text.includes('【空转提醒·第二次】'), '★ 现有第2条提示原文一字不改：' + rows[1].text);
-        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★★ 那句 ask 卡提示同一条送达：' + rows[1].text);
-        // ★ 第3回合：提示用完 ⇒ stop（那一回合**不带**它 —— 已经给过了，标记没被吃掉）。
-        assert.equal(rows[2].action, 'stop', '★ 第3回合进拦截轮');
-        assert.ok(!rows[2].text.includes(IDLE_ASK_CARD_PROMPT), '★ 拦截轮不带它：' + rows[2].text);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★★ t10：「不拦截」档也一样到期（第2次判空转就带上那句）', async () => {
-    const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-nostop-'));
-    const logger = { debug() {}, info() {}, warn() {}, error() {} };
-    const runtime = createDetectRuntime({
-        stateDir: dir,
-        now: () => 1_700_000_000_000,
-        logger,
-        rhythm: 'r3-hint-every-no-stop',
-        idleEnabled: true,
-    });
-    try {
-        const texts = [];
-        for (let turnNo = 1; turnNo <= 2; turnNo += 1) {
-            runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            for (let i = 0; i < 4; i += 1) {
-                runtime.onToolCall(
-                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
-                    { content: '文件内容：42 行' },
-                );
-            }
-            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
-            texts.push(String(decision?.text ?? ''));
-        }
-        assert.ok(!texts[0].includes(IDLE_ASK_CARD_PROMPT), '★ 第1次判空转还不带它');
-        assert.ok(texts[1].includes(IDLE_ASK_CARD_PROMPT), '★★ 「不拦截」档第2次判空转就带上它：' + texts[1]);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('★★★ t10：空转段断了 ⇒ 「给过了」清零 ⇒ 下一段的第2次判空转还能再给（同一段只给一次）', async () => {
-    const { createDetectRuntime } = await import('../src/detect-runtime.js');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-ask-card-segment-'));
-    const logger = { debug() {}, info() {}, warn() {}, error() {} };
-    // ★ 第3回合是**段断的那一回合**：那一回合目标已终态 ⇒ 判定内核第 2 层给「终态」
-    //   （verdict=terminal、idle=false）⇒ **那一回合不是空转** ⇒ 空转段断了。
-    let turn = 0;
-    const runtime = createDetectRuntime({
-        stateDir: dir,
-        now: () => 1_700_000_000_000,
-        logger,
-        rhythm: 'r3-hint2-stop5',
-        idleEnabled: true,
-        milestones: () => (turn === 3
-            ? [{ id: 'm1', title: '这件事做完了', done: true }]
-            : []),
-    });
-    try {
-        const rows = [];
-        for (turn = 1; turn <= 5; turn += 1) {
-            runtime.onUserMessage({ sessionId: 's1', turn, decision: { messages: [] } });
-            // ★ 每一回合把**同一个文件读 4 次** ⇒ 层3「同一动作→同一观察」命中 ⇒ 判空转。
-            for (let i = 0; i < 4; i += 1) {
-                runtime.onToolCall(
-                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
-                    { content: '文件内容：42 行' },
-                );
-            }
-            const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turn) } });
-            rows.push({
-                turnNo: turn,
-                text: String(decision?.text ?? ''),
-                action: String(decision?.idle?.action ?? ''),
                 verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                layer: Number(decision?.idle?.verdict?.layer ?? -1),
+                action: String(decision?.idle?.action ?? ''),
+                text: String(decision?.text ?? ''),
+                hintText: String(decision?.idle?.hintText ?? ''),
+                stop: decision?.idle?.stop === true,
+                stopText: String(decision?.idle?.stopText ?? ''),
+                hasAskCard: Object.prototype.hasOwnProperty.call(decision?.idle ?? {}, 'askCardText'),
             });
         }
-        assert.ok(rows[1].text.includes(IDLE_ASK_CARD_PROMPT), '★ 第一段第2次判空转 ⇒ 给了：' + rows[1].text);
-        assert.equal(rows[2].verdict, 'terminal', '★ 第3回合判的是「终态」（不是空转 ⇒ 段断了）：' + rows[2].verdict);
-        assert.ok(!rows[2].text.includes(IDLE_ASK_CARD_PROMPT), '★ 段断的那一回合不给');
-        assert.ok(!rows[3].text.includes(IDLE_ASK_CARD_PROMPT), '★ 新段的第1次判空转不给：' + rows[3].text);
-        assert.ok(rows[4].text.includes(IDLE_ASK_CARD_PROMPT), '★★ 新段的第2次判空转又给了（标记清零了）：' + rows[4].text);
+        assert.equal(rows[0].verdict, 'not-idle', '★ 第1回合长窗未满 ⇒ 不判空转');
+        assert.deepEqual(rows.map((r) => r.verdict), ['not-idle', 'idle', 'idle', 'idle', 'idle', 'idle'], '★ 第2回合起层4 判空转');
+        assert.deepEqual(rows.slice(1).map((r) => r.layer), [4, 4, 4, 4, 4], '★★ 全部命中层4（没有旧层3）');
+        assert.deepEqual(rows.map((r) => r.action), ['continue', 'continue', 'continue', 'hint', 'hint', 'stop'], '★★ detectFrom 真正生效：第3/4次判空转提示、第5次 stop');
+        assert.equal(rows[0].text, ''); assert.equal(rows[1].text, ''); assert.equal(rows[2].text, '');
+        assert.ok(rows[3].text.startsWith('【空转提醒】') && !rows[3].text.includes('·第二次'), '★ 第3次判空转是第一次提示：' + rows[3].text);
+        assert.ok(rows[4].text.startsWith('【空转提醒·第二次】'), '★ 第4次判空转是第二次提示：' + rows[4].text);
+        assert.equal(rows[5].stop, true, '★ 第5次判空转 stop');
+        assert.equal(rows[5].stopText, IDLE_STOP_MESSAGE, '★ stop 用同一句暂停提示');
+        assert.equal(rows[5].text, '', '★ stop 那一轮不注入空转提示正文');
+        assert.ok(rows.every((r) => r.hasAskCard === false), '★★ 任何一轮都不再有 askCardText 字段');
+        assert.ok(rows.every((r) => !r.text.includes('goal_ask') && !r.hintText.includes('goal_ask')), '★★ 空转提示里不再夹带 goal_ask 卡提示');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+
 test('★★★ 节奏档位：写盘 → 读回 → 哨兵真读到（下拉框不是摆设）', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-rhythm-'));
     try {
@@ -759,7 +398,7 @@ test('★★★ 节奏档位：写盘 → 读回 → 哨兵真读到（下拉框
         let state = null;
         for (let round = 1; round <= 6; round++) {
             const p = decideIdleAction({
-                verdict: round >= 4 ? idleVerdict() : { idle: false },
+                verdict: idleVerdict(),
                 state,
                 stopEnabled: true,
                 rhythm: 'r4-hint2-stop6',

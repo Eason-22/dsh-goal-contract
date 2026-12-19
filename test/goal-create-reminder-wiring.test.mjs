@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { apply } from '../src/index.js';
+import { apply, USER_SPOKE_AT } from '../src/index.js';
 import * as rules from '../src/rules.js';
 import { flushBoundedAppends } from '../src/state-route.js';
 import {
@@ -53,6 +53,9 @@ const CONTRACT = {
         },
     ],
 };
+
+// 2026-12-19 方案 §2.2《目标已完成·后续提醒》逐字文案（独立字面量，不从源码常量取值）。
+const COMPLETED_TEXT = '【目标已完成·后续提醒】这个目标已经完成。请先看用户想做什么：如果用户要继续原来的目标，用 goal_lifecycle(action:"restart") 恢复；如果用户要给这个目标新增里程碑，用 goal_milestone(action:"add")；如果用户要改目标或验收，先用 goal_ask 跟用户确认，再用 goal_lifecycle(action:"amend") 修改。已经有目标契约时，不要再调 goal_lifecycle(action:"declare") 当作新建目标；没有要继续的事，就忽略本条。';
 
 function agentRecord(id, header = {}) {
     return {
@@ -89,6 +92,7 @@ function humanMessage(id, text = '继续') {
 
 function makeContext({ agents = true, table, agentsThrows = null } = {}) {
     const handlers = new Map();
+    const registeredTools = new Map();
     const agentsService = {
         get: (id) => {
             if (typeof agentsThrows === 'function' && agentsThrows() === true) throw new Error('agents service unavailable');
@@ -102,15 +106,21 @@ function makeContext({ agents = true, table, agentsThrows = null } = {}) {
             get: (name) => (name === 'agents' && agents === true ? agentsService : undefined),
         },
         inject: (_deps, cb) => cb({
-            tools: { register: () => () => {}, guard: () => () => {} },
+            tools: {
+                register: (definition) => {
+                    if (definition && typeof definition.name === 'string') registeredTools.set(definition.name, definition);
+                    return () => {};
+                },
+                guard: () => () => {},
+            },
             effect: () => {},
         }),
         on: (event, handler) => { handlers.set(event, handler); return () => {}; },
     };
-    return { ctx, handlers };
+    return { ctx, handlers, registeredTools };
 }
 
-function makeApi(dir, handlers, service, table) {
+function makeApi(dir, handlers, service, table, registeredTools = new Map()) {
     const statePath = () => path.join(dir, GOAL_CREATE_REMINDER_STATE_FILE);
     const append = async (entry, sid = ROOT) => service.ledger.append({ goalId: sid, at: 2000, by: 'model', ...entry });
     const api = {
@@ -118,6 +128,7 @@ function makeApi(dir, handlers, service, table) {
         handlers,
         service,
         table,
+        tools: registeredTools,
         cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
         addRoot: (id = ROOT) => { table.set(id, agentRecord(id)); },
         addMember: (id, parent, header = {}) => {
@@ -150,11 +161,55 @@ function makeApi(dir, handlers, service, table) {
                 : messages;
             const decision = await handler(payload, async () => ({ messages: decided }));
             const allMessages = Array.isArray(decision?.messages) ? decision.messages : [];
-            const reminderMessages = allMessages.filter((message) => messageTextOf(message) === GOAL_CREATE_REMINDER_TEXT);
+            const reminderMessages = allMessages.filter((message) => {
+                const text = messageTextOf(message);
+                return text === GOAL_CREATE_REMINDER_TEXT || text === COMPLETED_TEXT;
+            });
             const systemTexts = allMessages
                 .filter((message) => message?.source?.kind === 'system')
                 .map((message) => messageTextOf(message));
-            return { decision, reminderMessages, systemTexts, reminders: reminderMessages.map((one) => messageTextOf(one)) };
+            return {
+                decision,
+                reminderMessages,
+                systemTexts,
+                reminders: reminderMessages.map((one) => messageTextOf(one)),
+                completedReminders: reminderMessages.filter((one) => messageTextOf(one) === COMPLETED_TEXT),
+                oldCreateReminders: reminderMessages.filter((one) => messageTextOf(one) === GOAL_CREATE_REMINDER_TEXT),
+            };
+        },
+        /** 直接向账本追加 lifecycle/状态条目（restart / complete / pause 等）。 */
+        lifecycle: async (kind, extra = {}, sid = ROOT) => {
+            await service.ledger.append({
+                goalId: sid,
+                revision: 2,
+                at: 3000,
+                kind,
+                from: CONTRACT,
+                to: CONTRACT,
+                reason: `测试 ${kind}`,
+                by: 'model',
+                ...extra,
+            });
+        },
+        /** 追加一条里程碑（goal_milestone(action:"add") 的账本效果 = amend 回 active 且多一条 m2）。 */
+        addMilestone: async (sid = ROOT, at = 3300) => {
+            const next = {
+                ...CONTRACT,
+                milestones: [
+                    ...CONTRACT.milestones,
+                    { id: 'm2', title: '新增的里程碑', trigger: '', acceptance: [] },
+                ],
+            };
+            await service.ledger.append({
+                goalId: sid,
+                revision: 3,
+                at,
+                kind: 'amend',
+                from: CONTRACT,
+                to: next,
+                reason: '新增里程碑',
+                by: 'model',
+            });
         },
         declare: async (sid = ROOT) => {
             await service.ledger.append({
@@ -211,24 +266,26 @@ function boot({
     }
     const agentsTable = table ?? new Map();
     if (table === null && agents === true) agentsTable.set(ROOT, agentRecord(ROOT));
-    const { ctx, handlers } = makeContext({ agents, table: agentsTable, agentsThrows });
+    const { ctx, handlers, registeredTools } = makeContext({ agents, table: agentsTable, agentsThrows });
     const service = apply(ctx, { stateDir: dir });
-    return makeApi(dir, handlers, service, agentsTable);
+    return makeApi(dir, handlers, service, agentsTable, registeredTools);
 }
 
-const EXPECTED_ENTRY_KEYS = ['lastInjectedAt', 'lastInjectedTurnKey', 'lastSuppressedTurnKey'];
+const EXPECTED_ENTRY_KEYS = ['completedAt', 'completedFreezeStartTurn', 'lastInjectedAt', 'lastInjectedTurnKey', 'lastSuppressedTurnKey'];
 const CONTRACT_KINDS = new Set(['declare', 'amend', 'accept', 'note', 'owe', 'complete']);
 const contractKindsOf = (entries) => entries.map((entry) => entry.kind).filter((kind) => CONTRACT_KINDS.has(kind));
 
 // ── 规则层 ───────────────────────────────────────────────────────────────────
 
-test('T-GC1 规则层：goal-create-reminder 唯一、默认开、末尾紧跟 milestone-reminder；旧 noGoal 残留清零', () => {
+test('T-GC1 规则层：goal-create-reminder 唯一、默认开、紧跟 milestone-reminder（其后是 goal-ask-followup）；旧 noGoal 残留清零', () => {
     const classes = rules.INJECTION_TOGGLE_CLASSES;
     assert.equal(classes.filter((one) => one === 'goal-create-reminder').length, 1, '类名唯一');
-    assert.equal(classes[classes.length - 1], 'goal-create-reminder', '末尾追加');
+    assert.equal(classes[classes.length - 1], 'goal-ask-followup', '末尾追加的是待用户决定提醒（2026-12-19 模块4）');
+    assert.equal(classes[classes.length - 2], 'goal-create-reminder', 'goal-create-reminder 仍在 goal-ask-followup 之前');
     assert.equal(classes.indexOf('goal-create-reminder'), classes.indexOf('milestone-reminder') + 1, '紧跟 milestone-reminder');
     assert.equal(classes.indexOf('milestone-reminder'), classes.indexOf('pending-question') + 1, 'milestone-reminder 仍紧跟 pending-question');
     assert.equal(rules.INJECTION_TOGGLE_DEFAULTS['goal-create-reminder'], true, '默认开启');
+    assert.equal(rules.INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'], true, '新类默认开启');
     assert.deepEqual(Object.keys(rules.INJECTION_TOGGLE_DEFAULTS).sort(), [...classes].sort());
     for (const one of ['repeat-correction', 'repeat-soft', 'idle-guard', 'round-control', 'subagent-interrupt', 'session-status-line', 'recall', 'closing-list', 'detector-notice', 'unhandled-message', 'task-notice', 'pending-question', 'milestone-reminder']) {
         assert.ok(classes.includes(one), `既有类 ${one} 仍在`);
@@ -381,10 +438,10 @@ test('T-GC5 已有 active 目标不注入、不写该类审计、不建状态；
 
 // ── 旧目标已停下（非「正在推进」）仍照常提醒 ─────────────────────────────────
 
-test('T-GC13 旧目标 paused / complete / complete-requested pending / 等你拍板 → turn 2、4 仍各提醒一次；奇数轮与同 turn 第二步不提醒', async () => {
+test('T-GC13 旧目标 paused / complete-requested pending / 等你拍板 → turn 2、4 仍各提醒一次（旧目标创建文案）；奇数轮与同 turn 第二步不提醒', async () => {
+    // ★ complete 分支 2026-12-19 起另走《目标已完成·后续提醒》+ 2-turn 冻结（见 T-GC16..T-GC21）；这里只钉其它非推进状态的旧时机不变。
     const inactive = [
         ['paused', { kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' }],
-        ['complete', { kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' }],
         ['complete-requested pending', {
             kind: 'complete-requested',
             at: 2000,
@@ -433,10 +490,9 @@ test('T-GC13 旧目标 paused / complete / complete-requested pending / 等你�
     }
 });
 
-test('T-GC14 amend 回 active 且无待确认完成申请 → 不提醒、不写审计、状态不推进（paused / complete / complete-requested pending 三条路径 + 首个双数轮）', async () => {
+test('T-GC14 amend 回 active 且无待确认完成申请 → 不提醒、不写审计、状态不推进（paused / complete-requested pending 两条路径 + 首个双数轮；complete → amend 见 T-GC20）', async () => {
     const paths = [
         ['paused → amend', { kind: 'pause', at: 2000, state: 'paused', reason: '先停一下' }],
-        ['complete → amend', { kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' }],
         ['complete-requested pending → amend', {
             kind: 'complete-requested',
             at: 2000,
@@ -844,4 +900,316 @@ test('T-GC12 注入只提醒不代做；旧 deliveries 证据接线已删；不�
     assert.ok(preCode.includes('advancingGoalExists: false'), '到期判定显式声明没有正在推进的目标');
     assert.equal(/agent_teams|AgentTeams|agent-teams/u.test(preCode), false, '接线块不得按 AgentTeams / 插件名硬编码');
     assert.equal(/tools\/result/u.test(preCode), false);
+});
+
+// ── 2026-12-19 方案模块 1：目标完成后创建提醒冻结 2 个 turn + 已完成分支新文案 ─────────
+
+test('T-GC16 完成冻结边界：T=3/4/5 ⇒ T 回合余下步与 T+1、T+2 静默，T+3 起第一个偶数轮才发《目标已完成·后续提醒》逐字文案', async () => {
+    const cases = [
+        [3, 6],
+        [4, 8],
+        [5, 8],
+    ];
+    for (const [completeTurn, expectedTurn] of cases) {
+        const api = boot();
+        try {
+            await api.declare();
+            await api.append({ kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' });
+            // 首次看到 complete 的回合当作 T（旧状态无起点兜底）。从 T 起逐轮走到首次可提醒的偶数轮。
+            for (let turn = completeTurn; turn <= expectedTurn; turn += 1) {
+                const step = await api.step(turn);
+                if (turn < expectedTurn) {
+                    assert.equal(step.reminders.length, 0, `T=${completeTurn}：turn ${turn} 在冻结期或非偶数轮，不得提醒（实际 ${JSON.stringify(step.reminders)}）`);
+                    assert.equal((await api.audit()).length, 0, `T=${completeTurn}：turn ${turn} 不写该类审计`);
+                } else {
+                    assert.equal(step.completedReminders.length, 1, `T=${completeTurn}：第 ${expectedTurn} 回合应发已完成提醒`);
+                    const completedText = messageTextOf(step.completedReminders[0]);
+                    assert.equal(completedText, COMPLETED_TEXT, '已完成分支逐字等于《目标已完成·后续提醒》');
+                    assert.equal(step.oldCreateReminders.length, 0, '已完成分支不得再用旧《目标创建提醒》文案');
+                    assert.equal(step.systemTexts.includes(GOAL_CREATE_REMINDER_TEXT), false, '系统注入里不得出现旧目标创建文案');
+                    assert.equal(completedText.startsWith('【目标已完成·后续提醒】'), true);
+                    assert.equal(completedText.includes('goal_lifecycle(action:"restart")'), true, '指导用 restart 继续原目标');
+                    assert.equal(completedText.includes('goal_milestone(action:"add")'), true, '指导用 goal_milestone(action:"add") 新增里程碑');
+                    assert.equal(completedText.includes('goal_lifecycle(action:"amend")'), true, '指导用 amend 改目标/验收');
+                    assert.equal(completedText.includes('不要再调 goal_lifecycle(action:"declare") 当作新建目标'), true, '明确不要把 declare 当新建目标');
+                    assert.equal(completedText.includes('如果你和用户已经确认了实施方案'), false, '不得出现旧创建文案措辞');
+                    assert.notEqual(COMPLETED_TEXT, GOAL_CREATE_REMINDER_TEXT);
+                }
+            }
+            const entry = api.stateFile().sessions[ROOT];
+            assert.deepEqual(Object.keys(entry).sort(), EXPECTED_ENTRY_KEYS);
+            assert.equal(entry.completedFreezeStartTurn, completeTurn, `T=${completeTurn}：完成起点已落盘`);
+            assert.equal(entry.completedAt, 2000, '完成记录 at 已落盘');
+            assert.equal(entry.lastInjectedTurnKey, `turn:${expectedTurn}`);
+            assert.ok(entry.lastInjectedAt > 0);
+            // 同一偶数轮多步不重复提醒。
+            assert.equal((await api.step(expectedTurn)).reminders.length, 0, '同一偶数轮第二步不重复');
+            const rows = await api.audit();
+            assert.equal(rows.length, 1);
+            assert.deepEqual(rows[0], {
+                at: rows[0].at,
+                sessionId: ROOT,
+                turn: expectedTurn,
+                class: GOAL_CREATE_REMINDER_CLASS,
+                chars: Array.from(COMPLETED_TEXT).length,
+                reason: REMINDER_REASON,
+                injected: true,
+            });
+        } finally {
+            api.cleanup();
+        }
+    }
+});
+
+test('T-GC17 旧状态没有完成起点字段：不崩，按首次看到 complete 的回合重新冻结 2 个 turn（不因升级立刻打扰）', async () => {
+    const api = boot({
+        state: {
+            version: 1,
+            sessions: {
+                [ROOT]: {
+                    lastInjectedTurnKey: 'turn:2',
+                    lastInjectedAt: 5,
+                    lastSuppressedTurnKey: '',
+                },
+            },
+        },
+    });
+    try {
+        await api.declare();
+        await api.append({ kind: 'complete', at: 2000, state: 'complete', reason: '旧目标已完成' });
+        // 首次看到 complete 是 turn 4 ⇒ T=4 ⇒ T+3=7 奇数 ⇒ 第 8 回合才提醒。
+        const first = await api.step(4);
+        assert.equal(first.reminders.length, 0, '升级后首次看到已完成：T 回合不得立刻打扰');
+        const entry = api.stateFile().sessions[ROOT];
+        assert.deepEqual(Object.keys(entry).sort(), EXPECTED_ENTRY_KEYS);
+        assert.equal(entry.completedFreezeStartTurn, 4, '首次看到完成的回合当作 T 写入起点');
+        assert.equal(entry.completedAt, 2000);
+        assert.equal(entry.lastInjectedTurnKey, 'turn:2', '旧注入记录保留');
+        assert.equal((await api.step(6)).reminders.length, 0, 'T+2（偶数）仍在冻结期');
+        assert.equal((await api.audit()).length, 0);
+        const due = await api.step(8);
+        assert.equal(due.completedReminders.length, 1, 'T+3 起第一个偶数轮（第 8 回合）才提醒');
+        assert.equal(messageTextOf(due.completedReminders[0]), COMPLETED_TEXT);
+        assert.equal(api.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:8');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('T-GC18 restart / 追加里程碑 / amend 拉回进行中 ⇒ 清冻结不再提醒；再次完成重新起算（新冻结 2 turn）', async () => {
+    const cases = [
+        ['restart', async (api) => { await api.lifecycle('restart', { at: 2100 }); }],
+        ['追加里程碑', async (api) => { await api.addMilestone(ROOT, 2200); }],
+        ['amend', async (api) => { await api.amend(ROOT, 2); }],
+    ];
+    for (const [label, change] of cases) {
+        const api = boot();
+        try {
+            await api.declare();
+            await api.append({ kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' });
+            assert.equal((await api.step(4)).reminders.length, 0, `${label}：完成回合冻结`);
+            assert.equal(api.stateFile().sessions[ROOT].completedFreezeStartTurn, 4, `${label}：冻结起点已记`);
+            await change(api);
+            assert.equal((await api.step(5)).reminders.length, 0, `${label}：拉回进行中不提醒`);
+            let entry = api.stateFile().sessions[ROOT];
+            assert.equal(entry.completedFreezeStartTurn, 0, `${label}：清冻结起点`);
+            assert.equal(entry.completedAt, 0, `${label}：清完成记录 at`);
+            for (const turn of [6, 8]) {
+                assert.equal((await api.step(turn)).reminders.length, 0, `${label}：进行中 turn ${turn} 不提醒`);
+            }
+            assert.equal((await api.audit()).length, 0, `${label}：全程无提醒审计`);
+            // 再次完成（新的 complete 记录 at=5000）⇒ 重新起算；首次看到的是 turn 9（T=9）⇒ T+3=12 偶数提醒。
+            await api.append({ kind: 'complete', at: 5000, state: 'complete', reason: '再次完成' });
+            assert.equal((await api.step(9)).reminders.length, 0, `${label}：再次完成回合不得立刻提醒`);
+            entry = api.stateFile().sessions[ROOT];
+            assert.equal(entry.completedFreezeStartTurn, 9, `${label}：再次完成从当前回合重新起算`);
+            assert.equal(entry.completedAt, 5000);
+            assert.equal((await api.step(10)).reminders.length, 0, `${label}：再次完成后 T+1（偶数）仍冻结`);
+            assert.equal((await api.step(11)).reminders.length, 0, `${label}：T+2 仍冻结`);
+            const again = await api.step(12);
+            assert.equal(again.completedReminders.length, 1, `${label}：再次完成后 T+3（第 12 回合）提醒一次`);
+            assert.equal(messageTextOf(again.completedReminders[0]), COMPLETED_TEXT);
+            assert.equal((await api.audit()).length, 1);
+            assert.equal(api.stateFile().sessions[ROOT].lastInjectedTurnKey, 'turn:12');
+        } finally {
+            api.cleanup();
+        }
+    }
+});
+
+test('T-GC19 完成记录变化（同一完成状态又写入新的 complete at）⇒ 重置冻结起点；旧起点不再生效', async () => {
+    const api = boot();
+    try {
+        await api.declare();
+        await api.append({ kind: 'complete', at: 2000, state: 'complete', reason: '第一次完成' });
+        assert.equal((await api.step(4)).reminders.length, 0);
+        assert.equal(api.stateFile().sessions[ROOT].completedFreezeStartTurn, 4);
+        // 完成记录 at 变了 ⇒ 视为再次完成，在首次看到新记录的 turn 5 重置起点（T=5）。
+        await api.append({ kind: 'complete', at: 5000, state: 'complete', reason: '第二次完成' });
+        assert.equal((await api.step(5)).reminders.length, 0, '重置回合（奇数）不提醒');
+        let entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.completedFreezeStartTurn, 5, '完成记录变化后起点重置为当前回合');
+        assert.equal(entry.completedAt, 5000);
+        assert.equal((await api.step(6)).reminders.length, 0, 'T+1（偶数）冻结');
+        assert.equal((await api.step(7)).reminders.length, 0, 'T+2 冻结');
+        const due = await api.step(8);
+        assert.equal(due.completedReminders.length, 1, 'T=5 ⇒ T+3=8 偶数，首次提醒');
+        assert.equal(messageTextOf(due.completedReminders[0]), COMPLETED_TEXT);
+        entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.lastInjectedTurnKey, 'turn:8');
+        assert.equal((await api.audit()).length, 1);
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('T-GC20 complete → amend 拉回 active：完成冻结清除、不再提醒；从没提醒过的会话 amend 后也不写状态/审计', async () => {
+    const api = boot();
+    try {
+        await api.declare();
+        await api.append({ kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' });
+        assert.equal((await api.step(2)).reminders.length, 0, 'complete 首次看到在 turn 2：冻结，不立即提醒（旧口径已废）');
+        assert.equal(api.stateFile().sessions[ROOT].completedFreezeStartTurn, 2);
+        assert.equal((await api.step(4)).reminders.length, 0, 'T+2（偶数）仍冻结');
+        await api.amend();
+        assert.equal((await api.step(6)).reminders.length, 0, 'amend 回 active 后 turn 6 不提醒');
+        const entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.completedFreezeStartTurn, 0, 'amend 后冻结起点清零');
+        assert.equal(entry.completedAt, 0);
+        assert.equal(entry.lastInjectedTurnKey, '', '从未实际注入');
+        assert.equal((await api.audit()).length, 0);
+    } finally {
+        api.cleanup();
+    }
+    const fresh = boot();
+    try {
+        await fresh.declare();
+        await fresh.append({ kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' });
+        await fresh.amend();
+        for (const even of [2, 4]) {
+            const step = await fresh.step(even);
+            assert.equal(step.reminders.length, 0, `amend 后已有 active 目标，turn ${even} 不得提醒`);
+            assert.equal(step.systemTexts.includes(GOAL_CREATE_REMINDER_TEXT), false);
+        }
+        assert.equal((await fresh.audit()).length, 0);
+        assert.equal(fresh.stateRaw(), null, '从没提醒/没见过 complete 的会话 amend 后不建状态文件');
+    } finally {
+        fresh.cleanup();
+    }
+});
+
+test('T-GC21 已完成分支独立开关关闭：可提醒的偶数轮写 injected:false/chars:0 并记本 turn 已评估；不推进实际注入态；重开后下一个偶数轮发已完成文案', async () => {
+    const api = boot();
+    try {
+        await api.declare();
+        await api.append({ kind: 'complete', at: 2000, state: 'complete', reason: '目标完成' });
+        assert.equal((await api.step(3)).reminders.length, 0, 'T=3 冻结');
+        assert.equal((await api.step(4)).reminders.length, 0, 'T+1（偶数）冻结');
+        api.writeToggles({ 'goal-create-reminder': false });
+        const closed = await api.step(6);
+        assert.equal(closed.reminders.length, 0, '开关关闭不注入');
+        const rows = await api.audit();
+        assert.equal(rows.length, 1, '可提醒的偶数轮仍写一行抑制审计');
+        assert.deepEqual(rows[0], {
+            at: rows[0].at,
+            sessionId: ROOT,
+            turn: 6,
+            class: GOAL_CREATE_REMINDER_CLASS,
+            chars: 0,
+            reason: CLOSED_REASON,
+            injected: false,
+        });
+        let entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.completedFreezeStartTurn, 3, '冻结起点保留');
+        assert.equal(entry.lastInjectedTurnKey, '', '关掉不更新实际注入态');
+        assert.equal(entry.lastInjectedAt, 0);
+        assert.equal(entry.lastSuppressedTurnKey, 'turn:6', '记本 turn 已评估');
+        assert.equal((await api.step(6)).reminders.length, 0);
+        assert.equal((await api.audit()).length, 1, '同一 turn 不重复审计');
+        api.writeToggles({ 'goal-create-reminder': true });
+        const reopened = await api.step(8);
+        assert.equal(reopened.completedReminders.length, 1, '重开后下一个偶数轮发已完成提醒');
+        assert.equal(messageTextOf(reopened.completedReminders[0]), COMPLETED_TEXT);
+        const rowsAfter = await api.audit();
+        assert.equal(rowsAfter.length, 2);
+        assert.equal(rowsAfter[1].injected, true);
+        assert.equal(rowsAfter[1].chars, Array.from(COMPLETED_TEXT).length);
+        assert.equal(rowsAfter[1].turn, 8);
+        entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.lastInjectedTurnKey, 'turn:8');
+        assert.ok(entry.lastInjectedAt > 0);
+        assert.equal(entry.lastSuppressedTurnKey, 'turn:6', '上次抑制记录保持');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('T-GC22 优先在 goal_lifecycle(action:"complete") 成功写入 complete 时记起点（T=工具写入的回合，即使 pre-step 还没看到 complete）', async () => {
+    const api = boot();
+    try {
+        await api.declare();
+        // 先把唯一验收条目标成完成（账本直接记录 checked）⇒ complete 收尾闸放行。
+        await api.append({
+            kind: 'accept',
+            revision: 1,
+            at: 1500,
+            from: CONTRACT,
+            to: CONTRACT,
+            reason: '验收通过',
+            accept: {
+                index: 0,
+                checked: true,
+                text: '目标创建提醒接线通过',
+                acceptance: 'a1',
+                acceptanceText: '目标创建提醒接线',
+                milestone: 'a1',
+                milestoneText: '目标创建提醒接线',
+                evidence: 'node --test（exit 0）',
+                exitCode: 0,
+            },
+        });
+        // turn 4 的 pre-step（此刻目标仍 active ⇒ 不提醒）后，在同一个 turn 4 里调工具申请完成。
+        assert.equal((await api.step(4)).reminders.length, 0, '进行中的目标不提醒');
+        const lifecycle = api.tools.get('goal_lifecycle');
+        assert.ok(lifecycle && typeof lifecycle.execute === 'function', 'goal_lifecycle 工具已注册');
+        const exec = { agent: { session: { id: ROOT } }, callId: 'call-complete-1' };
+        // 第一次 complete：还没挂过确认申请 ⇒ 只写申请、目标仍 active（不会写成 complete）。
+        const first = await lifecycle.execute({ action: 'complete', reason: '目标已经全部做完并通过验收' }, exec);
+        assert.notEqual(first?.state, 'complete', '未确认前不写成 complete');
+        let history = await api.history();
+        assert.equal(history.some((one) => one.kind === 'complete'), false, '第一次 complete 不写 complete 记录');
+        assert.equal(api.stateRaw(), null, '没有写成 complete ⇒ 不提前写冻结起点');
+        // 用户当面确认（pre-step 记下「用户本轮说过确认收尾」+ 时间），再调 complete ⇒ 真正写成 complete。
+        // 确认发生在 turn 5（奇数轮，不掺入目标创建提醒），于是工具成功写入 complete 的回合 T=5。
+        // 模拟真实回合边界：turn 4 已结束（userSpokeAt 在 turn-stopping 清掉），turn 5 用户才发话。
+        USER_SPOKE_AT.delete(ROOT);
+        await new Promise((resolve) => setTimeout(resolve, 8));
+        const approval = await api.step(5, { messages: [humanMessage('u-approval', '确认收尾')] });
+        assert.equal(approval.reminders.length, 0, '确认回合（奇数）不提醒');
+        const second = await lifecycle.execute({ action: 'complete', reason: '目标已经全部做完并通过验收' }, { agent: { session: { id: ROOT } }, callId: 'call-complete-2' });
+        assert.equal(second?.state, 'complete', `确认后 complete 应真的写成 complete（实际：${JSON.stringify(second)}）`);
+        history = await api.history();
+        const completeEntry = history.filter((one) => one.kind === 'complete').pop();
+        assert.ok(completeEntry && typeof completeEntry.at === 'number', '账本里有 complete 记录');
+        // ★ 优先路径：complete 成功写入的那一刻就记下起点（turn 5），不必等 pre-step 首次看到 complete。
+        let entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.completedFreezeStartTurn, 5, '优先在 complete 写入时记起点 T=5');
+        assert.equal(entry.completedAt, completeEntry.at, '记录完成记录 at 用于识别再次完成');
+        assert.equal(entry.lastInjectedTurnKey, '', '写入完成时不注入');
+        // 后续冻结：T=5 ⇒ turn 6（偶数 T+1）不许提醒；turn 7（T+2）不许；turn 8（T+3 偶数）才提醒。
+        assert.equal((await api.step(6)).reminders.length, 0, 'T+1（偶数）仍冻结');
+        assert.equal((await api.step(7)).reminders.length, 0, 'T+2 仍冻结');
+        const due = await api.step(8);
+        assert.equal(due.completedReminders.length, 1, '第 8 回合（T+3 偶数）发已完成提醒');
+        assert.equal(messageTextOf(due.completedReminders[0]), COMPLETED_TEXT);
+        entry = api.stateFile().sessions[ROOT];
+        assert.equal(entry.lastInjectedTurnKey, 'turn:8');
+        const rows = await api.audit();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].turn, 8);
+        assert.equal(rows[0].injected, true);
+        assert.equal(rows[0].chars, Array.from(COMPLETED_TEXT).length);
+    } finally {
+        api.cleanup();
+    }
 });

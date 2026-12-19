@@ -11913,7 +11913,7 @@ export function createStuckCardSection(React) {
                 key: 'idle',
                 rowRole: 'stuck-interrupt-idle-row',
                 label: '空转拦截',
-                desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。',
+                desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。',
                 dimmed: !interruptEnabled,
                 checkbox: h('input', {
                     'data-role': 'stuck-interrupt-idle-enabled',
@@ -15891,6 +15891,8 @@ export const INJECTION_TOGGLE_KEYS = Object.freeze([
     'pending-question',
     'milestone-reminder',
     'goal-create-reminder',
+    // ★★ 2026-12-19（方案模块 4）：「待用户决定提醒」—— 与上面 milestone / goal-create 同属插话开关（事件类）。
+    'goal-ask-followup',
 ]);
 
 /**
@@ -15978,6 +15980,11 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
                 key: 'goal-create-reminder',
                 label: '目标创建提醒',
                 hint: '这个会话没有正在推进的目标时（目标已暂停 / 已完成 / 等你确认 / 等你拍板也算），每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
+            }),
+            Object.freeze({
+                key: 'goal-ask-followup',
+                label: '待用户决定提醒',
+                hint: '模型在最终回复里问你要不要拍板、你一直没回复时，会在自动续跑继续时提醒模型用 goal_ask 把问题挂起；挂起后只需提示你到输入框右上方铃铛查看。关掉只是不再提醒，不会自动回答你，也不拦工具。',
             }),
         ]),
     }),

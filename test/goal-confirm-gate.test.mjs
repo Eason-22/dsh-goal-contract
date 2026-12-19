@@ -40,8 +40,69 @@ import {
     normalizeCompletionCardAnswer,
 } from '../src/index.js';
 import { completionPendingHintOf, COMPLETION_PENDING_HINT } from '../src/client.js';
+import { completionConfirmationVerdict } from '../src/rules.js';
 
 const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
+
+// ── 完成确认词表的双语补齐（rules.js 纯函数；不依赖上面的宿主环境）────────────
+
+test('★ 双语完成确认：英文 approve / reject，否定优先（not done 不被 done 抢先），词边界不误伤', () => {
+    for (const yes of [
+        'done', 'Done!', 'completed', 'finished', 'finish it', 'ship it', 'go ahead',
+        'approved', 'Approved.', 'looks good', 'Looks good to me', 'all good', 'sounds good',
+        'lgtm', 'confirmed', "it's done", 'we are done', 'good to go', 'all done',
+    ]) {
+        assert.equal(completionConfirmationVerdict(yes), 'approve', `★ 英文肯定应判 approve：${yes}`);
+    }
+    for (const no of [
+        'not yet', 'not done', 'not done yet', 'wait', 'Wait a moment', 'hold on', 'hold up',
+        'keep going', 'keep working', 'continue', 'still broken', 'still not fixed',
+        'no', 'nope', 'never', 'not finished', 'unfinished', 'pending', 'redo',
+        "it isn't done", "don't finish it", "hasn't passed", 'no, not done', 'pending review',
+        'needs work', 'more to do', 'it is still failing',
+    ]) {
+        assert.equal(completionConfirmationVerdict(no), 'reject', `★ 英文否定应判 reject：${no}`);
+    }
+    assert.equal(completionConfirmationVerdict('not done'), 'reject', '★★ 否定优先：not done 不能被 done 抢先判成 approve');
+    assert.equal(completionConfirmationVerdict('NOT DONE'), 'reject', '★ 大小写不敏感');
+    // 词边界：undone / uncompleted / preapproved 不许被 done / completed / approved 命中。
+    assert.equal(completionConfirmationVerdict('undone'), '', '★ undone 不命中 done');
+    assert.equal(completionConfirmationVerdict('uncompleted'), '', '★ uncompleted 不命中 completed');
+    assert.equal(completionConfirmationVerdict('preapproved'), '', '★ preapproved 不命中 approved');
+    // 中文既有词与顺序保持不变。
+    assert.equal(completionConfirmationVerdict('完成了'), 'approve');
+    assert.equal(completionConfirmationVerdict('可以收尾'), 'approve');
+    assert.equal(completionConfirmationVerdict('还没完'), 'reject');
+    assert.equal(completionConfirmationVerdict('还有活没干完'), 'reject');
+    assert.equal(completionConfirmationVerdict('不是，完成了'), 'reject', '★ 否定优先同样适用于中文');
+    assert.equal(completionConfirmationVerdict(''), '');
+    assert.equal(completionConfirmationVerdict(null), '');
+});
+
+test('★ 英文良性 / 无否定含义短语不误判 reject；真实否定仍优先 reject', () => {
+    for (const benign of [
+        'no problem', 'No problem!', 'not bad', 'Not bad at all', 'still fine', 'Still fine.',
+        'nothing wrong', 'Nothing wrong with it', 'no worries', 'not a problem', "isn't bad", 'no issues',
+    ]) {
+        assert.notEqual(completionConfirmationVerdict(benign), 'reject', `★ 良性句不得判 reject：${benign}`);
+    }
+    assert.equal(completionConfirmationVerdict('no problem, go ahead'), 'approve', '★ 中和 no problem 后 go ahead 仍生效');
+    assert.equal(completionConfirmationVerdict('No problem at all — go ahead.'), 'approve');
+    assert.equal(completionConfirmationVerdict('nothing wrong, looks good'), 'approve');
+    assert.equal(completionConfirmationVerdict('not bad, ship it'), 'approve');
+    assert.equal(completionConfirmationVerdict('still fine, done'), 'approve');
+
+    for (const no of [
+        'not done', 'still not done', 'still broken', 'no', 'there is a problem', 'not finished',
+        'no problem, not done', 'not bad, not done', 'no issues, still broken', "it isn't done",
+    ]) {
+        assert.equal(completionConfirmationVerdict(no), 'reject', `★★ 真实否定仍须 reject：${no}`);
+    }
+    // 中文旧断言保持。
+    assert.equal(completionConfirmationVerdict('完成了'), 'approve');
+    assert.equal(completionConfirmationVerdict('还没完'), 'reject');
+    assert.equal(completionConfirmationVerdict('不是，完成了'), 'reject');
+});
 
 /**
  * 造一套「真工具 + 真账本 + 假原生目标服务」。

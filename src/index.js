@@ -105,6 +105,24 @@ import {
     goalCreateReminderTurnKey,
     normalizeGoalCreateReminderState,
 } from './goal-create-reminder.js';
+// ★★ 2026-12-19（方案模块 4）：待用户决定提醒（纯逻辑在 goal-ask-followup.js；这里只做接线）。
+import {
+    GOAL_ASK_FOLLOWUP_AUDIT_REASON,
+    GOAL_ASK_FOLLOWUP_CLASS,
+    GOAL_ASK_FOLLOWUP_MAX_STEPS,
+    GOAL_ASK_FOLLOWUP_STATE_FILE,
+    GOAL_ASK_FOLLOWUP_STATE_VERSION,
+    GOAL_ASK_FOLLOWUP_TAIL_CHARS,
+    GOAL_ASK_FOLLOWUP_TEXT,
+    advanceGoalAskFollowupStep,
+    advanceGoalAskFollowupTurnEnd,
+    clearGoalAskFollowup,
+    goalAskFollowupMatches,
+    goalAskFollowupPendingOf,
+    goalAskFollowupTailOf,
+    normalizeGoalAskFollowupState,
+    recordGoalAskFollowupAsk,
+} from './goal-ask-followup.js';
 // ★★ 捕获提醒的**去重状态**纯函数层（指纹 → 上次提醒时刻 + 30 分钟时间窗；零 fs 依赖）。
 //   纯函数在 capture-seen.js 里（可单测），磁盘接线（读 / 写 capture-seen.json）在本文件里。
 import { deserializeSeen, isRecentlySeen, markSeen, serializeSeen } from './capture-seen.js';
@@ -325,7 +343,7 @@ import {
 //   锁仓在本文件；用一次注册把读取器递过去，比两个文件互相 import 干净。
 import { parseInterruptPatch, setLocksReader } from './state-route.js';
 // ★★★ t31（施工总纲 §5.2 / §6.3 / §7 / §8）：**新检测器的运行层**。
-//   `src/detect-runtime.js` 把三个纯判定内核（活动采集 / 消息生命周期 / 四层空转）
+//   `src/detect-runtime.js` 把三个纯判定内核（活动采集 / 消息生命周期 / 空转判定：等待/终态豁免 + 多窗口燃烧率）
 //   接成一个可注入的检测器；本文件只做**接线**：把五类宿主事件喂进去、
 //   把它的提醒塞回上下文。
 //   ⇒ **边界**：检测器只产文本（注入动作在本文件）。
@@ -5517,7 +5535,7 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
  *     （真机读数：新成员会话 turn 1 判 waiting，第 1 次提示没给出去）。
  *   ⇒ 加一道门：**当前 agent 就是这棵树的树根**（`rootOf(agent).id === agent.id`）
  *     才采用；**非根会话（成员 / 子代理 / 派生会话）一律返回 null**（不采用该来源）
- *     ⇒ 它们照原样走其它层判定（层3 证据式重复等），自己的空转提示不会被压制。
+ *     ⇒ 它们照原样走其它层判定（层2 终态豁免、层4 多窗口燃烧率等），自己的空转提示不会被压制。
  *
  * @param {{ctx?: any, agent?: any, sessionId?: string, signal?: any}} input 宿主上下文 + 本回合的活 agent
  *   （`sessionId` = 本回合的会话 id —— 宿主里 agent 的 id 就是它的 session id，
@@ -6732,7 +6750,7 @@ function milestoneReminderStatePath(stateDir) {
  *
  * @param {string} [stateDir] 状态目录。
  * @param {{logger?: any}} [options]
- * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number,pendingReminder:{at:number,step:number,turn:number}|null,pendingFailedReminder:boolean,acceptanceFailedWatermark:number}>}}
+ * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number,pendingFailedReminder:boolean,acceptanceFailedWatermark:number}>}}
  */
 function readMilestoneReminderState(stateDir, { logger = console } = {}) {
     try {
@@ -6760,12 +6778,71 @@ function writeMilestoneReminderState(stateDir, state, { logger = console } = {})
     try {
         const file = milestoneReminderStatePath(stateDir);
         const normalized = normalizeMilestoneReminderState(state);
+        // ★★ 2026-12-19（方案模块 2.1）：待发排队机制已删除 —— 归一化只保留白名单键
+        //   （旧状态里的旧待发字段读入即被丢弃、不补发），写回磁盘的只有现行字段。
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
         return true;
     } catch (error) {
         // degrade: 状态文件写入失败只记调试日志，不阻断本轮
         logger?.debug?.(`[dsh-goal-contract] 里程碑更新提醒状态写入失败（不影响本轮）: ${error?.message ?? error}`);
+        return false;
+    }
+}
+
+/**
+ * 待用户决定提醒状态文件的完整路径（`<stateDir>/goal-ask-followup.json`）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @returns {string}
+ */
+function goalAskFollowupStatePath(stateDir) {
+    return path.join(resolveStateDir(stateDir), GOAL_ASK_FOLLOWUP_STATE_FILE);
+}
+
+/**
+ * 读待用户决定提醒状态（文件不存在 / 读写失败 / 损坏 ⇒ 降级为空状态，不抛）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {{logger?: any}} [options]
+ * @returns {{version:number, sessions: Record<string, {pending: {askedTurn:number,askedStep:number,armedAt:number,dueNextStep:boolean}|null, lastTriggeredAt:number, lastTriggeredStep:number, triggerCount:number}>}}
+ */
+function readGoalAskFollowupState(stateDir, { logger = console } = {}) {
+    try {
+        const file = goalAskFollowupStatePath(stateDir);
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return normalizeGoalAskFollowupState(parsed);
+    } catch (error) {
+        // degrade: 状态文件读不到或损坏时按空状态继续，不抛出
+        if (error?.code !== 'ENOENT') {
+            logger?.debug?.(`[dsh-goal-contract] 待用户决定提醒状态读取失败（按空状态继续）: ${error?.message ?? error}`);
+        }
+        return normalizeGoalAskFollowupState(null);
+    }
+}
+
+/**
+ * 写待用户决定提醒状态（失败只 debug，不阻断本轮）。
+ *
+ * @param {string} [stateDir] 状态目录。
+ * @param {any} state 状态对象。
+ * @param {{logger?: any}} [options]
+ * @returns {boolean}
+ */
+function writeGoalAskFollowupState(stateDir, state, { logger = console } = {}) {
+    try {
+        const file = goalAskFollowupStatePath(stateDir);
+        // 落盘时按模块契约常量固定版本号（白名单字段只有 version / sessions，由 normalize 唯一规整）。
+        const normalized = {
+            ...normalizeGoalAskFollowupState(state),
+            version: GOAL_ASK_FOLLOWUP_STATE_VERSION,
+        };
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+        return true;
+    } catch (error) {
+        // degrade: 状态文件写入失败只记调试日志，不阻断本轮
+        logger?.debug?.(`[dsh-goal-contract] 待用户决定提醒状态写入失败（不影响本轮）: ${error?.message ?? error}`);
         return false;
     }
 }
@@ -6817,6 +6894,51 @@ function countMilestoneAcceptanceFailures(entries) {
 const GOAL_CREATE_REMINDER_REASON = '双数轮且本会话没有正在推进的目标（同回合至多提醒一次，直到创建目标）';
 
 /**
+ * 已完成分支的逐字文案（2026-12-19 方案 §2.2《目标已完成·后续提醒》）。
+ * 不再使用「请先调用 declare 建好目标」的旧目标创建文案；明确告诉模型已有契约时
+ * 按 restart / goal_milestone(add) / amend 处理，不要把 declare 当新建。
+ */
+const GOAL_CREATE_REMINDER_COMPLETED_TEXT = '【目标已完成·后续提醒】这个目标已经完成。请先看用户想做什么：如果用户要继续原来的目标，用 goal_lifecycle(action:"restart") 恢复；如果用户要给这个目标新增里程碑，用 goal_milestone(action:"add")；如果用户要改目标或验收，先用 goal_ask 跟用户确认，再用 goal_lifecycle(action:"amend") 修改。已经有目标契约时，不要再调 goal_lifecycle(action:"declare") 当作新建目标；没有要继续的事，就忽略本条。';
+
+/** 完成冻结：完成后先静默 2 个完整 turn，从 T+3 起才重新具备资格（再按偶数轮判）。 */
+const GOAL_CREATE_REMINDER_FREEZE_TURNS = 2;
+
+/**
+ * 目标创建提醒状态的白名单规整（在纯模块 3 键白名单之上保留完成冻结两字段）。
+ * 纯模块的 normalize 仍只认 3 键（它的单测钉住了导出/形状）；接线层的新字段由这里兜住。
+ *
+ * @param {any} raw 读盘解析后的对象。
+ * @returns {{version:number, sessions: Record<string, {lastInjectedTurnKey:string,lastInjectedAt:number,lastSuppressedTurnKey:string,completedFreezeStartTurn:number,completedAt:number}>}}
+ */
+function normalizeGoalCreateReminderStateWithFreeze(raw) {
+    const base = normalizeGoalCreateReminderState(raw);
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw)
+        && raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)
+        ? raw.sessions
+        : null;
+    if (source === null) return base;
+    for (const sessionId of Object.keys(base.sessions)) {
+        let rawEntry = null;
+        try {
+            rawEntry = source[sessionId];
+        } catch {
+            // degrade: 坏条目读不到 → 新字段按 0 处理
+            rawEntry = null;
+        }
+        const value = rawEntry && typeof rawEntry === 'object' && !Array.isArray(rawEntry) ? rawEntry : {};
+        const startRaw = value.completedFreezeStartTurn;
+        const completedFreezeStartTurn = (typeof startRaw === 'number' && Number.isSafeInteger(startRaw) && startRaw > 0)
+            ? startRaw
+            : 0;
+        const atRaw = value.completedAt;
+        const completedAt = (typeof atRaw === 'number' && Number.isFinite(atRaw) && atRaw >= 0) ? atRaw : 0;
+        base.sessions[sessionId].completedFreezeStartTurn = completedFreezeStartTurn;
+        base.sessions[sessionId].completedAt = completedAt;
+    }
+    return base;
+}
+
+/**
  * 账本里是否还有「正在推进的目标」—— 目标创建提醒据此决定是否不再提醒。
  *
  * ★ 只有同时满足下面四条才算「正在推进」：
@@ -6854,19 +6976,19 @@ function goalCreateReminderStatePath(stateDir) {
  *
  * @param {string} [stateDir] 状态目录。
  * @param {{logger?: any}} [options]
- * @returns {{version:number, sessions: Record<string, {lastInjectedTurnKey:string,lastInjectedAt:number,lastSuppressedTurnKey:string}>}}
+ * @returns {{version:number, sessions: Record<string, {lastInjectedTurnKey:string,lastInjectedAt:number,lastSuppressedTurnKey:string,completedFreezeStartTurn:number,completedAt:number}>}}
  */
 function readGoalCreateReminderState(stateDir, { logger = console } = {}) {
     try {
         const file = goalCreateReminderStatePath(stateDir);
         const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-        return normalizeGoalCreateReminderState(parsed);
+        return normalizeGoalCreateReminderStateWithFreeze(parsed);
     } catch (error) {
         // degrade: 目标创建提醒状态文件读不到或损坏时按空状态继续，不抛出
         if (error?.code !== 'ENOENT') {
             logger?.debug?.(`[dsh-goal-contract] 目标创建提醒状态读取失败（按空状态继续）: ${error?.message ?? error}`);
         }
-        return normalizeGoalCreateReminderState(null);
+        return normalizeGoalCreateReminderStateWithFreeze(null);
     }
 }
 
@@ -6881,7 +7003,7 @@ function readGoalCreateReminderState(stateDir, { logger = console } = {}) {
 function writeGoalCreateReminderState(stateDir, state, { logger = console } = {}) {
     try {
         const file = goalCreateReminderStatePath(stateDir);
-        const normalized = normalizeGoalCreateReminderState(state);
+        const normalized = normalizeGoalCreateReminderStateWithFreeze(state);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
         return true;
@@ -6911,11 +7033,14 @@ export function apply(ctx, config = {}) {
   //   ★ 顺带把 stderr 调试开关也定下来（默认关：探针只写文件，不挤宿主 stderr）。
   configureProjProbe({ stateDir: diagnosticDir });
 
-  // ── ★★ 2026-12-17：里程碑更新提醒的运行态（2026-12-19 起待发标记落盘，不再用内存单槽）──
+  // ── ★★ 2026-12-17：里程碑更新提醒的运行态（2026-12-19 起冷却中命中当场丢弃、不再落盘待发）──
   //   ★ 全部放在 apply 的闭包里（不跨实例共享，避免测试 / 多次挂载串状态）：
   //     · milestoneFinalReply：会话 → 最新一步的用户可见回复正文（{turn, step, texts}）；
-  //     · milestoneReminderState：状态文件的内存副本（stepSeq / 上次实际注入 / 待发标记 / 未过水位）。
+  //     · milestonePendingHits：会话 → 冷却已满足的新命中（仅内存、只给紧接的一个模型步；pre-step 读后即删，
+  //       不落盘、不跨步、不跨重启 —— 旧状态文件里的旧待发字段一律忽略且不再写回）；
+  //     · milestoneReminderState：状态文件的内存副本（stepSeq / 上次实际注入 / 未过提醒 / 未过水位）。
   const milestoneFinalReply = new Map();
+  const milestonePendingHits = new Map();
   let milestoneReminderState = null;
   const milestoneSessionStateOf = (sessionId) => {
       if (milestoneReminderState === null) {
@@ -6929,7 +7054,6 @@ export function apply(ctx, config = {}) {
               lastInjectedStep: 0,
               lastInjectedTurn: 0,
               lastInjectedAt: 0,
-              pendingReminder: null,
               pendingFailedReminder: false,
               acceptanceFailedWatermark: -1,
           };
@@ -6940,11 +7064,13 @@ export function apply(ctx, config = {}) {
               configurable: true,
           });
       }
+      // 旧状态文件里残留的旧待发标记由 normalize 归一化时丢弃（不补发），这里拿到的 entry 已是现行白名单字段。
       return entry;
   };
   // ── ★★ 2026-12-17：目标创建提醒的运行态（只在 apply 闭包内；每 root 会话独立）────
-  //   · goalCreateReminderState：状态文件的内存副本（上次实际注入或抑制的 turn 键）；
-  //   · 没有候选队列 / 没有步数计时：到期完全由「当前是 root + 无目标 + 正偶数 turn + 该 turn 未处理」推导。
+  //   · goalCreateReminderState：状态文件的内存副本（上次实际注入或抑制的 turn 键 + 完成冻结起点）；
+  //   · 没有候选队列 / 没有步数计时：到期由「当前是 root + 无正在推进的目标 + 正偶数 turn + 该 turn 未处理」
+  //     推导；已完成状态另需经过完成后 2 个完整 turn 的冻结（从 T+3 起才重新具备资格）。
   let goalCreateReminderState = null;
   const goalCreateReminderSessionStateOf = (sessionId) => {
       if (goalCreateReminderState === null) {
@@ -6957,6 +7083,8 @@ export function apply(ctx, config = {}) {
               lastInjectedTurnKey: '',
               lastInjectedAt: 0,
               lastSuppressedTurnKey: '',
+              completedFreezeStartTurn: 0,
+              completedAt: 0,
           };
           Object.defineProperty(sessions, sessionId, {
               value: entry,
@@ -6966,6 +7094,26 @@ export function apply(ctx, config = {}) {
           });
       }
       return entry;
+  };
+  // ── ★★ 2026-12-19（方案模块 4）：待用户决定提醒的运行态（独立状态文件，跨重启）────
+  //   · goalAskFollowupState：goal-ask-followup.json 的内存副本（每会话 pending + 触发计数）；
+  //   · goalAskAskTurns：会话 → 本 turn 真的调用过 goal_ask(action:"ask") 的宿主 turn（只记内存，换 turn 自然失效）。
+  let goalAskFollowupState = null;
+  const goalAskAskTurns = new Map();
+  const goalAskFollowupStateOf = () => {
+      if (goalAskFollowupState === null) {
+          goalAskFollowupState = readGoalAskFollowupState(diagnosticDir, { logger });
+      }
+      return goalAskFollowupState;
+  };
+  const saveGoalAskFollowupState = (next) => {
+      const normalized = normalizeGoalAskFollowupState(next);
+      const loaded = goalAskFollowupState === null ? normalizeGoalAskFollowupState(null) : goalAskFollowupState;
+      goalAskFollowupState = normalized;
+      if (JSON.stringify(normalized) !== JSON.stringify(loaded)) {
+          writeGoalAskFollowupState(diagnosticDir, normalized, { logger });
+      }
+      return normalized;
   };
 
   // ── ★★ 事件驱动（2026-12-02）：注册投影 + 造状态发布器 ────────────────────
@@ -7534,7 +7682,7 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     };
 
     /**
-     * 回合收尾：跑一次新检测器（消息生命周期 + 四层空转），并把要注入的提醒记下来。
+     * 回合收尾：跑一次新检测器（消息生命周期 + 空转判定：等待/终态豁免 + 多窗口燃烧率），并把要注入的提醒记下来。
      *
      * ★ **每轮都跑**（不管有没有契约）—— 审计与消息状态不能因为「这个会话没声明目标」就断掉。
      * ★ fail-open：任何异常只 debug，绝不影响这一轮（更不抛给宿主）。
@@ -10869,6 +11017,33 @@ const rememberAction = (sessionId, execution) => {
             reason: String(status.reason ?? ''),
             by: String(status.by ?? 'unknown'),
           });
+          // ★★ 2026-12-19（方案模块 1）：完成冻结起点优先在 goal_lifecycle complete 真的写成 complete 时记下
+          //   （此刻 currentTurns 里就是完成回合 T）；restart / 恢复进行中（state=active）立即清冻结。
+          //   amend / 追加里程碑不经过这里时，由 pre-step 看到状态不是 complete 清冻结。
+          try {
+            const statusName = String(status.state ?? '').trim();
+            const reminderEntry = goalCreateReminderSessionStateOf(goalId);
+            if (statusName === 'complete') {
+              const turnNow = Number(currentTurns.get(goalId));
+              if (Number.isSafeInteger(turnNow) && turnNow > 0) {
+                const atNow = Number(status.at);
+                reminderEntry.completedFreezeStartTurn = turnNow;
+                reminderEntry.completedAt = Number.isFinite(atNow) && atNow >= 0 ? atNow : 0;
+                writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
+              }
+              // 拿不到当前 turn ⇒ 不写起点：pre-step 首次看到 complete 时兜底写入（从首次看到起冻结）。
+            } else if (statusName === 'active') {
+              if ((Number(reminderEntry.completedFreezeStartTurn) || 0) > 0
+                || (Number(reminderEntry.completedAt) || 0) > 0) {
+                reminderEntry.completedFreezeStartTurn = 0;
+                reminderEntry.completedAt = 0;
+                writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
+              }
+            }
+          } catch (error) {
+            // degrade: 冻结起点记录失败只记调试日志，不影响工具结果
+            logger?.debug?.(`[dsh-goal-contract] 目标完成冻结起点记录失败（不影响本次完成）: ${error?.message ?? error}`);
+          }
         },
         // 「用户同意过」的系统证据：问句卡记录（守卫那边记，这里查）。
         approvalLookup,
@@ -12426,9 +12601,10 @@ const rememberAction = (sessionId, execution) => {
                         logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                     // ── ★★ 2026-12-17：里程碑更新提醒与未过提醒（事件触发 → 下一个模型步注入）──────
-                    //   ★ 待发标记落在 milestone-reminder.json：上一轮 turn-stopping 命中「最终回复明确完成句 × 未勾项线索」就置位；
-                    //     每个模型步预检目标仍 active + 有未勾项 + 不在等拍板/待确认完成。没冷却够保留待发；冷却够发一次并清掉；
-                    //     失格清掉（不补发旧提醒）；开关关掉时仍走统一注入出口写 injected:false 审计并清掉。
+                    //   ★ 2026-12-19 方案模块 2.1：冷却中命中已在 turn-stopping 当场丢弃（不写待发、不排下次）；
+                    //     冷却满足后的新命中只在内存 milestonePendingHits 里等紧接的一个模型步（pre-step 读后即删，不落盘/不跨重启）。
+                    //     本步再核资格（目标仍 active + 有未勾项 + 不在等拍板/待确认完成 + 无待确认完成申请）与开关；失格、读失败或仍在冷却都丢弃不补发。
+                    //     开关关掉时仍走统一注入出口写 injected:false 审计；只有真正 injected 才更新 lastInjected*。
                     //   ★ 未过提醒：按账本条目形状识别「验收被拒 reject / 验收相关 owe（reviewer-down: / milestone-lock:）」，
                     //     用持久水位只对新出现的事件在下一个模型步注入一次；旧账本首见只记水位不补提醒；不受 24 步/4 turn 冷却限制。
                     //   ★ 两类共用 class 'milestone-reminder' 与同一个设置开关，都走统一出口 injectWithAudit。
@@ -12445,8 +12621,8 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             milestoneLedgerEntries = await ledger.history(sessionId);
                         } catch (error) {
-                            // degrade: 读账本失败时本步不推进水位、不清待发，下一步再试
-                            logger.debug?.(`[${name}] 里程碑提醒读账本失败（本步保留待发）: ${error?.message ?? error}`);
+                            // degrade: 读账本失败时本步不推进水位，下一步再试
+                            logger.debug?.(`[${name}] 里程碑提醒读账本失败（本步不推进水位）: ${error?.message ?? error}`);
                         }
                         if (Array.isArray(milestoneLedgerEntries)) {
                             const failureCount = countMilestoneAcceptanceFailures(milestoneLedgerEntries);
@@ -12467,8 +12643,10 @@ const rememberAction = (sessionId, execution) => {
                                 milestoneStateDirty = true;
                             }
                         }
-                        // ② 里程碑更新提醒：只有存在落盘待发标记时才做资格预检与冷却判定。
-                        if (milestoneEntry.pendingReminder) {
+                        // ② 里程碑更新提醒：只消费上一轮 turn-stopping 在冷却满足后留下的内存命中（读后即删，只此一次）。
+                        const milestonePendingHit = milestonePendingHits.get(sessionId) ?? null;
+                        milestonePendingHits.delete(sessionId);
+                        if (milestonePendingHit) {
                             let eligibleForReminder = null;
                             let milestoneContractForStep = null;
                             let milestoneEntriesForStep = null;
@@ -12479,15 +12657,11 @@ const rememberAction = (sessionId, execution) => {
                                     : await ledger.history(sessionId);
                                 eligibleForReminder = isMilestoneReminderEligible(milestoneContractForStep, milestoneEntriesForStep);
                             } catch (error) {
-                                // degrade: 资格预检查失败时本步保留待发，下一步再试
+                                // degrade: 资格预检失败 ⇒ 本次命中丢弃（不再留待下一步补发）
                                 eligibleForReminder = null;
-                                logger.debug?.(`[${name}] 里程碑更新提醒资格预检失败（本步保留待发）: ${error?.message ?? error}`);
+                                logger.debug?.(`[${name}] 里程碑更新提醒资格预检失败（本次命中丢弃）: ${error?.message ?? error}`);
                             }
-                            if (eligibleForReminder === false) {
-                                // 目标失格（非 active / 无未勾项 / 等拍板 / 待确认完成 / 无契约）：清掉待发，不补发旧提醒。
-                                milestoneEntry.pendingReminder = null;
-                                milestoneStateDirty = true;
-                            } else if (eligibleForReminder === true) {
+                            if (eligibleForReminder === true) {
                                 const cooling = milestoneReminderCoolingDown({
                                     currentStep,
                                     currentTurn,
@@ -12519,19 +12693,19 @@ const rememberAction = (sessionId, execution) => {
                                         reason: `命中可能的完成句且存在未勾项${pendingKeys === '' ? '' : `（未勾 ${pendingKeys}）`}`,
                                     });
                                     decision = reminderOut.decision;
-                                    // 走到统一注入出口（无论注入还是开关关掉）就算处理过：清掉待发标记。
-                                    milestoneEntry.pendingReminder = null;
-                                    milestoneStateDirty = true;
                                     if (reminderOut.injected) {
-                                        // 只有实际注入成功才更新冷却时间。
+                                        // 只有实际注入成功才更新冷却时间（开关关掉/未注入不更新）。
                                         milestoneEntry.lastInjectedStep = currentStep;
                                         milestoneEntry.lastInjectedTurn = currentTurn;
                                         milestoneEntry.lastInjectedAt = Date.now();
+                                        milestoneStateDirty = true;
                                         logger.info?.(`[${name}] 里程碑更新提醒已注入（step=${currentStep} turn=${currentTurn}）`);
                                     }
                                 }
-                                // cooling === true：保留待发标记，等下个模型步。
+                                // cooling === true：本次命中丢弃（不留待发）。
                             }
+                            // eligibleForReminder !== true：目标失格（非 active / 无未勾项 / 等拍板 / 待确认完成 / 无契约）
+                            // 或读失败 ⇒ 本次命中丢弃，不写注入审计、不补发旧提醒。
                         }
                         // ③ 一次性未过提醒：新 reject / 验收相关 owe 之后的下一个模型步注入一次（不按冷却卡）。
                         if (milestoneEntry.pendingFailedReminder === true) {
@@ -12558,48 +12732,165 @@ const rememberAction = (sessionId, execution) => {
                         // degrade: 提醒处理失败只记调试日志，不阻断本轮
                         logger.debug?.(`[${name}] 里程碑更新提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
+                    // ── ★★ 2026-12-19（方案模块 4）：待用户决定提醒（独立类 / 独立开关 / 独立状态；只在主会话 root）────
+                    //   ★ 每次模型步用 t3 的纯状态逻辑推进：先处理清除条件（用户回复 / 本 turn 已调 goal_ask / 已有挂起问题），
+                    //     再判到期（紧接的下一 turn 结束 dueNextStep 或 累计模型步差 ≥ 12，先到者）。
+                    //   ★ 到期才经统一出口 injectWithAudit（class=goal-ask-followup）；开关关掉也写 injected:false/chars:0，
+                    //     状态已由 advance 清掉（只发一次，不重试）。
+                    //   ★ 整块 fail-open：出错只 debug，绝不影响这一轮。
+                    try {
+                        const followupLineage = describeSession(sessionId);
+                        if (followupLineage.role === 'root') {
+                            const followupStep = Math.max(0, Number(milestoneSessionStateOf(sessionId).stepSeq) || 0);
+                            const followupTurn = Number.isFinite(Number(injectionContext.turn))
+                                ? Number(injectionContext.turn)
+                                : 0;
+                            const followupAskTurn = Number(goalAskAskTurns.get(sessionId));
+                            const followupGoalAskCalled = Number.isFinite(followupAskTurn)
+                                && followupAskTurn > 0
+                                && followupAskTurn === followupTurn;
+                            let followupPendingQuestion = false;
+                            try {
+                                followupPendingQuestion = pendingQuestionsForJudge(sessionId).length > 0;
+                            } catch {
+                                // degrade: 读不到待答清单 ⇒ 按没有挂起问题处理
+                                followupPendingQuestion = false;
+                            }
+                            const followupBefore = goalAskFollowupStateOf();
+                            const followupPending = goalAskFollowupPendingOf(followupBefore, sessionId);
+                            const followupSpokeAt = Number(userSpokeAt.get(sessionId) ?? 0);
+                            const followupRepliedAfterAsk = followupPending !== null
+                                && followupPending.armedAt > 0
+                                && followupSpokeAt > followupPending.armedAt;
+                            // 模型已调 goal_ask / 当前已有挂起问题 ⇒ 显式清掉待提醒（不再提醒它去挂卡）。
+                            let followupWorking = followupBefore;
+                            if (followupGoalAskCalled || followupPendingQuestion) {
+                                if (followupPending !== null) {
+                                    logger.debug?.(`[${name}] 待用户决定提醒已清除（${followupGoalAskCalled ? 'goal-ask-called' : 'pending-question'}）`);
+                                }
+                                followupWorking = clearGoalAskFollowup(followupBefore, sessionId);
+                            }
+                            const followupOutcome = advanceGoalAskFollowupStep(followupWorking, {
+                                sessionId,
+                                step: followupStep,
+                                turn: followupTurn,
+                                userReplied: humanTurn === true || followupRepliedAfterAsk,
+                                goalAskCalled: followupGoalAskCalled,
+                                pendingQuestion: followupPendingQuestion,
+                                at: Date.now(),
+                            });
+                            saveGoalAskFollowupState(followupOutcome.state);
+                            if (followupOutcome.due) {
+                                const followupOut = injectWithAudit(decision, {
+                                    ...injectionContext,
+                                    className: GOAL_ASK_FOLLOWUP_CLASS,
+                                    text: GOAL_ASK_FOLLOWUP_TEXT,
+                                    reason: GOAL_ASK_FOLLOWUP_AUDIT_REASON,
+                                });
+                                decision = followupOut.decision;
+                                if (followupOut.injected) {
+                                    logger.info?.(`[${name}] 待用户决定提醒已注入（turn=${followupTurn} step=${followupStep}；到期阈值 ${GOAL_ASK_FOLLOWUP_MAX_STEPS} 个模型步 / 下一 turn 结束先到）`);
+                                }
+                            } else if (followupOutcome.cleared !== '') {
+                                logger.debug?.(`[${name}] 待用户决定提醒已清除（${followupOutcome.cleared}）`);
+                            }
+                        }
+                    } catch (error) {
+                        // degrade: 待用户决定提醒处理失败只记调试日志，不阻断本轮
+                        logger.debug?.(`[${name}] 待用户决定提醒处理失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
                     // ── ★★ 2026-12-17（rev2）：目标创建提醒（只在主会话、没有正在推进的目标、正偶数轮（第 2、4、6…轮）时）
                     //   ★ 只提醒主会话（root）；子会话 pre-step 整段跳过。
                     //   ★ turn 只认宿主 payload.turn 的正整数；缺失 / 非整数 / 非正数 → 不注入（不猜奇偶）。
+                    //   ★ 2026-12-19（方案模块 1）：状态为已完成时先冻结：T 回合余下模型步、T+1、T+2 都不发；
+                    //     从 T+3 起重新具备资格（仍只认正偶数轮）。起点优先由 onStatusChanged(complete) 记录，兜底为本处首次看到 complete；
+                    //     完成记录 at 变了视为再次完成、重置起点；restart / 追加里程碑 / amend 拉回进行中即清冻结。
                     //   ★ 到期只看「正偶数 turn + 该 turn 尚未处理」：有没有「正在推进的目标」由本处读账本判定后通过参数传入。
                     //   ★ 注入前查 root 目标账本：只有「正在推进的目标」（建过目标 + active + 不在等你拍板 + 无待确认完成申请）
-                    //     → 不注入、不写该类审计、不写状态；账本为空或旧目标已暂停 / 已完成 / 等你确认 / 等你拍板 → 照常提醒。
+                    //     → 不注入、不写该类审计、不写状态；账本为空或旧目标已暂停 / 已完成 / 等你确认 / 等你拍板 → 按各自时机提醒
+                    //     （已完成分支用《目标已完成·后续提醒》逐字文案，不再叫模型把 declare 当新建目标）。
                     //   ★ 开关 / 审计只走统一出口 injectWithAudit；开关关 → injected:false, chars:0 且不更新实际注入态。
                     try {
                         const selfLineage = describeSession(sessionId);
                         if (selfLineage.role === 'root') {
                             const goalReminderTurnKey = goalCreateReminderTurnKey({ turn: payload?.turn });
                             if (goalReminderTurnKey !== '') {
+                                const goalReminderTurn = Number(goalReminderTurnKey.slice('turn:'.length));
                                 const goalReminderEntry = goalCreateReminderSessionStateOf(sessionId);
-                                const goalReminderWindow = goalCreateReminderDue({
-                                    advancingGoalExists: false,
-                                    turnKey: goalReminderTurnKey,
-                                    lastInjectedTurnKey: goalReminderEntry.lastInjectedTurnKey,
-                                    lastSuppressedTurnKey: goalReminderEntry.lastSuppressedTurnKey,
-                                });
-                                if (goalReminderWindow) {
-                                    // ★ 只有「正在推进的目标」才压住提醒；账本为空或旧目标已停下（暂停 / 完成 / 等确认 / 等拍板）都照常提醒。
-                                    let goalAdvancingForReminder = false;
-                                    let goalLedgerReadable = true;
-                                    try {
-                                        const goalReminderContract = await ledger.read(sessionId);
-                                        if (!contractIsEmpty(goalReminderContract)) {
-                                            const goalReminderHistory = await ledger.history(sessionId);
-                                            goalAdvancingForReminder = goalReminderAdvancingOf(goalReminderHistory);
+                                let goalAdvancingForReminder = false;
+                                let goalCompleteForReminder = false;
+                                let goalCompleteAt = 0;
+                                let goalLedgerReadable = true;
+                                try {
+                                    const goalReminderContract = await ledger.read(sessionId);
+                                    if (!contractIsEmpty(goalReminderContract)) {
+                                        const goalReminderHistory = await ledger.history(sessionId);
+                                        goalAdvancingForReminder = goalReminderAdvancingOf(goalReminderHistory);
+                                        const goalReminderState = reduceGoalState(goalReminderHistory);
+                                        goalCompleteForReminder = goalReminderState?.started === true
+                                            && goalReminderState?.state === 'complete';
+                                        if (goalCompleteForReminder) {
+                                            for (let i = goalReminderHistory.length - 1; i >= 0; i -= 1) {
+                                                const inspectionEntry = goalReminderHistory[i];
+                                                if (inspectionEntry && inspectionEntry.kind === 'complete') {
+                                                    const atRaw = Number(inspectionEntry.at);
+                                                    goalCompleteAt = Number.isFinite(atRaw) && atRaw >= 0 ? atRaw : 0;
+                                                    break;
+                                                }
+                                            }
                                         }
-                                    } catch (error) {
-                                        // degrade: 读 root 目标账本或判定目标状态失败时本步保守不提醒，下一步/下一回合重试
-                                        goalLedgerReadable = false;
-                                        logger.debug?.(`[${name}] 目标创建提醒读目标账本失败（本步不提醒）: ${error?.message ?? error}`);
                                     }
-                                    if (goalLedgerReadable && !goalAdvancingForReminder) {
+                                } catch (error) {
+                                    // degrade: 读 root 目标账本或判定目标状态失败时本步保守不提醒，下一步/下一回合重试
+                                    goalLedgerReadable = false;
+                                    logger.debug?.(`[${name}] 目标创建提醒读目标账本失败（本步不提醒）: ${error?.message ?? error}`);
+                                }
+                                if (goalLedgerReadable) {
+                                    const prevFreezeStart = Number(goalReminderEntry.completedFreezeStartTurn) || 0;
+                                    const prevCompletedAt = Number(goalReminderEntry.completedAt) || 0;
+                                    let goalReminderStateDirty = false;
+                                    if (goalCompleteForReminder) {
+                                        // 旧状态没有起点 → 首次看到完成的这个回合当作 T 起算；
+                                        // 完成记录 at 变化 → 又完成了一次 ⇒ 重置起点为当前回合。
+                                        const completionRecordChanged = prevCompletedAt > 0
+                                            && goalCompleteAt > 0
+                                            && prevCompletedAt !== goalCompleteAt;
+                                        if (prevFreezeStart <= 0 || completionRecordChanged) {
+                                            goalReminderEntry.completedFreezeStartTurn = goalReminderTurn;
+                                            goalReminderEntry.completedAt = goalCompleteAt;
+                                            goalReminderStateDirty = true;
+                                        } else if (prevCompletedAt <= 0 && goalCompleteAt > 0) {
+                                            goalReminderEntry.completedAt = goalCompleteAt;
+                                            goalReminderStateDirty = true;
+                                        }
+                                    } else if (prevFreezeStart > 0 || prevCompletedAt > 0) {
+                                        // 不是已完成（active / 暂停 / 等你拍板 / 等你确认完成 / 无契约）⇒ 清冻结。
+                                        goalReminderEntry.completedFreezeStartTurn = 0;
+                                        goalReminderEntry.completedAt = 0;
+                                        goalReminderStateDirty = true;
+                                    }
+                                    if (goalReminderStateDirty) {
+                                        writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
+                                    }
+                                    const goalReminderWindow = !goalAdvancingForReminder && goalCreateReminderDue({
+                                        advancingGoalExists: false,
+                                        turnKey: goalReminderTurnKey,
+                                        lastInjectedTurnKey: goalReminderEntry.lastInjectedTurnKey,
+                                        lastSuppressedTurnKey: goalReminderEntry.lastSuppressedTurnKey,
+                                    });
+                                    const goalReminderFreezeBlocks = goalCompleteForReminder
+                                        && !(goalReminderTurn >= ((Number(goalReminderEntry.completedFreezeStartTurn) || 0)
+                                            + GOAL_CREATE_REMINDER_FREEZE_TURNS + 1));
+                                    if (goalReminderWindow && !goalReminderFreezeBlocks) {
                                         const goalReminderOut = injectWithAudit(decision, {
                                             stateDir: diagnosticDir,
                                             sessionId,
                                             turn: injectionContext.turn,
                                             toggles: injectionToggles,
                                             className: GOAL_CREATE_REMINDER_CLASS,
-                                            text: GOAL_CREATE_REMINDER_TEXT,
+                                            text: goalCompleteForReminder
+                                                ? GOAL_CREATE_REMINDER_COMPLETED_TEXT
+                                                : GOAL_CREATE_REMINDER_TEXT,
                                             reason: GOAL_CREATE_REMINDER_REASON,
                                         });
                                         decision = goalReminderOut.decision;
@@ -12611,7 +12902,7 @@ const rememberAction = (sessionId, execution) => {
                                             goalReminderEntry.lastSuppressedTurnKey = goalReminderTurnKey;
                                         }
                                         writeGoalCreateReminderState(diagnosticDir, goalCreateReminderState, { logger });
-                                        logger.info?.(`[${name}] 目标创建提醒${goalReminderOut.injected ? '已注入' : '未注入（开关关或形状不合法）'}（turnKey=${goalReminderTurnKey}）`);
+                                        logger.info?.(`[${name}] 目标创建提醒${goalReminderOut.injected ? '已注入' : '未注入（开关关或形状不合法）'}（turnKey=${goalReminderTurnKey}${goalCompleteForReminder ? '，已完成分支' : ''}）`);
                                     }
                                 }
                             }
@@ -14016,6 +14307,15 @@ const rememberAction = (sessionId, execution) => {
                             if (tool === 'goal_lifecycle' && String(closeArgs?.action ?? '').trim() === 'complete') {
                                 closingListPending.set(sessionId, true);
                             }
+                            // ★★ 2026-12-19（方案模块 4）：记下本 turn 真的调用过 goal_ask(action:"ask") ——
+                            //   模型已经自己把问题挂起来了 ⇒ 待用户决定提醒不挂/清除（按宿主 turn 比较，换 turn 自然失效）。
+                            if (tool === 'goal_ask') {
+                                const askAction = String(closeArgs?.action ?? '').trim() || 'ask';
+                                if (askAction === 'ask') {
+                                    const askTurn = Number(currentTurns.get(sessionId));
+                                    goalAskAskTurns.set(sessionId, Number.isFinite(askTurn) && askTurn > 0 ? askTurn : 0);
+                                }
+                            }
                         } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                             logger.debug?.(`[${name}] 收尾清单判定失败（不影响这一轮）: ${error?.message ?? error}`);
@@ -15360,17 +15660,25 @@ const rememberAction = (sessionId, execution) => {
                     logger.warn?.(`[${name}] 承诺捕获失败（本轮继续）：${error?.message ?? error}`);
                 }
                 // ── ★★ 2026-12-17：里程碑更新提醒 —— 评估本轮**最终回复**（必须 await）────
-                //   ★ 证据只取 session/event 里攒下的最终一步回复正文（已去 reasoning / 工具 / 注入区域）。
-                //   ★ 读完即删；本轮没有记录 ⇒ 不评估（已有落盘待发标记保留，不因本轮无记录丢弃）。
-                //   ★ 命中 ⇒ 在 milestone-reminder.json 里置落盘待发标记（带首次命中的轮次/步数），
-                //     不存匹配段落、不存标题；冷却与注入在下一个 pre-step 的统一出口。
+                //   ★ 2026-12-19：最终可见回复**只读一次**，同时喂「里程碑更新评估」与「待用户决定分类」，之后统一清理。
+                //   ★ 里程碑：证据只取最终一步用户可见正文（已去 reasoning / 工具 / 注入区域）；命中完成句×未勾项线索后**先判冷却**：
+                //     仍在冷却（未同时满 24 模型步且 4 turn）⇒ 当场丢弃、不写待发、不保留候选；
+                //     冷却满足 ⇒ 只在内存 milestonePendingHits 记这次命中，等紧接的一个模型步 pre-step 再核资格与开关后注入一次。
+                //   ★ 待用户决定提醒（仅主会话 root；不要求目标 active）：最终回复末尾 500 字命中「向用户要决定」⇒ 记一条待提醒
+                //     （一次只留一条，新问句重置起点）；本 turn 已调 goal_ask / 有挂起问题 ⇒ 抑制并清旧待提醒。
+                //     turn-end 只置到期（提问后紧接的下一 turn 结束），下一 pre-step 才注入。
                 //   ★ fail-open：出错只 debug，不影响回合结束。
                 try {
                     const finalReply = milestoneFinalReply.get(sessionId);
                     milestoneFinalReply.delete(sessionId);
-                    if (sessionId !== '' && finalReply && Array.isArray(finalReply.texts) && finalReply.texts.length > 0) {
-                        const replyText = stripInjectedRegions(finalReply.texts.join('\n')).text;
-                        if (String(replyText ?? '').trim() !== '') {
+                    const hasFinalReply = sessionId !== ''
+                        && finalReply
+                        && Array.isArray(finalReply.texts)
+                        && finalReply.texts.length > 0;
+                    const replyText = hasFinalReply ? stripInjectedRegions(finalReply.texts.join('\n')).text : '';
+                    if (String(replyText ?? '').trim() !== '') {
+                        // ① 里程碑更新提醒评估（独立 try/catch：一处出错不连累另一消费者）。
+                        try {
                             const reminderContract = await ledger.read(sessionId);
                             const reminderEntries = await ledger.history(sessionId);
                             if (isMilestoneReminderEligible(reminderContract, reminderEntries)) {
@@ -15378,26 +15686,95 @@ const rememberAction = (sessionId, execution) => {
                                 const matches = matchPendingMilestones({ replyText, pending: pendingItems });
                                 if (Array.isArray(matches) && matches.length > 0) {
                                     const milestoneEntry = milestoneSessionStateOf(sessionId);
-                                    if (!milestoneEntry.pendingReminder) {
-                                        const hitTurnRaw = Number(currentTurns.get(sessionId));
-                                        const replyTurnRaw = Number(finalReply.turn);
-                                        milestoneEntry.pendingReminder = {
+                                    const hitTurnRaw = Number(currentTurns.get(sessionId));
+                                    const replyTurnRaw = Number(finalReply.turn);
+                                    const hitTurn = Number.isFinite(replyTurnRaw) && replyTurnRaw > 0
+                                        ? replyTurnRaw
+                                        : (Number.isFinite(hitTurnRaw) && hitTurnRaw > 0 ? hitTurnRaw : 0);
+                                    const hitStep = Math.max(0, Number(milestoneEntry.stepSeq) || 0);
+                                    const cooling = milestoneReminderCoolingDown({
+                                        currentStep: hitStep,
+                                        currentTurn: hitTurn,
+                                        lastInjectedStep: milestoneEntry.lastInjectedStep,
+                                        lastInjectedTurn: milestoneEntry.lastInjectedTurn,
+                                    });
+                                    if (cooling) {
+                                        // 冷却中命中：当场丢弃（不写待发、不排下次、不保留候选）。
+                                        milestonePendingHits.delete(sessionId);
+                                        logger.debug?.(`[${name}] 里程碑更新提醒命中在冷却期内，已丢弃（step=${hitStep} turn=${hitTurn}）`);
+                                    } else {
+                                        // 冷却满足：仅有这次新命中可在紧接的一个模型步注入（只存内存，pre-step 读后即删）。
+                                        milestonePendingHits.set(sessionId, {
                                             at: Date.now(),
-                                            step: Math.max(0, Number(milestoneEntry.stepSeq) || 0),
-                                            // 优先用最终回复自带的 turn（本轮）；拿不到再退回 pre-step 记下的当前轮次。
-                                            turn: Number.isFinite(replyTurnRaw) && replyTurnRaw > 0
-                                                ? replyTurnRaw
-                                                : (Number.isFinite(hitTurnRaw) && hitTurnRaw > 0 ? hitTurnRaw : 0),
-                                        };
-                                        writeMilestoneReminderState(diagnosticDir, milestoneReminderState, { logger });
+                                            step: hitStep,
+                                            turn: hitTurn,
+                                        });
                                     }
                                 }
                             }
+                        } catch (error) {
+                            // degrade: 里程碑评估失败只记调试日志，不影响另一消费者与回合结束
+                            logger.debug?.(`[${name}] 里程碑更新提醒评估失败（不影响这一轮）: ${error?.message ?? error}`);
                         }
+                    }
+                    // ② 待用户决定提醒分类（与里程碑共用上面这一次最终回复读取；不要求目标 active）。
+                    try {
+                        if (sessionId !== '') {
+                            const followupReplyLineage = describeSession(sessionId);
+                            if (followupReplyLineage.role === 'root') {
+                                const followupReplyEntry = milestoneSessionStateOf(sessionId);
+                                const followupReplyStep = Math.max(0, Number(followupReplyEntry.stepSeq) || 0);
+                                const followupReplyTurnRaw = Number(finalReply?.turn);
+                                const followupCurrentTurnRaw = Number(currentTurns.get(sessionId));
+                                const followupReplyTurn = Number.isFinite(followupReplyTurnRaw) && followupReplyTurnRaw > 0
+                                    ? followupReplyTurnRaw
+                                    : (Number.isFinite(followupCurrentTurnRaw) && followupCurrentTurnRaw > 0
+                                        ? followupCurrentTurnRaw
+                                        : 0);
+                                const followupAskTurn = Number(goalAskAskTurns.get(sessionId));
+                                const followupGoalAskCalled = Number.isFinite(followupAskTurn)
+                                    && followupAskTurn > 0
+                                    && followupAskTurn === followupReplyTurn;
+                                let followupPendingQuestion = false;
+                                try {
+                                    followupPendingQuestion = pendingQuestionsForJudge(sessionId).length > 0;
+                                } catch {
+                                    // degrade: 读不到待答清单 ⇒ 按没有挂起问题处理
+                                    followupPendingQuestion = false;
+                                }
+                                let followupState = goalAskFollowupStateOf();
+                                if (hasFinalReply && String(replyText ?? '').trim() !== ''
+                                    && goalAskFollowupMatches(replyText)) {
+                                    // 命中「向用户要决定」：记待提醒（本 turn 已调 goal_ask / 有挂起问题 ⇒ 抑制并清旧待提醒）。
+                                    const followupTailWindow = goalAskFollowupTailOf(replyText);
+                                    logger.debug?.(`[${name}] 待用户决定提醒命中最终回复：末尾判定窗口 ${Array.from(followupTailWindow).length}/${GOAL_ASK_FOLLOWUP_TAIL_CHARS} 码点（turn=${followupReplyTurn}）`);
+                                    const matchedAsk = recordGoalAskFollowupAsk(followupState, {
+                                        sessionId,
+                                        turn: followupReplyTurn,
+                                        step: followupReplyStep,
+                                        at: Date.now(),
+                                        suppressed: followupGoalAskCalled || followupPendingQuestion,
+                                    });
+                                    followupState = saveGoalAskFollowupState(matchedAsk);
+                                }
+                                // 提问后紧接的下一 turn 结束（currentTurn > askedTurn）⇒ 置下一次模型步到期；此处从不注入。
+                                const followupEndOutcome = advanceGoalAskFollowupTurnEnd(followupState, {
+                                    sessionId,
+                                    turn: followupReplyTurn,
+                                    userReplied: false,
+                                    goalAskCalled: followupGoalAskCalled,
+                                    pendingQuestion: followupPendingQuestion,
+                                });
+                                saveGoalAskFollowupState(followupEndOutcome.state);
+                            }
+                        }
+                    } catch (error) {
+                        // degrade: 待用户决定提醒评估失败只记调试日志，不影响回合结束
+                        logger.debug?.(`[${name}] 待用户决定提醒评估失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
                 } catch (error) {
                     // degrade: 提醒评估失败只记调试日志，不影响本轮
-                    logger.debug?.(`[${name}] 里程碑更新提醒评估失败（不影响这一轮）: ${error?.message ?? error}`);
+                    logger.debug?.(`[${name}] 最终回复提醒评估失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 try {
                     const sessionId = sessionIdOf(payload);

@@ -20,9 +20,6 @@
  *   —— **判定与动作分开**（运行层判、这里做动作）。
  */
 
-// ★★ t13：**等待态**的 verdict 常量（idle-v2 的层1：只认宿主子代理运行状态 —— 还有子代理在跑）。
-//   零依赖纯模块 ⇒ import 它不成环。
-import { IDLE_V2_VERDICT_WAITING } from './idle-v2.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -74,17 +71,6 @@ export function takeIdleNotice(pending, sessionId) {
     return text;
 }
 
-/**
- * 把「连续多少轮没有任何新进展」归一成非负整数。
- * ★ 判不出来（NaN / 非法值 / 负数 / 缺值）一律当 0 —— 0 永远小于阈值 ⇒ 新判据不触发
- *   ⇒ 空转哨兵保持 fail-open（判不出来就不拦）。
- */
-function normalizeNoProgressRounds(value) {
-    const raw = Number(value);
-    if (!Number.isFinite(raw)) return 0;
-    return Math.max(0, Math.floor(raw));
-}
-
 // ── ★★★ t57：「先提示后停」的策略层 ──────────────────────────────────────────
 //
 // ★ 抄 unwedge（用户 2026-12-05 拍板「直接抄这个成熟的方案」）：
@@ -126,13 +112,15 @@ export const IDLE_ESCALATE_REPEAT_ROUNDS = 8;
 //
 // ★ 档位怎么变成「第 N 轮」（这是本单最关键的一段推导）：
 //   档位只给三件事：
-//     ① detectFrom —— 连续没进展到第几轮**才开始判空转**（默认 3 = 与现状一致）；
+//     ① detectFrom —— 连续判为空转的计数**达到第几次才开始第一次提示**（默认 3）；
 //     ② maxHints —— 提示几次（默认 2）；
 //     ③ hintCooldownRounds —— 两次提示之间隔几轮（默认 0 = 不冷却）；+ stopEnabled。
-//   提示轮与拦截轮是**推出来的**：判定从 detectFrom 那轮开始成立 ⇒
-//   第 1 次判定落在第 detectFrom 轮 ⇒ 提示① = 第 detectFrom 轮、
-//   提示② = 第 detectFrom+1 轮、提示用完后的那一轮 = 拦截轮
+//   提示轮与拦截轮是**推出来的**：连续判空转计数 n = 1,2,…；
+//   n < detectFrom ⇒ continue（不提示）；n = detectFrom ⇒ 提示①；
+//   提示用完后**下一轮**才是拦截轮
 //   ⇒ 正好就是选项文案里写的那一轮（detectFrom=3 ⇒ 第3/4轮提示、第5轮拦截）。
+//   ★★ 2026-12-19（方案模块 3.2）：以前 `detectFrom` 没有真正被 decideIdleAction 读取，
+//     选什么档位都从第 1 次判空转就提示；现在 detectFrom 真正生效（见 decideIdleAction）。
 //
 // ★ 为什么不把「第几轮提示/第几轮拦截」直接存进档位：
 //   那样要同时存 4 个数字（detectFrom / hint1 / hint2 / stop），
@@ -142,13 +130,10 @@ export const IDLE_ESCALATE_REPEAT_ROUNDS = 8;
 /** 节奏档位清单（设置页下拉框的四个选项；文案由用户 2026-12-06 逐字定稿）。 */
 export const IDLE_RHYTHM_PROFILES = Object.freeze([
     Object.freeze({
-        // ★★ 2026-12-15 用户拍板：第一个档位改成「第3轮提示，第4轮拦截」。
+        // ★★ 2026-12-15 用户拍板：第一个档位是「第3轮提示，第4轮拦截」。
         //   行为按**同一把推导规则**算出来（不手写「第几轮」）：
-        //     detectFrom=3 ⇒ 判定从**第 3 轮**开始成立 ⇒ 第 3 轮给第一次提示；
-        //     maxHints=1   ⇒ 提示只用一次 ⇒ 用完后的下一轮（第 4 轮）就是拦截轮。
-        //   ★ 为什么必须改：老档位（第2/3轮提示）的第一次提示落在**第 2 轮**，
-        //     而「第 2 轮固定注入的 ask 卡提示」也落在第 2 轮 ⇒ 两句在同一轮撞车。
-        //     现在四个档位的 detectFrom 都 ≥ 3 ⇒ 第 2 轮永远是「空轮」⇒ 不撞车。
+        //     detectFrom=3 ⇒ 连续判空转计数达到第 3 次才开始提示（第 3 次给第一次提示）；
+        //     maxHints=1   ⇒ 提示只用一次 ⇒ 用完后的下一轮（第 4 次）就是拦截轮。
         id: 'r3-hint1-stop4',
         label: '第3轮提示，第4轮拦截',
         detectFrom: 3,
@@ -474,69 +459,6 @@ export function idleHintText(n, { unlimited = false } = {}) {
         + '请立刻给出下一步：要么做一件能推进的事，要么明确说明需要用户拍板的具体事项。';
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// ★★★ 2026-12-15 用户拍板：**第 2 轮固定注入**的 ask 卡提示（**加**出来的一条）
-// ════════════════════════════════════════════════════════════════════════════
-//
-// ★ 它是**加**的，不是**改**的：
-//   · 现有三条提示（第 1 次 / 第 2 次 / 升级）与 IDLE_STOP_MESSAGE **一个字都没动**；
-//   · 它**不占** hintsUsed、**不改变**任何档位的提示轮次/升级/拦截四条件；
-//   · 它**独立**于档位：不论用户选哪一档（含「不拦截」那一档）都在第 2 轮给一次。
-//
-// ★ 为什么要在第 2 轮就提醒：空转的**根因**是「需要用户拍板 ⇒ 在正文里干问 ⇒ 干等」。
-//   早一步告诉模型「要拍板就用 goal_ask 挂问题卡」，它就不会停在正文里等。
-
-/**
- * ★ 第 2 轮固定注入的那条提示（**用户 2026-12-15 逐字定稿**，一个字都不许改）。
- */
-export const IDLE_ASK_CARD_PROMPT = '【空转提醒】还在正常推进就忽略本条。需要用户拍板 → 用 goal_ask(action:"ask") 挂问题卡（别在正文里干问），先做其它不用拍板的事；没别的可做就停手等回复，别把目标标成完成。';
-
-/**
- * 这一条固定提示在**第几轮**给（= 设置页档位文案「第N轮提示」那把「轮」的尺子）。
- *
- * ★ 那把尺子是什么：档位文案里的「第N轮」= **连续没进展的第 N 回合**
- *   （`detectFrom` 就是拿「连续无进展轮数」跟它比的）⇒ 第 2 轮 = 连续第二个没进展的回合。
- * ★ **回合级**（2026-12-15 t5 修）：数的是「**整回合都没推进**」的末尾连续回合
- *   （`src/detect-runtime.js` 的 `idleNoAdvanceTurnStreak`）⇒ 设置页文案里的「第2轮」就是这一件事。
- * ★ 为什么不与现有提示撞车：四个档位的 `detectFrom` 都 ≥ 3
- *   ⇒ 现有提示最早也得到**第 3 回合**才给 ⇒ 第 2 回合是「空轮」⇒ 两句不会在同一轮撞车。
- *   ★ 这也是第一个档位必须从「第2/3轮提示，第4轮拦截」改成「第3轮提示，第4轮拦截」的原因：
- *   老档位的第一次提示就落在第 2 回合 ⇒ 两句会在同一轮撞车。
- */
-export const IDLE_ASK_CARD_ROUND = 2;
-
-/**
- * 这一轮要不要给那条固定的 ask 卡提示（**纯函数**：本段给没给过由调用方传进来）。
- *
- * ★ 口径：**连续没进展的回合数 ≥ 第 2 回合**，且**本段还没给过** ⇒ 给一次。
- *   · 「本段」= 这一串连续没进展的回合（中间一有进展就断了 ⇒ 下一段重新给）。
- *   · 「给过没有」这个标记由**调用方**存（每个会话一份）——
- *     策略状态（`createIdlePolicyState`）在「不是空转」那一轮会被清零 ⇒ 放不住它。
- *   · 那个标记**只在真的注入出去之后**才置位（t5 修）：
- *     槽位被现有提示 / 消息提醒 / 暂停提示占住时**不置位** ⇒ 同一段后续轮次仍能补上。
- *
- * @param {{noProgressRounds?: number, given?: boolean}} input
- *   noProgressRounds = **连续没进展的回合数**（两种模式都是回合级；与 `detectFrom` 同一层）；
- *   given = 本段里是不是已经给过。
- * @returns {boolean} true = 这一轮该给。
- */
-export function idleAskCardDue({ noProgressRounds = 0, given = false } = {}) {
-    const rounds = normalizeNoProgressRounds(noProgressRounds);
-    if (rounds < IDLE_ASK_CARD_ROUND) return false;  // 还没到第 2 回合
-    if (given === true) return false;                 // 本段给过了 ⇒ 不再给
-    return true;
-}
-
-/**
- * 这一轮那条固定提示的**正文**（不给就是空串）。
- *
- * @param {{noProgressRounds?: number, given?: boolean}} input 同 {@link idleAskCardDue}。
- * @returns {string}
- */
-export function idleAskCardText(input = {}) {
-    return idleAskCardDue(input) ? IDLE_ASK_CARD_PROMPT : '';
-}
-
 /**
  * 新建一份策略状态（每个会话一份）。
  *
@@ -549,21 +471,18 @@ export function createIdlePolicyState() {
 /**
  * ★★★ 决定这一轮「命中空转之后做什么」。
  *
- * ★★ 2026-12-15：多带出来一个字段 `askCardText` —— **第 2 轮固定注入的 ask 卡提示**。
- *   · 它是**加**出来的一条：现有三条提示（第1次/第2次/升级）、升级冷却、停止四条件
- *     **一个字都没改**；它**不占** hintsUsed、**不影响**任何档位的逐轮行为。
- *   · 调用方喂两样进来：`noProgressRounds`（**连续没进展的回合数** = 档位文案那把「轮」的尺子；
- *     两种模式都是**回合级**）与 `askCardGiven`（本段给没给过 —— 状态机放不住它，
- *     由调用方每个会话存一份；**只在真的注入出去之后**才置位）。
- *   · 判据与文案都在本模块（**唯一出处**）：{@link idleAskCardDue} / {@link IDLE_ASK_CARD_PROMPT}。
+ * ★★ 2026-12-19（方案模块 3.2 / 4.3）：
+ *   · goal_ask 卡提示整套已移出空转：本函数不再接收、也不再产出卡提示字段或相关旁路参数；
+ *   · 档位的 `detectFrom` 真正生效：连续判为空转的计数达到该档位 `detectFrom` 后才开始
+ *     第一次提示（之前只 continue、不消耗提示次数），按 maxHints 给完，下一轮才 stop。
+ *     例：r4-hint2-stop6 ⇒ 第1-3次 continue、第4次提示①、第5次提示②、第6次 stop；
+ *     默认 r3-hint2-stop5 ⇒ 第1-2次 continue、第3/4次提示、第5次 stop。
  *
  * @param {{verdict?: object, state?: object|null, stopEnabled?: boolean, rhythm?: object|string|null,
- *          enabled?: boolean, noProgressRounds?: number, askCardGiven?: boolean, askCardAllowed?: boolean}} input
- *   askCardGiven = 本段（这一串连续判空转）给没给过；
- *   askCardAllowed = 这一轮允不允许给（补记 / 用户打断那一轮 ⇒ 不给）。
- * @returns {{action: string, hintText: string, askCardText: string, reason: string, state: object, conditions?: object}}
+ *          enabled?: boolean}} input
+ * @returns {{action: string, hintText: string, reason: string, state: object, conditions?: object}}
  */
-export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null, enabled = undefined, noProgressRounds = 0, askCardGiven = false, askCardAllowed = true } = {}) {
+export function decideIdleAction({ verdict = null, state = null, stopEnabled = true, rhythm = null, enabled = undefined } = {}) {
     const base = createIdlePolicyState();
     const st = { ...base, ...(state && typeof state === 'object' ? state : {}) };
     // ★ 空转拦截「自己的开关」（用户 2026-12-06 拍板「要自己的勾选框」）：
@@ -571,30 +490,10 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     //   关掉 ⇒ 提示与拦截**一律不参与**；状态清零（重新勾上以后从第 1 次提示重新算）。
     //   默认是「开」⇒ 默认行为与加这个开关之前逐字一致。
     const idleOn = enabled === undefined ? getIdleEnabled() : enabled !== false;
-    // ★★ 第 2 轮固定那条提示（开关关着 ⇒ **一律不给**：整个「空转拦截」不参与）。
-    // ★★ 2026-12-15（t10）：到期判据改成**与现有提示同一把尺子** —— 两条并列，任一成立即到期：
-    //   ① 「连续没进展回合数」≥ 第 2 回合（老判定那一侧用的就是这条尺子）；
-    //   ② 「连续第 2 次判空转」（`st.consecutive`）—— **与现有提示同一把尺子**。
-    //   ★ 为什么加②：真机上「新判定」把「第一次读到新内容」算成**有推进** ⇒ 连续没推进回合数
-    //     要到第 3 个回合才够 2 ⇒ 那时提示已用完（进拦截轮）⇒ 那句提示**一次都没送出**。
-    //     改成②之后，它与第 2 条现有提示**同一回合**到期 ⇒ 一定送达。
-    //   ★ legacy 侧**不受影响**：老判定自己算那条提示（只用①这条尺子，见 src/index.js）。
-    // ★★ t13：**等待态（waiting）⇒ 那条固定提示一律不给**。
-    //   · 等待态自己的语义就是「不判空转、**不提示、不拦截**」（idle-v2 层1 的 reason 原文）——
-    //     那句 ask 卡提示是**给模型的空转提醒**，在等待期给它既自相矛盾，
-    //     又会把「本段给过了」的额度**白白吃掉**（t12 复审 G-A）。
-    //   · 机制层直接挡住 ⇒ 无论调用方怎么传参，等待态都不会产出那句。
-    const waitingVerdict = String(verdict?.verdict ?? '') === IDLE_V2_VERDICT_WAITING;
-    const askCardBase = idleOn
-        && askCardAllowed !== false
-        && askCardGiven !== true
-        && !waitingVerdict;
-    const askCardRounds = normalizeNoProgressRounds(noProgressRounds);
     if (!idleOn) {
         return {
             action: IDLE_ACTION_CONTINUE,
             hintText: '',
-            askCardText: '',
             reason: '空转拦截已关掉（设置页那一行没勾）',
             state: createIdlePolicyState(),
         };
@@ -606,35 +505,36 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
         : normalizeIdleRhythm(rhythm);
     const maxHints = profile.maxHints;
     const hintCooldown = profile.hintCooldownRounds;
+    // ★★ 2026-12-19（方案模块 3.2）：档位的 `detectFrom` 真正被读取并使用 ——
+    //   连续判为空转的计数达到它才开始第一次提示（之前只 continue、不消耗提示次数）。
+    const detectFrom = Math.max(1, Math.floor(Number(profile.detectFrom) || 1));
     // ★ 不是空转 ⇒ 循环断了 ⇒ 提示计数归零（下一次循环重新给两次机会）。
     if (verdict?.idle !== true) {
-        // ★ 这一轮**不是空转** ⇒ 「连续判空转」那条尺子不适用（空转段断了）⇒
-        //   只看「连续没进展回合数」那条（**老判定那一侧用的就是它**）。
         return {
             action: IDLE_ACTION_CONTINUE,
             hintText: '',
-            askCardText: askCardBase && askCardRounds >= IDLE_ASK_CARD_ROUND ? IDLE_ASK_CARD_PROMPT : '',
             reason: '不是空转',
             state: createIdlePolicyState(),
         };
     }
     st.consecutive = (Number(st.consecutive) || 0) + 1;
     const n = st.consecutive;
-    // ★ 到期 = **两条并列，任一成立即可**：
-    //   ① 「**连续第 2 次判空转**」（`n` = 现有提示用的那把尺子 —— 与现有提示同一把尺子）；
-    //   ② 「连续没进展回合数 ≥ 2」（**老判定那一侧用的就是它** ⇒ legacy 行为不回归）。
-    const askCardText = askCardBase
-        && (n >= IDLE_ASK_CARD_ROUND || askCardRounds >= IDLE_ASK_CARD_ROUND)
-        ? IDLE_ASK_CARD_PROMPT
-        : '';
+    if (n < detectFrom) {
+        return {
+            action: IDLE_ACTION_CONTINUE,
+            hintText: '',
+            reason: '连续判空转 ' + n + ' 次，未到档位起始轮（该档位第 ' + detectFrom + ' 次起才开始提示）',
+            state: st,
+        };
+    }
     const hintsUsed = Math.max(0, Number(st.hintsUsed) || 0);
     const lastHintAt = Number.isFinite(st.lastHintAt) ? st.lastHintAt : -Infinity;
     const lastEscalateAt = Number.isFinite(st.lastEscalateAt) ? st.lastEscalateAt : -Infinity;
     // ── ① 提示阶段：提示几次、两次之间隔几轮 —— **由档位决定** ──
-    //   ★ 默认档：提示 2 次、**两次之间不冷却**（冷却 0）⇒ 第 3、4 轮各提示一次。
+    //   ★ 默认档：提示 2 次、**两次之间不冷却**（冷却 0）⇒ 第 3、4 次判空转各提示一次。
     if (hintsUsed < maxHints) {
         if (n - lastHintAt < hintCooldown) {
-            return { action: IDLE_ACTION_CONTINUE, hintText: '', askCardText, reason: '提示冷却中', state: st };
+            return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '提示冷却中', state: st };
         }
         st.hintsUsed = hintsUsed + 1;
         st.lastHintAt = n;
@@ -643,7 +543,6 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
             // ★ 「提示次数不限」那一档（每轮都提醒）不能套用「两次提醒也用完了」那句升级文案
             //   ⇒ unlimited=true 时给「还在重复」的提醒文案。
             hintText: idleHintText(st.hintsUsed, { unlimited: maxHints === Number.POSITIVE_INFINITY }),
-            askCardText,
             reason: '第 ' + st.hintsUsed + ' 次提示（连续判定 ' + n + ' 次）',
             state: st,
         };
@@ -651,7 +550,7 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
     // ── ② 提示用完 ⇒ 升级（最多每 8 轮重复一次）──
     //   ★ IDLE_ESCALATE_REPEAT_ROUNDS **四档共用、没改**（用户没要求改这一条）。
     if (n - lastEscalateAt < IDLE_ESCALATE_REPEAT_ROUNDS) {
-        return { action: IDLE_ACTION_CONTINUE, hintText: '', askCardText, reason: '升级冷却中（每 ' + IDLE_ESCALATE_REPEAT_ROUNDS + ' 轮最多一次）', state: st };
+        return { action: IDLE_ACTION_CONTINUE, hintText: '', reason: '升级冷却中（每 ' + IDLE_ESCALATE_REPEAT_ROUNDS + ' 轮最多一次）', state: st };
     }
     st.lastEscalateAt = n;
     // ── ③ 停止的四个条件（**必须同时**成立）──
@@ -673,12 +572,11 @@ export function decideIdleAction({ verdict = null, state = null, stopEnabled = t
         + ',confirmed=' + conditions.confirmed
         + ',evidence=' + conditions.evidence;
     if (all) {
-        return { action: IDLE_ACTION_STOP, hintText: '', askCardText, reason: '四个条件全中（' + why + '）', state: st, conditions };
+        return { action: IDLE_ACTION_STOP, hintText: '', reason: '四个条件全中（' + why + '）', state: st, conditions };
     }
     return {
         action: IDLE_ACTION_ESCALATE,
         hintText: idleHintText(3),
-        askCardText,
         reason: '升级（未满足停止条件：' + why + '）',
         state: st,
         conditions,
