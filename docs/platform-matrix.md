@@ -6,6 +6,21 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
+## 0.5.5（2026-12-19）
+
+| 端 | 本轮实测 | 读数（可核） |
+|---|---|---|
+| **Windows 桌面宿主** | ✅ **设置页真机 + 插件页版本真机** | ① 插件详情页显示「目标契约 v0.5.5」「当前版本：0.5.5」「运行中」（截图 `C:/Users/Administrator/AppData/Local/Temp/dsh-release-055/desktop-screen-06.png`）。② 目标契约 → 设置 的真实页面里能看到新增的独立行「待用户决定提醒」（复选框已勾选），紧跟在「目标创建提醒」之后；截图 `C:/Users/Administrator/AppData/Local/Temp/dsh-release-055/desktop-screen-13.png`。★ 本轮桌面端只验了设置页与版本页；没有在桌面端独立触发一次业务注入（注入逻辑由自动测试与证据脚本覆盖）。 |
+| **WSL 托管 `dsh web`**（Ubuntu-22.04 / 端口 5601） | ✅ **设置页真机读数** | 实例 pid 21894，从主检出（当前 commit）启动；打开已有会话 → 目标契约 → 打开设置 → full-page snapshot：插话开关（事件类）含新增「待用户决定提醒」一行，checkboxCount=1、checked=true、disabled=false，hint 与 README 逐字一致；旧「第二轮会固定有一个发 ask 卡的提示」已不在页面；「空转拦截」说明为现行一句。读数见 `C:/Users/Administrator/ego/goal-contract-055-web/06-row-info.json`、快照 `04-settings-full-snapshot.txt` / `05-settings-fullpage.txt`、截图 `06-settings-new-row.png`。★ Web 端本轮只验了设置页与文案，未在 Web 端触发业务注入。 |
+| Windows 宿主上的 `dsh web` | ❌ 未验 | — |
+| 原生 Linux 上的 `dsh web` | ❌ 未验 | — |
+
+**备注（0.5.5 节）**
+
+- 本版合并 0.5.4 之后三批未发布的修复，统一发布为 0.5.5：提醒与双语关键词补齐、里程碑提醒软文案与验收员链路修复、工具失败判定与空转识别收口。版本号四处均为 0.5.5；`package.json` 未在最后一轮再改。
+- 全量自动回归的最终读数、证据脚本、客户端产物同步与实测记录：见 `docs/measurements/goal-reminder-bilingual-2026-12-19.md` 及其中引用的 `milestone-acceptance-fix-2026-12-19.md`、`round-control-fix-2026-12-19.md`、`idle-backfill-fix-2026-12-19.md`。
+- 本轮设置页真机结果只覆盖「看到/默认勾选」，没有点击保存改开关；开关读写与独立开关语义由客户端镜像/服务端测试覆盖。两端都未做业务注入的真机触发，行为由自动测试 + 证据脚本覆盖。
+
 ## 0.5.4（2026-12-17）
 
 | 端 | 本轮实测 | 读数（可核） |

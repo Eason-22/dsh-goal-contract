@@ -4,9 +4,13 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
-## 未发布 — 提醒与双语关键词补齐（2026-12-19 第二轮，最终口径）
+## 0.5.5 — 提醒与双语关键词补齐、里程碑提醒与失败判定收口（2026-12-19）
 
-本次按《dsh-goal-contract：提醒与双语关键词 完整实施方案（2026-12-19）》落地第二批改动；不抬版本号（`package.json` 保持 0.5.5）。上一条未发布记录里「冷却期命中落盘待发」的口径已被本节取代——最终口径是**冷却期命中当场丢弃、不落盘待发、无新命中不补发**；上一条里的验收员链路、收尾闸与一次性未过提醒修复继续有效。
+本版合并 0.5.4 之后的三批未发布改动：提醒与双语关键词补齐、里程碑提醒软文案与验收员链路修复、工具失败判定与空转识别收口。0.5.4 的内容见下一节。
+
+### 一、提醒与双语关键词补齐（2026-12-19，最终口径）
+
+本版按《dsh-goal-contract：提醒与双语关键词 完整实施方案（2026-12-19）》并入第二批改动（统一发布为 0.5.5）。此前《里程碑提醒改为软提醒、验收员链路与收尾闸修复》里「冷却期命中落盘待发」的口径已被本节取代——最终口径是**冷却期命中当场丢弃、不落盘待发、无新命中不补发**；上一条里的验收员链路、收尾闸与一次性未过提醒修复继续有效。
 
 ### 修了什么（用户视角）
 
@@ -25,7 +29,8 @@
 
 `node scripts/evidence-0.5.0.mjs` 的 `[2.3]` / `[2.4]` 已按最终口径重写并新增 `[2.5]` 待用户决定提醒检查（共十六条检查），本轮真实运行退出码为 0；`node --test test/evidence-script.test.mjs test/measurements-claims.test.mjs` 通过，`node scripts/check-readme-consistency.mjs` 通过。全量自动回归、实测记录与独立审查 / 验证留档由集成关卡产出（本条目不抄写未定稿数字）。
 
-## Unreleased — Reminder and bilingual keyword completion (2026-12-19, second round, final)
+
+### 二、里程碑提醒改为软提醒、验收员链路与收尾闸修复（2026-12-19）
 
 This round implements the second batch of the 2026-12-19 plan for reminders and bilingual keywords; no version bump (`package.json` stays 0.5.5). The pending-mark wording in the previous unreleased entry is superseded by this section — the final rule is **a hit during cooldown is discarded on the spot, nothing is saved as pending, and no old hit is backfilled**; the reviewer-chain, closing-gate and one-shot failed-reminder fixes in that entry remain valid.
 
@@ -46,7 +51,8 @@ The previous round saved a hit during milestone cooldown as pending, which in pr
 
 `[2.3]` / `[2.4]` of `node scripts/evidence-0.5.0.mjs` are rewritten for the final rules and `[2.5]` (pending user decision reminder) is added — sixteen checks in total — and the script was actually run this round with exit code 0; `node --test test/evidence-script.test.mjs test/measurements-claims.test.mjs` passes and `node scripts/check-readme-consistency.mjs` passes. Full automated regression, measurements and independent review / verification records are archived by the integration gate (this entry does not duplicate provisional numbers).
 
-## 未发布 — 里程碑提醒改为软提醒、验收员链路与收尾闸修复（2026-12-19）
+
+### 三、工具失败判定与空转识别收口（2026-12-19）
 
 > 注：本条中「里程碑冷却期命中落盘为待发、待发跨重启保留」的口径已被上面《提醒与双语关键词补齐（2026-12-19 第二轮，最终口径）》取代：最终为冷却期命中当场丢弃、不落盘待发、无新命中不补发，状态 v2 移除 `pendingReminder`。本条其余验收员链路 / 收尾闸 / 一次性未过提醒修复继续有效。
 
@@ -72,7 +78,12 @@ The previous round saved a hit during milestone cooldown as pending, which in pr
 
 `node scripts/evidence-0.5.0.mjs` 的 `[2.3]` 已改为新口径看门狗（文案 B / 未过提醒逐字、匹配不截断不点名、待发在冷却中保留且到期发一次、未过提醒不被冷却挡住、状态 v2 与旧 v1 兼容）并退出 0；`node --test test/evidence-script.test.mjs test/client-settings-toggles.test.mjs` 通过。全量自动回归、真机 / 盲测读数与中文实测记录由本轮集成关卡留档（本条目不抄写未定稿数字）。
 
-## Unreleased — Soft milestone reminder and acceptance-reviewer chain fixes (2026-12-19, English)
+
+## 0.5.5 — Reminder and bilingual keyword completion, milestone reminder and failure-rule alignment (2026-12-19, English)
+
+This release consolidates the three unpublished batches after 0.5.4: reminder and bilingual keyword completion, the soft milestone reminder with acceptance-reviewer chain fixes, and the unified failure definition with idle-guard alignment. The 0.5.4 content follows in the next section.
+
+### 1. Reminder and bilingual keyword completion (second round, final)
 
 > Note: the pending-mark wording in this entry ("a hit during cooldown is saved as pending; pending marks survive restarts") is superseded by the second-round entry above — the final rule discards a hit during cooldown, saves no pending mark, backfills no old hit, and removes `pendingReminder` from state v2. The reviewer-chain, closing-gate and one-shot failed-reminder fixes in this entry remain valid.
 
@@ -98,7 +109,8 @@ The old implementation asserted "what you just said is done" from completion wor
 
 Check `[2.3]` of `node scripts/evidence-0.5.0.mjs` is now a watchdog for the new rules (verbatim text B / failed reminder, matching without truncation or naming, pending kept during cooldown and sent once when due, failed reminder not held by cooldown, state v2 with old v1 compatibility) and exits 0; `node --test test/evidence-script.test.mjs test/client-settings-toggles.test.mjs` passes. Full automated regression, real-host / blind-test readings and the Chinese measurement record are archived by this round's integration gate (this entry does not duplicate provisional numbers).
 
-## 0.5.5 — 工具失败判定与空转识别收口（2026-12-19）
+
+### 2. Soft milestone reminder, acceptance-reviewer chain and closing-gate fixes
 
 这一版修的是「明明正常跑的命令，却被当成工具连续失败拦掉或被判成空转」的误报，并把轮次控制里的失败计数收成唯一一套。
 
@@ -120,7 +132,8 @@ Check `[2.3]` of `node scripts/evidence-0.5.0.mjs` is now a watchdog for the new
 
 自动测试已按新口径改写旧 t102（退出码算失败）断言并新增正反对照；中英 README 与设置页说明同步。最终全量自动回归结果与真实宿主对照实测记录，以本仓 `docs/measurements/round-control-fix-2026-12-19/` 下留档的实测记录为准（本版不在此处重复抄写未定稿数字）；其中「被打断补记路径也看运行中子代理」的补充修复证据以 `docs/measurements/idle-backfill-fix-2026-12-19.md` 为准（由后续集成关卡产出）。
 
-## 0.5.5 — Unified failure definition and idle-guard alignment (2026-12-19, English)
+
+### 3. Unified failure definition and idle-guard alignment
 
 This release fixes false alarms where a command that ran normally was treated as a consecutive tool failure and blocked, or judged as idling, and collapses failure counting into the single round-control implementation.
 
