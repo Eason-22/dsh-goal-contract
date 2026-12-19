@@ -4,14 +4,14 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
-## 0.5.6 — 注入整改 v4：唯一硬拦截只剩文本重复，其余卡住信号改只提醒（2026-12-19，未发布）
+## 0.5.6 — 注入整改 v4：唯一硬拦截只剩文本重复，其余卡住信号改只提醒（2026-12-19）
 
-> 状态：**未发布**（改动在本工作树内，等汇总与用户调整后再发版）。本版只抬补丁号（0.5.5 升到 0.5.6）。
+> 状态：**正式版 v0.5.6**。本版只抬补丁号（0.5.5 升到 0.5.6）。发版实测与原始读数见 [`docs/measurements/2026-12-19-injection-v4-real-host.md`](./docs/measurements/2026-12-19-injection-v4-real-host.md)。
 
 ### 中文
 
 - **唯一硬拦截只有文本重复**：同一段输出连续重复到上限（默认阈值 30，面板提供 15、30、50、75、100 这几档；旧配置里的 50 迁移保留）就在输出流里截断当前输出并结束本轮；异常红条 `text-repeat-interrupted` 保留；子代理被截断时通过 `subagent-interrupt` 通知主代理。
-- **工具连续报同一个错 / 循环检测 / 空转全部改为只提醒、不拦不停**：工具同错（只认真实 `isError`，只读工具排除）与循环检测（`cua_run_code` 内部 `cua.scroll` 等子调用不计）在工具真实执行后累计，达阈值只在下一轮 pre-step 注入一句 `【轮次控制 · 软提示】`，不再拒绝调用、不再 cancel 回合；同一次调用两者同时达阈值只发工具同错一条；空转同一连续段只提醒一次、恢复后复位，不再停轮或暂停原生目标。
+- **工具连续报同一个错 / 循环检测 / 空转全部改为只提醒、不拦不停**：工具同错（只认真实 `isError`，只读工具排除）与循环检测（`cua_run_code` 内部的 `cua` 子调用不计，包括宿主实测中以 `name: cua`、`method: scroll` 递入的滚动）在工具真实执行后累计，达阈值只在下一轮 pre-step 注入一句 `【轮次控制 · 软提示】`，不再拒绝调用、不再 cancel 回合；同一次调用两者同时达阈值只发工具同错一条；空转同一连续段只提醒一次、恢复后复位，不再停轮或暂停原生目标。
 - **文本重复提前/事后文案并入轮次控制软提示**：提前一次（上限 − 5，至少 2 次）+ 截断后一句说明，与 toolFail / loop / idle 共用 `round-control` 内部审计 class。
 - **删除旧机制**：旧 shortfall「轮次控制 · 软提示」（用户驳回 / 没达到预期）整条移除（含设置页行、`soft.shortfall` 字段、旧文案与配置迁移）；旧 stuck 强制指令（`detectStuck` / `stuckInstruction` 等）；旧按类重复 / 空转 / 检测器 / 未处理消息 / 会话开始状态行 / 待答问题陪伴提醒 / 任务通知注入；写锁纯逻辑与释放通知（`task-notice`）；`/locks` 与 `/idle-rhythm` 路由退场。
 - **设置页**：轮次控制卡只提醒四行（工具连续报同一个错，可选 3 到 10；循环检测，可选 1 到 6；文本重复提醒；空转提醒），强制打断只剩文本重复一行（面板提供 15、30、50、75、100 这几档）；无卡头总闸、无节奏档；事件类开关只剩六个（`subagent-interrupt`、`recall`、`closing-list`、`milestone-reminder`、`goal-create-reminder`、`goal-ask-followup`），旧「安全提醒」卡删除；页脚口径为「轮次控制与自动续跑只有你能关；模型侧没有开关。」。
@@ -21,7 +21,7 @@
 ### English
 
 - **Repeated text is the only hard interrupt**: when the same output repeats consecutively up to the limit (default threshold 30; the panel offers 15, 30, 50, 75 and 100; an old saved value of 50 is preserved by migration), the plugin truncates the current output stream and ends the turn; the red bar `text-repeat-interrupted` stays; a truncated sub-agent notifies the main agent through `subagent-interrupt`.
-- **Same-tool-same-error / loop detection / idling now only send soft reminders**: toolFail (real `isError` only; read-only tools excluded) and loop detection (`cua_run_code` internal `cua.scroll` sub-calls excluded) accumulate after the tool really ran, and at the threshold inject one `【轮次控制 · 软提示】` sentence at the next pre-step — no refused call, no cancelled turn; if both hit on the same call only the toolFail reminder is sent; idleness reminds once per continuous idle segment and resets after recovery, never stopping the turn or parking the native goal.
+- **Same-tool-same-error / loop detection / idling now only send soft reminders**: toolFail (real `isError` only; read-only tools excluded) and loop detection (`cua_run_code` internal `cua` sub-calls excluded — including the host-observed `name: cua` / `method: scroll` shape) accumulate after the tool really ran, and at the threshold inject one `【轮次控制 · 软提示】` sentence at the next pre-step — no refused call, no cancelled turn; if both hit on the same call only the toolFail reminder is sent; idleness reminds once per continuous idle segment and resets after recovery, never stopping the turn or parking the native goal.
 - **Text-repeat pre/post copy merged into the round-control soft reminder**: one advance warning (limit − 5, at least 2) plus one post-truncation explanation, sharing the internal `round-control` audit class with toolFail / loop / idle.
 - **Old mechanisms removed**: the old shortfall "round control soft hint" (user rejection / not meeting expectations) is gone entirely (settings row, `soft.shortfall` field, old copy and config migration); old stuck mandatory instruction (`detectStuck` / `stuckInstruction` etc.); old per-class repeat / idleness / detector / unhandled-message / session-status-line / pending-question companion / task-notice injections; write-lock pure logic and release notice (`task-notice`); the `/locks` and `/idle-rhythm` routes are retired.
 - **Settings page**: the Round control card has four soft reminder rows (same tool same error, adjustable from 3 to 10; loop detection, adjustable from 1 to 6; text-repeat reminder; idle reminder) and one hard interrupt row, Text repeat (the panel offers 15, 30, 50, 75 and 100), with no card-level master switch and no rhythm tiers; event-class switches keep only six (`subagent-interrupt`, `recall`, `closing-list`, `milestone-reminder`, `goal-create-reminder`, `goal-ask-followup`), and the old "safety reminders" card is removed; footer copy: 「轮次控制与自动续跑只有你能关；模型侧没有开关。」.
@@ -30,8 +30,8 @@
 
 ### 验证 / Verification
 
-- `node scripts/check-readme-consistency.mjs` 通过（exit 0）；`node --check src/index.js` 与 `node --check src/stream-breaker.js` 通过（exit 0）。
-- `node --test test/`：全量测试全部通过，无失败，有一项既有跳过（详细计数见本轮交付汇报）。
+- 2026-12-19 真机实测（Windows 桌面客户端 + WSL Ubuntu-22.04 托管 `dsh web`）：两端设置页、保存 / 迁移与真实触发的新软提醒均已验证；完整过程、截图与原始读数见 [实测记录](./docs/measurements/2026-12-19-injection-v4-real-host.md)。
+- Windows 本机 `node --test test/`：**3358 条 / 3358 通过 / 0 失败 / 0 条跳过**；WSL Ubuntu-22.04（TZ=UTC）：3358 条 / 3353 通过 / 0 失败 / 5 条平台相关跳过。`node scripts/check-readme-consistency.mjs` 与 `node src/client.js --check` 通过。
 
 ## 0.5.5 — 提醒与双语关键词补齐、里程碑提醒与失败判定收口（2026-12-19）
 
