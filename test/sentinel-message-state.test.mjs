@@ -195,6 +195,35 @@ test('★★ 纯应答豁免（去标点后 < 2 字或「好/嗯/行/继续」�
     fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('★★ 纯应答豁免：英文常见应答（整句匹配；带后续要求的句子不算）', () => {
+    for (const ack of [
+        'got it', 'Got it!', 'I got it.', 'sure', 'Sure.', 'alright', 'all right',
+        'sounds good', 'Sounds good!', 'looks good', 'continue', 'Continue.',
+        'go ahead', 'go on', 'keep going', 'understood', 'I see', 'I see.',
+        'noted', 'cool', 'fair enough', 'makes sense', 'thank you!',
+        'Thank you very much.', 'thx', 'yep', 'no problem',
+    ]) {
+        assert.equal(isPureAck(ack), true, `「${ack}」应当算英文纯应答`);
+    }
+    for (const real of [
+        'got it, now fix the export report',
+        'sure, please also update the docs',
+        'go ahead and deploy the export report',
+        'I see the problem, fix it',
+        'noted, add a test for that',
+        'continue with the next milestone',
+        'looks good but change the header',
+        'understood the issue, please fix it',
+        '好的收到那我先走了',
+        '帮我把周报发给张三',
+    ]) {
+        assert.equal(isPureAck(real), false, `「${real}」不该算纯应答`);
+    }
+    // 原口径保留：去标点后 < 2 字仍直接豁免。
+    assert.equal(isPureAck('k'), true);
+    assert.equal(isPureAck('？'), true);
+});
+
 // ── §7.4 去重 / 合并 / 升级 ────────────────────────────────────────────────
 
 test('★★ 同一句原话 30 分钟内不重复提醒', () => {

@@ -40,8 +40,69 @@ import {
     normalizeCompletionCardAnswer,
 } from '../src/index.js';
 import { completionPendingHintOf, COMPLETION_PENDING_HINT } from '../src/client.js';
+import { completionConfirmationVerdict } from '../src/rules.js';
 
 const SILENT = { info() {}, warn() {}, debug() {}, error() {} };
+
+// ── 完成确认词表的双语补齐（rules.js 纯函数；不依赖上面的宿主环境）────────────
+
+test('★ 双语完成确认：英文 approve / reject，否定优先（not done 不被 done 抢先），词边界不误伤', () => {
+    for (const yes of [
+        'done', 'Done!', 'completed', 'finished', 'finish it', 'ship it', 'go ahead',
+        'approved', 'Approved.', 'looks good', 'Looks good to me', 'all good', 'sounds good',
+        'lgtm', 'confirmed', "it's done", 'we are done', 'good to go', 'all done',
+    ]) {
+        assert.equal(completionConfirmationVerdict(yes), 'approve', `★ 英文肯定应判 approve：${yes}`);
+    }
+    for (const no of [
+        'not yet', 'not done', 'not done yet', 'wait', 'Wait a moment', 'hold on', 'hold up',
+        'keep going', 'keep working', 'continue', 'still broken', 'still not fixed',
+        'no', 'nope', 'never', 'not finished', 'unfinished', 'pending', 'redo',
+        "it isn't done", "don't finish it", "hasn't passed", 'no, not done', 'pending review',
+        'needs work', 'more to do', 'it is still failing',
+    ]) {
+        assert.equal(completionConfirmationVerdict(no), 'reject', `★ 英文否定应判 reject：${no}`);
+    }
+    assert.equal(completionConfirmationVerdict('not done'), 'reject', '★★ 否定优先：not done 不能被 done 抢先判成 approve');
+    assert.equal(completionConfirmationVerdict('NOT DONE'), 'reject', '★ 大小写不敏感');
+    // 词边界：undone / uncompleted / preapproved 不许被 done / completed / approved 命中。
+    assert.equal(completionConfirmationVerdict('undone'), '', '★ undone 不命中 done');
+    assert.equal(completionConfirmationVerdict('uncompleted'), '', '★ uncompleted 不命中 completed');
+    assert.equal(completionConfirmationVerdict('preapproved'), '', '★ preapproved 不命中 approved');
+    // 中文既有词与顺序保持不变。
+    assert.equal(completionConfirmationVerdict('完成了'), 'approve');
+    assert.equal(completionConfirmationVerdict('可以收尾'), 'approve');
+    assert.equal(completionConfirmationVerdict('还没完'), 'reject');
+    assert.equal(completionConfirmationVerdict('还有活没干完'), 'reject');
+    assert.equal(completionConfirmationVerdict('不是，完成了'), 'reject', '★ 否定优先同样适用于中文');
+    assert.equal(completionConfirmationVerdict(''), '');
+    assert.equal(completionConfirmationVerdict(null), '');
+});
+
+test('★ 英文良性 / 无否定含义短语不误判 reject；真实否定仍优先 reject', () => {
+    for (const benign of [
+        'no problem', 'No problem!', 'not bad', 'Not bad at all', 'still fine', 'Still fine.',
+        'nothing wrong', 'Nothing wrong with it', 'no worries', 'not a problem', "isn't bad", 'no issues',
+    ]) {
+        assert.notEqual(completionConfirmationVerdict(benign), 'reject', `★ 良性句不得判 reject：${benign}`);
+    }
+    assert.equal(completionConfirmationVerdict('no problem, go ahead'), 'approve', '★ 中和 no problem 后 go ahead 仍生效');
+    assert.equal(completionConfirmationVerdict('No problem at all — go ahead.'), 'approve');
+    assert.equal(completionConfirmationVerdict('nothing wrong, looks good'), 'approve');
+    assert.equal(completionConfirmationVerdict('not bad, ship it'), 'approve');
+    assert.equal(completionConfirmationVerdict('still fine, done'), 'approve');
+
+    for (const no of [
+        'not done', 'still not done', 'still broken', 'no', 'there is a problem', 'not finished',
+        'no problem, not done', 'not bad, not done', 'no issues, still broken', "it isn't done",
+    ]) {
+        assert.equal(completionConfirmationVerdict(no), 'reject', `★★ 真实否定仍须 reject：${no}`);
+    }
+    // 中文旧断言保持。
+    assert.equal(completionConfirmationVerdict('完成了'), 'approve');
+    assert.equal(completionConfirmationVerdict('还没完'), 'reject');
+    assert.equal(completionConfirmationVerdict('不是，完成了'), 'reject');
+});
 
 /**
  * 造一套「真工具 + 真账本 + 假原生目标服务」。
@@ -486,6 +547,46 @@ test('★ 0.5.3 第二轮 ④：面板上那句「等你确认完成」—— pe
     assert.equal(completionPendingHintOf(null), '', '★ 脏数据不许炸（返回空串）');
     // ★ 那句话要**是人话**（面板是给非程序员看的）。
     assert.match(COMPLETION_PENDING_HINT, /等你/u, '★ 提示语要是中文人话');
+});
+
+test('★★ 修复②（续）：面板「等你确认完成」遇 amend / declare 立刻不显示（与 ledger.completionRequestOf 对齐）', () => {
+    const pending = { kind: 'complete-requested', request: { status: 'pending' }, at: 10 };
+    const laterPending = { kind: 'complete-requested', request: { status: 'pending' }, at: 30 };
+    const amend = { kind: 'amend', at: 20, reason: '修订目标：换新目标' };
+    const declare = { kind: 'declare', at: 20, reason: '重新声明目标' };
+    // 无 amend / declare：pending 仍显示。
+    assert.equal(completionPendingHintOf([pending]), COMPLETION_PENDING_HINT, '★ 无修订仍显示');
+    assert.equal(completionPendingHintOf([pending, { kind: 'ack', at: 15 }]), COMPLETION_PENDING_HINT, '★ 无关条目不影响');
+    // amend / declare 之后旧 pending 作废。
+    assert.equal(completionPendingHintOf([pending, amend]), '', '★★ amend 后旧 pending 作废 ⇒ 不显示');
+    assert.equal(completionPendingHintOf([pending, declare]), '', '★★ declare 后旧 pending 作废 ⇒ 不显示');
+    assert.equal(completionPendingHintOf([pending, amend, { kind: 'ack', at: 25 }]), '', '★ amend 后夹着无关条目仍不显示');
+    // amend 之后又出现新的 pending ⇒ 以最新那条为准，仍显示。
+    assert.equal(
+        completionPendingHintOf([pending, amend, laterPending]),
+        COMPLETION_PENDING_HINT,
+        '★ amend 之后新的 pending 仍显示',
+    );
+    // complete / restart 旧行为不变。
+    assert.equal(completionPendingHintOf([pending, { kind: 'complete', at: 20 }]), '', '★ complete 旧行为不变');
+    assert.equal(completionPendingHintOf([pending, { kind: 'restart', at: 20 }]), '', '★ restart 旧行为不变');
+    assert.equal(completionPendingHintOf([pending, amend, { kind: 'restart', at: 25 }]), '', '★ restart 之后仍不显示');
+    // 与权威读侧同一口径：面板显示提示 ⇔ completionRequestOf 判 pending。
+    const sequences = [
+        [pending],
+        [pending, amend],
+        [pending, declare],
+        [pending, amend, laterPending],
+        [pending, { kind: 'complete', at: 20 }],
+        [pending, { kind: 'restart', at: 20 }],
+    ];
+    for (const seq of sequences) {
+        assert.equal(
+            completionPendingHintOf(seq) === COMPLETION_PENDING_HINT,
+            completionRequestOf(seq).pending === true,
+            `★ 面板与 completionRequestOf 必须同口径：${seq.map((one) => one.kind).join(' → ')}`,
+        );
+    }
 });
 
 test('★ 0.5.3 ①：恢复**只**针对已结案的目标（「等你拍板」的暂停不许被顺手清掉）', async () => {

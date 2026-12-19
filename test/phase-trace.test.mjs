@@ -91,6 +91,38 @@ test('★ 归约与 ledger.reduceGoalState 口径一致（两处算法不许漂�
   assert.equal(phaseOfEntries(entries), 'active');
 });
 
+test('★★ t17 restart：declare→complete→restart、declare→pause→restart 均回 active（无 state 字段也成立），与 reduceGoalState 同口径', () => {
+  const completeThenRestart = [
+    { kind: 'declare', state: 'active' },
+    { kind: 'complete', state: 'complete' },
+    { kind: 'restart', state: 'active' },
+  ];
+  assert.equal(phaseOfEntries(completeThenRestart), 'active', '★ complete 之后 restart → active');
+  assert.equal(phaseOfEntries(completeThenRestart), reduceGoalState(completeThenRestart).state);
+
+  const pausedThenRestart = [
+    { kind: 'declare', state: 'active' },
+    { kind: 'pause', state: 'paused' },
+    { kind: 'restart' },
+  ];
+  assert.equal(phaseOfEntries(pausedThenRestart), 'active', '★ paused 之后重启 → active（restart 条目没有 state 字段仍成立）');
+  assert.equal(phaseOfEntries(pausedThenRestart), reduceGoalState(pausedThenRestart).state);
+
+  // 更早的条目不限：缺省 declare / 单独 restart / restart 之前的任意 paused/complete 都被 restart 覆盖成 active。
+  const cases = [
+    ['只有 restart（无 state）', [{ kind: 'restart' }], 'active'],
+    ['缺省 declare → complete → restart', [{ kind: 'declare' }, { kind: 'complete', state: 'complete' }, { kind: 'restart' }], 'active'],
+    ['pause → restart → phase 旁注', [{ kind: 'pause', state: 'paused' }, { kind: 'restart' }, { kind: 'phase', from: 'active', to: 'complete' }], 'active'],
+    ['restart 之后再有 complete', [{ kind: 'declare' }, { kind: 'complete', state: 'complete' }, { kind: 'restart' }, { kind: 'complete', state: 'complete' }], 'complete'],
+    ['restart 显式白名单 state 仍按现有逻辑取它', [{ kind: 'complete', state: 'complete' }, { kind: 'restart', state: 'paused' }], 'paused'],
+    ['restart 的白名单外 state → 该条整条丢弃、沿用前值（与 reduceGoalState 同）', [{ kind: 'pause', state: 'paused' }, { kind: 'restart', state: '瞎写的状态' }], 'paused'],
+  ];
+  for (const [label, entries, expected] of cases) {
+    assert.equal(phaseOfEntries(entries), expected, label);
+    assert.equal(phaseOfEntries(entries), reduceGoalState(entries).state, `${label}：与 reduceGoalState 一致`);
+  }
+});
+
 // ── ② 端到端：完成 → 留一条带原因的 phase 账 ──────────────────────────────
 test('★★ goal_complete：phase 从 active 变 complete → 账本留一条带原因的 phase 记录', async () => {
   const ledger = createLedger(memoryLedgerPort());
@@ -98,7 +130,8 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：未勾的独立里程碑会挡 complete —— 本条只测 phase 留痕，不声明验收。
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: [] }, EXEC);
   // ★★ t43：口径改了 —— 首次声明是「空 → active」，那是**变化**（目标诞生），必须留痕。
   const bornPhases = await phasesOf(ledger);
   assert.equal(bornPhases.length, 1, '★★ 目标诞生必须留 1 条 phase（322 会话 / 78 次 declare / 0 条 phase 的事故）');
@@ -128,7 +161,8 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：本条只测 amend 重开留痕；不声明未勾的独立里程碑。
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: [] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '诞生一条 + 完成时记一条');
@@ -153,7 +187,8 @@ test('★★ 反证：complete 之后又 complete（状态没变）不许再记�
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：本条只测 phase 不变不加记录；不声明未勾的独立里程碑。
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: [] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: '再确认一次已完成' }, EXEC);

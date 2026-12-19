@@ -1,10 +1,10 @@
 /**
  * ★★★ t225（t226）：`scripts/evidence-0.5.0.mjs` 的**用例覆盖**。
  *
- * ★ 为什么要有它：那份脚本是**交付物的复核入口**（别人一条命令就能复验 15 个子项）。
+ * ★ 为什么要有它：那份脚本是**交付物的复核入口**（别人一条命令就能复验 16 个子项）。
  *   入口本身没人测，就会出现「脚本绿、实际没测」这种最坏情况 ——
  *   所以这里钉三件事：
- *   ① **15 行都在**，且每行都以 `[n.m] ✔` 开头（判据式格式真的被遵守）；
+ *   ① **16 行都在**，且每行都以 `[n.m] ✔` 开头（判据式格式真的被遵守）；
  *   ② **exit 0**（全过时退出码必须是 0，否则验收员的机器读法永远判不过）；
  *   ③ **判据式退出的反证**：把源码改坏一处 ⇒ 必须有 `✘` 行且**非零退出**
  *     （否则「全 ✔」是假的，脚本只是在打印固定文本）；对迁移后的新验收项
@@ -54,11 +54,11 @@ function readingLines(stdout) {
     return String(stdout ?? '').split('\n').filter((line) => /^\[\d+\.\d+\] [✔✘] /u.test(line));
 }
 
-test('★★★ t225：证据脚本跑出 15 行读数、全 ✔ 且 exit 0', () => {
+test('★★★ t225：证据脚本跑出 16 行读数、全 ✔ 且 exit 0', () => {
     const run = runEvidence(ROOT, SCRIPT);
     const lines = readingLines(run.stdout);
-    assert.equal(lines.length, 15,
-        `★★ 必须**逐条**打印 15 行读数（实际 ${lines.length} 行）：\n${run.stdout}\n${run.stderr}`);
+    assert.equal(lines.length, 16,
+        `★★ 必须**逐条**打印 16 行读数（实际 ${lines.length} 行）：\n${run.stdout}\n${run.stderr}`);
     const failedLines = lines.filter((line) => line.startsWith('✘') || /^\[\d+\.\d+\] ✘ /u.test(line));
     assert.deepEqual(failedLines, [],
         `★★ 不允许有 ✘ 行：\n${failedLines.join('\n')}`);
@@ -68,7 +68,7 @@ test('★★★ t225：证据脚本跑出 15 行读数、全 ✔ 且 exit 0', ()
         assert.ok(reading.length >= 8, `★ 每行都必须带够长的读数（这一行只有 ${reading.length} 字）：${line}`);
     }
     assert.equal(run.code, 0, `★★ 全过时退出码必须是 0（实际 ${run.code}）`);
-    assert.match(run.stdout, /合计 15 条：15 通过 \/ 0 未通过/u,
+    assert.match(run.stdout, /合计 16 条：16 通过 \/ 0 未通过/u,
         `★ 末尾必须有汇总行（实际输出：\n${run.stdout}`);
 });
 
@@ -81,10 +81,10 @@ test('★★★ t225 反证：把源码改坏一处 ⇒ 必须有 ✘ 行且**�
         }
         fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
 
-        // ① 前置：副本本身必须是 15/15 + exit 0（否则下面的反证说明不了什么）。
+        // ① 前置：副本本身必须是 16/16 + exit 0（否则下面的反证说明不了什么）。
         const before = runEvidence(dir, path.join(dir, 'scripts', 'evidence-0.5.0.mjs'));
-        assert.equal(readingLines(before.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 15,
-            `★ 前置：干净副本必须 15 条全 ✔（实际输出：\n${before.stdout}\n${before.stderr}）`);
+        assert.equal(readingLines(before.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 16,
+            `★ 前置：干净副本必须 16 条全 ✔（实际输出：\n${before.stdout}\n${before.stderr}）`);
         assert.equal(before.code, 0, '★ 前置：干净副本必须 exit 0');
 
         // ② 变异：`goal_ask` 的动作表少一个（4 工具 13 动作 那条必须当场红）。
@@ -117,8 +117,8 @@ test('★★★ t225 反证：破坏迁移后的新验收（方案标识符回�
         const script = path.join(dir, 'scripts', 'evidence-0.5.0.mjs');
 
         const baseline = runEvidence(dir, script);
-        assert.equal(readingLines(baseline.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 15,
-            `★ 前置：干净副本必须 15 条全 ✔（实际输出：\n${baseline.stdout}\n${baseline.stderr}）`);
+        assert.equal(readingLines(baseline.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 16,
+            `★ 前置：干净副本必须 16 条全 ✔（实际输出：\n${baseline.stdout}\n${baseline.stderr}）`);
         assert.equal(baseline.code, 0, '★ 前置：干净副本必须 exit 0');
 
         // ① 迁移验收 [2.1]：往 src 里塞回已移除机制的标识符（注释也算残留）⇒ 源码零残留判据必须红。
@@ -161,8 +161,8 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         const script = path.join(dir, 'scripts', 'evidence-0.5.0.mjs');
 
         const baseline = runEvidence(dir, script);
-        assert.equal(readingLines(baseline.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 15,
-            `★ 前置：干净副本必须 15 条全 ✔（实际输出：\n${baseline.stdout}\n${baseline.stderr}）`);
+        assert.equal(readingLines(baseline.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 16,
+            `★ 前置：干净副本必须 16 条全 ✔（实际输出：\n${baseline.stdout}\n${baseline.stderr}）`);
         assert.equal(baseline.code, 0, '★ 前置：干净副本必须 exit 0');
 
         // ① 旧系统提示段回流（src 里出现「Goals and milestones」残留）⇒ [2.4] 必须红。
@@ -176,14 +176,14 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         assert.notEqual(promptRun.code, 0, '★★ [2.4] 系统提示段回流时退出码必须非零');
         fs.writeFileSync(toolsPath, toolsOrig, 'utf8');
 
-        // ② 已有目标仍提醒（goalCreateReminderDue 的 goalExists 闸被改坏）⇒ [2.4] 必须红。
+        // ② 已有目标仍提醒（goalCreateReminderDue 的 advancingGoalExists 闸被改坏）⇒ [2.4] 必须红。
         const gcrPath = path.join(dir, 'src', 'goal-create-reminder.js');
         const gcrOrig = fs.readFileSync(gcrPath, 'utf8');
         const dueMutated = gcrOrig.replace(
-            'if (goalExists === true) return false;',
-            'if (false && goalExists === true) return false;',
+            'if (advancingGoalExists !== false) return false;',
+            'if (false && advancingGoalExists !== false) return false;',
         );
-        assert.notEqual(dueMutated, gcrOrig, '★ 变异必须真的改到源码（goalExists 闸锚点没变说明反证失效）');
+        assert.notEqual(dueMutated, gcrOrig, '★ 变异必须真的改到源码（advancingGoalExists 闸锚点没变说明反证失效）');
         fs.writeFileSync(gcrPath, dueMutated, 'utf8');
         const dueRun = runEvidence(dir, script);
         const dueFailed = readingLines(dueRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
@@ -193,7 +193,7 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         fs.writeFileSync(gcrPath, gcrOrig, 'utf8');
 
         // ③ 逐字文案改了一个逗号 ⇒ [2.4] 必须红。
-        const textMutated = gcrOrig.replace('【目标创建提醒】检测到', '【目标创建提醒】，检测到');
+        const textMutated = gcrOrig.replace('【目标创建提醒】如果', '【目标创建提醒】，如果');
         assert.notEqual(textMutated, gcrOrig, '★ 变异必须真的改到源码（文案锚点没变说明反证失效）');
         fs.writeFileSync(gcrPath, textMutated, 'utf8');
         const textRun = runEvidence(dir, script);
@@ -203,10 +203,23 @@ test('★★★ t5 反证：破坏新验收 [2.4]（旧系统提示段回流 / �
         assert.notEqual(textRun.code, 0, '★★ [2.4] 逐字文案被改时退出码必须非零');
         fs.writeFileSync(gcrPath, gcrOrig, 'utf8');
 
-        // ④ 全部恢复后回到 15/15 + exit 0。
+        // ③b 待用户决定提醒 [2.5]：逐字文案改一个标点（多一个逗号）⇒ [2.5] 必须红。
+        const followupPath = path.join(dir, 'src', 'goal-ask-followup.js');
+        const followupOrig = fs.readFileSync(followupPath, 'utf8');
+        const followupMutated = followupOrig.replace('【待用户决定提醒】用户还没回复', '【待用户决定提醒】，用户还没回复');
+        assert.notEqual(followupMutated, followupOrig, '★ 变异必须真的改到源码（[2.5] 文案锚点没变说明反证失效）');
+        fs.writeFileSync(followupPath, followupMutated, 'utf8');
+        const followupRun = runEvidence(dir, script);
+        const followupFailed = readingLines(followupRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
+        assert.ok(followupFailed.some((line) => line.startsWith('[2.5]')),
+            `★★ 待用户决定提醒逐字文案被改 ⇒ [2.5] 必须报红（实际失败行：${followupFailed.join(' / ') || '（无）'}）`);
+        assert.notEqual(followupRun.code, 0, '★★ [2.5] 有 ✘ 时退出码必须非零');
+        fs.writeFileSync(followupPath, followupOrig, 'utf8');
+
+        // ④ 全部恢复后回到 16/16 + exit 0。
         const restored = runEvidence(dir, script);
-        assert.equal(readingLines(restored.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 15,
-            `★ 恢复后必须回到 15 条全 ✔（实际输出：\n${restored.stdout}\n${restored.stderr}）`);
+        assert.equal(readingLines(restored.stdout).filter((line) => /^\[\d+\.\d+\] ✔ /u.test(line)).length, 16,
+            `★ 恢复后必须回到 16 条全 ✔（实际输出：\n${restored.stdout}\n${restored.stderr}）`);
         assert.equal(restored.code, 0, '★ 恢复后必须 exit 0');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -228,7 +241,7 @@ test('★★★ t225：干净检出可跑（没有 .git / .work / data 的副本
         }
         const run = runEvidence(dir, path.join(dir, 'scripts', 'evidence-0.5.0.mjs'));
         assert.equal(run.code, 0, `★★ 干净检出必须 exit 0（实际 ${run.code}）：\n${run.stdout}\n${run.stderr}`);
-        assert.equal(readingLines(run.stdout).length, 15, `★ 干净检出也必须打印 15 行：\n${run.stdout}`);
+        assert.equal(readingLines(run.stdout).length, 16, `★ 干净检出也必须打印 16 行：\n${run.stdout}`);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

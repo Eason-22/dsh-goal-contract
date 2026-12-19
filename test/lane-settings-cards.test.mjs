@@ -325,8 +325,12 @@ test('★ lane-settings-cards ⑥：「空转拦截」那一行与另外三项�
     assert.ok(texts.includes('空转拦截'), '★ 那一行显示的名字是「空转拦截」');
     assert.ok(!texts.includes('空转哨兵'), '★ 设置页里不再显示「空转哨兵」');
     assert.ok(
-        texts.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。'),
-        '★ 说明逐字（用户 2026-12-06 定稿 + 2026-12-15 末尾加的那一句）',
+        texts.includes('拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。'),
+        '★ 说明逐字（用户 2026-12-06 定稿；2026-12-19 起删掉已作废的“第二轮会固定有一个发 ask 卡的提示。”）',
+    );
+    assert.ok(
+        !texts.some((one) => one.includes('第二轮会固定有一个发 ask 卡的提示')),
+        '★★ 旧的第 2 轮固定 ask 卡提示说明已删（goal_ask 已从空转拆出成独立提醒）',
     );
     // ⑤ 名称下面**只有一行**说明（名称 + 说明 = 两段文字，没有第二行）。
     const column = idleRow.children[0].children[1];
@@ -492,11 +496,22 @@ test('★ lane-settings-cards ⑨：空转拦截的勾选框**真生效**（写�
         assert.equal(got.statusCode, 200, '★ GET 要拿到东西');
         assert.equal(got.payload.enabled, true, '★ 默认是「开」');
         assert.equal(readIdleEnabled(), true, '★ 哨兵从盘上读到的是「开」');
-        assert.equal(
-            decideIdleAction({ verdict: idleVerdict, state: createIdlePolicyState() }).action,
-            'hint',
-            '★ 开着 ⇒ 行为与从前一字不差（第一轮空转照旧提示）',
-        );
+        // ★★ 2026-12-19（t1）：档位 detectFrom 真正生效 ⇒ 默认档连续前两次判空转只 continue，
+        //   第 3 次判空转才给第一次提示。
+        let onState = createIdlePolicyState();
+        let onAction = '';
+        let onAction1 = '';
+        let onAction2 = '';
+        for (let i = 0; i < 3; i += 1) {
+            const step = decideIdleAction({ verdict: idleVerdict, state: onState });
+            onAction = step.action;
+            onState = step.state;
+            if (i === 0) onAction1 = step.action;
+            if (i === 1) onAction2 = step.action;
+        }
+        assert.equal(onAction1, 'continue', '★ 开着 ⇒ 第 1 次判空转只 continue（未到 detectFrom=3）');
+        assert.equal(onAction2, 'continue', '★ 开着 ⇒ 第 2 次判空转只 continue（未到 detectFrom=3）');
+        assert.equal(onAction, 'hint', '★ 开着 ⇒ 第 3 次判空转按默认档给第一次提示（detectFrom=3 真正生效）');
 
         // ② 勾掉 ⇒ 写盘 → 读回 → 哨兵读到「关」。
         const off = await call({
@@ -523,11 +538,14 @@ test('★ lane-settings-cards ⑨：空转拦截的勾选框**真生效**（写�
         assert.equal(on.payload.idleEnabled, true, '★ 回读就是「开」');
         assert.equal(readIdleEnabled(), true, '★ 从盘上读回来是「开」');
         assert.equal(getIdleEnabled(), true, '★ 哨兵当前生效的就是「开」');
-        assert.equal(
-            decideIdleAction({ verdict: idleVerdict, state: createIdlePolicyState() }).action,
-            'hint',
-            '★ 勾回来 ⇒ 行为照旧',
-        );
+        let reState = createIdlePolicyState();
+        let reAction = '';
+        for (let i = 0; i < 3; i += 1) {
+            const step = decideIdleAction({ verdict: idleVerdict, state: reState });
+            reAction = step.action;
+            reState = step.state;
+        }
+        assert.equal(reAction, 'hint', '★ 勾回来 ⇒ 行为照旧（连续第 3 次判空转起提示）');
 
         // ④ 档位与开关**互不覆盖**（同一个文件里两个字段）。
         assert.equal(readIdleRhythmProfile().id, IDLE_DEFAULT_RHYTHM_ID, '★ 改开关不会把档位改了');

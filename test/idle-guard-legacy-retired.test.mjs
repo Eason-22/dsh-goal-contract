@@ -49,7 +49,7 @@ const OLD_ENGINE_EXPORTS = Object.freeze([
  * ★★ t41：老引擎那一侧「连续没进展回合数」的两个帮手（随老引擎一起删了）。
  *   —— `measureIdleNoProgress` 是老路径的**内存计数器**（每回合量一次）；
  *      `noProgressStreakFromActions` 是老路径的**动作账本归约**。
- *   ⇒ 现在这条口径只剩新判定那一份（`src/detect-runtime.js` 的 `idleNoAdvanceTurnStreak`）。
+ *   ⇒ 2026-12-19（方案模块 3.3）：连新判定那一侧的「整回合没推进计数」也随旧 goal_ask 旁路一起删除。
  */
 const OLD_PROGRESS_HELPERS = Object.freeze([
     'measureIdleNoProgress',
@@ -197,12 +197,21 @@ test('★ t35：留下的是**产品能力**（不许跟着老引擎一起被删
     assert.ok(guard.IDLE_STOP_MESSAGE.length > 0, '★ 空转暂停提示的原文还在');
     // ⑤ 策略层（四条件：stop 开着 / 提示用完 / 判定被确认 / 代码层有证据）还在。
     assert.equal(typeof guard.decideIdleAction, 'function', '★ 策略层还在');
-    const state = guard.createIdlePolicyState();
-    const decision = guard.decideIdleAction({
-        verdict: { idle: true, confirmation: 'structural', codeEvidence: { hasEvidence: true } },
-        state,
-        stopEnabled: true,
-        rhythm: 'r3-hint2-stop5',
-    });
-    assert.equal(decision.action, 'hint', '★ 第一次命中给提示（还没到拦截那一步）');
+    // ★★ 2026-12-19（方案模块 3.2）：档位 detectFrom 真正生效 ⇒ 默认档前两次判空转只 continue，
+    //   第 3 次（detectFrom=3）才给第一次提示（还没到拦截那一步）。
+    let state = guard.createIdlePolicyState();
+    let decision = null;
+    const actions = [];
+    for (let i = 0; i < 3; i += 1) {
+        decision = guard.decideIdleAction({
+            verdict: { idle: true, confirmation: 'structural', codeEvidence: { hasEvidence: true } },
+            state,
+            stopEnabled: true,
+            rhythm: 'r3-hint2-stop5',
+        });
+        actions.push(decision.action);
+        state = decision.state;
+    }
+    assert.deepEqual(actions, ['continue', 'continue', 'hint'], '★ 前两次未到 detectFrom 只 continue，第 3 次给第一次提示');
+    assert.equal(decision.action, 'hint', '★ 第 3 次（detectFrom=3）给提示（还没到拦截那一步）');
 });

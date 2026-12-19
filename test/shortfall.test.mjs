@@ -170,6 +170,51 @@ test('⑤ reason 写清命中哪个词；同一句命中多个词时报词表里
   assert.deepEqual(judgeUserReject(''), { level: 'none', reason: '' });
 });
 
+test('⑥ 英文 explicit / vague：词边界、大小写不敏感、不误伤子串与排除语境', () => {
+  for (const [text, level] of [
+    ['wrong', 'explicit'],
+    ['Wrong!', 'explicit'],
+    ['not what I wanted', 'explicit'],
+    ["That's not what I asked for", 'explicit'],
+    ['redo', 'explicit'],
+    ['still not fixed', 'explicit'],
+    ['not yet', 'explicit'],
+    ['still broken', 'explicit'],
+    ["doesn't work", 'explicit'],
+    ['This is not working', 'explicit'],
+    ['you misunderstood', 'explicit'],
+    ['how does this work', 'vague'],
+    ['How does this work?', 'vague'],
+    ['are you sure', 'vague'],
+    ['is this right', 'vague'],
+    ['seems off', 'vague'],
+    ['not sure', 'vague'],
+  ]) {
+    assert.equal(judgeUserReject(text).level, level, `「${text}」应为 ${level}`);
+  }
+  assert.equal(judgeUserReject('wrong').reason, '命中「wrong」');
+  assert.equal(judgeUserReject('still not fixed').reason, '命中「still not fixed」');
+  // 排除表与词边界：nothing wrong 不算驳回；wrongdoing / redone 不因子串被当成 wrong / redo。
+  assert.equal(judgeUserReject('Nothing wrong, looks fine.').level, 'none');
+  assert.equal(judgeUserReject('The wrongdoing is unrelated.').level, 'none');
+  assert.equal(judgeUserReject('I redone nothing').level, 'none');
+  // 中文旧断言仍成立。
+  assert.equal(judgeUserReject('这个不对').level, 'explicit');
+  assert.equal(judgeUserReject('有点问题').level, 'vague');
+  assert.equal(judgeUserReject('这行不行').level, 'none');
+});
+
+test('⑦ 英文否定语境排除：not broken / no redo needed / nothing to fix 不算驳回；真正 broken / redo 仍 explicit', () => {
+  for (const benign of ['not broken', 'Not broken.', 'no redo needed', 'No redo needed.', 'nothing to fix', 'no fix needed']) {
+    assert.equal(judgeUserReject(benign).level, 'none', `「${benign}」不应判 explicit`);
+  }
+  for (const reject of ['broken', 'still broken', 'redo', 'not fixed', 'still not fixed', "doesn't work", 'not working']) {
+    assert.equal(judgeUserReject(reject).level, 'explicit', `「${reject}」仍应 explicit`);
+  }
+  assert.equal(judgeUserReject('这个不对').level, 'explicit');
+  assert.equal(judgeUserReject('这样行吗').level, 'vague');
+});
+
 // ── ③ createShortfallCounter ────────────────────────────────────────────────
 
 test('① 累加：hit() 记一次并返回累计数，count() 与之同步', () => {

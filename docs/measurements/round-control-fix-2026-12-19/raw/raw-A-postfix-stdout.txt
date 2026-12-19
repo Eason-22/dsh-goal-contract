@@ -1,0 +1,91 @@
+﻿DeepSeek Harness.exe : [llm-deepseek-api-key] model listing from https://api.deepseek.com/models loaded 2 model(s), ski
+pped 0 row(s)
+所在位置 行:14 字符: 8
++ $out = & "C:\Users\Administrator\AppData\Local\Programs\DeepSeek Harn ...
++        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([llm-deepseek-a...kipped 0 row(s):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+dsh: reasoning:
+We need execute 7 steps, each separate pwsh call, one command, output verbatim. Let's do step 1.
+dsh: reasoning:
+Step 2.
+下面按每一步分别原样列出输出（每步单独执行了一次 `pwsh` 调用，每次调用只执行一条命令）：
+
+**第1步**
+```
+stdout-line
+[stderr]
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(
+$false); Write-Output 'stdout-line'; Write-Error 'stderr-line' 2>&1 | Select-Object -First 5 : stderr-line
+    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException
+    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException
+ 
+[exit code: 1]
+```
+
+**第2步**
+```
+stdout-line
+[stderr]
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(
+$false); Write-Output 'stdout-line'; Write-Error 'stderr-line' 2>&1 | Select-Object -First 5 : stderr-line
+    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException
+    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException
+ 
+[exit code: 1]
+```
+
+**第3步**
+```
+stdout-line
+[stderr]
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(
+$false); Write-Output 'stdout-line'; Write-Error 'stderr-line' 2>&1 | Select-Object -First 5 : stderr-line
+    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException
+    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException
+ 
+[exit code: 1]
+```
+
+**第4步**
+```
+stdout-line
+[stderr]
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(
+$false); Write-Output 'stdout-line'; Write-Error 'stderr-line' 2>&1 | Select-Object -First 5 : stderr-line
+    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException
+    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException
+ 
+[exit code: 1]
+```
+
+**第5步**
+```
+stdout-line
+[stderr]
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(
+$false); Write-Output 'stdout-line'; Write-Error 'stderr-line' 2>&1 | Select-Object -First 5 : stderr-line
+    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException
+    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException
+ 
+[exit code: 1]
+```
+
+**第6步**
+```
+stdout-line
+[stderr]
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(
+$false); Write-Output 'stdout-line'; Write-Error 'stderr-line' 2>&1 | Select-Object -First 5 : stderr-line
+    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException
+    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException
+ 
+[exit code: 1]
+```
+
+**第7步**
+```
+final-ok
+```
+

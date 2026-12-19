@@ -33,7 +33,7 @@ import {
 // ★★ v5（0.5.0）：**判据在声明时冻结**的判定协议 —— 这一段测的是「真跑一遍」的行为。
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { classifyReject } from '../src/accept-precheck.js';
-import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { createLedger, memoryLedgerPort, waitingHumanOf, reduceGoalState } from '../src/ledger.js';
 
 const EXEC = { agent: { session: { id: 's1' } } };
 
@@ -568,6 +568,794 @@ test('★★ v5：human 判定 —— 直接挂起等用户拍板，**不消耗�
     const entries = await ledger.history('s1');
     assert.equal(entries.filter((one) => one.kind === 'reject').length, 0, '★ 挂起不算补证失败');
     assert.equal(entries.filter((one) => one.kind === 'owe').length, 0, '★ 挂起不记欠账');
+    // ★★ 死锁修复③：回执必须叫模型**马上挂确认卡**（不是「等用户先发话」），且写清合法收口路径。
+    const message = String(result.message ?? '');
+    assert.ok(message.includes('goal_ask(action:"ask")'), `★ 回执必须要求立刻调 goal_ask 挂确认卡（实际：${message}）`);
+    assert.ok(message.includes('goal_milestone(action:"accept"'), '★ 回执要写明用户确认后怎么记完成');
+    assert.ok(message.includes('byUser:true'), '★ 回执要写明用户确认后走 byUser:true');
+    assert.ok(message.includes('确认通过') && message.includes('还没通过'), '★ 两个选项要写清');
+    assert.ok(message.includes('单测全绿'), '★ 卡面问题要带验收原文 claim');
+    assert.equal(message.includes('你处理完再发一句话让模型继续就行'), false, '★ 旧的「等用户先发话」文案必须删掉');
+    // ★★ t16：F3 / F4 / 确认后自动恢复进行中。
+    assert.ok(
+        message.includes('goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1", byUser:true'),
+        `★ F3：回执要给出合法定位参数（实际：${message}）`,
+    );
+    assert.equal(message.includes('acceptanceId:""'), false, '★ F3：不许出现空 acceptanceId 的死定位');
+    assert.ok(
+        message.includes('byUser 只在用户刚发话后的 10 分钟之内有效')
+            && message.includes('超时被拒就重新 goal_ask 确认一次'),
+        `★ F4：要写清 byUser 有效期与超时怎么办（实际：${message}）`,
+    );
+    assert.ok(
+        message.includes('记完成后目标会自动恢复为「进行中」，继续推进'),
+        '★ 记完成后目标自动恢复进行中，不用再手动 restart',
+    );
+    // ★★ t19（t7 第2轮必改 A）：judge=human 的「还没通过」后必须如实给出真实出路，不许误导换新证据。
+    assert.ok(
+        message.includes('这条声明为 human 判定 ⇒ 机器不代判，再交证据也不会自动通过（只会再 pause、再挂一张卡）'),
+        `★ 要如实说清 human 判定机器永不代判（实际：${message}）`,
+    );
+    assert.ok(
+        message.includes('真实出路只有两条') && message.includes('重新调用 goal_ask(action:"ask") 挂卡请用户再拍一次'),
+        '★ 出路①：改完活后重新挂卡请用户再拍一次',
+    );
+    assert.ok(
+        message.includes('goal_lifecycle(action:"amend")') && message.includes('把 judge 改成 machine（配 checks）或 model（配 rubric）'),
+        '★ 出路②：可走 amend 把 judge 改成 machine/model',
+    );
+    assert.ok(
+        message.includes('改验收要按现有流程让用户批准')
+            && message.includes('不要自己填 approvedBy 冒充批准'),
+        '★ 改验收必须走现有用户批准流程，不许编造通道',
+    );
+    assert.ok(
+        message.includes('现在目标仍停在「等你拍板」')
+            && message.includes('用户确认通过并用 byUser:true 收口后，目标会自动恢复为「进行中」'),
+        '★ 要说清当前仍停在等你拍板，确认收口后才自动恢复',
+    );
+    assert.equal(message.includes('换一条新证据'), false, '★ judge=human 路径不许误导「换一条新证据再提交」');
+    // ★ 仍 paused、未勾选：pause 条目的 state 是 paused，账本读侧仍在等用户，验收条目没被打勾。
+    const pauses = entries.filter((one) => one.kind === 'pause');
+    assert.equal(pauses.length, 1, '★ 仍要写一条 pause');
+    assert.equal(pauses[0].state, 'paused', '★ 仍是 paused');
+    assert.equal(waitingHumanOf(entries).waiting, true, '★ 读侧仍认得「等你拍板」');
+    const listed = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(listed.milestones?.[0]?.acceptance?.[0]?.done, false, '★ 不许自动勾选');
+});
+
+test('★★ 死锁修复③：按回执挂 goal_ask 确认卡是合法路；用户答「确认通过」后 byUser:true 能收口并解除等待', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '跑通测试',
+        milestones: [{
+            id: 'm1',
+            title: '单测全绿',
+            judge: 'human',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/x.test.mjs' }],
+        }],
+    }]);
+    let spokeAt = 0;
+    const clock = 1_700_000_000_000;
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        now: () => clock,
+        userSpokeAtLookup: () => spokeAt,
+        runEvidence: async () => ({ exitCode: 0, output: 'pass 1', failureKind: 'ok' }),
+        reviewEvidence: fakeReviewer({ verdict: 'pass', reason: '不该被调用' }, {}),
+    });
+    const accept = toolOf(defs, 'goal_milestone');
+    const ask = toolOf(defs, 'goal_ask');
+
+    const result = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+    assert.equal(result.waitingHuman, true);
+    const message = String(result.message ?? '');
+    // ★ 回执里实际给出的定位参数与卡面（下面照它调用，证明它不是一句空承诺）。
+    assert.ok(message.includes('milestoneId:"m1"'), `★ 回执应给出里程碑 id（实际：${message}）`);
+    assert.ok(message.includes('acceptanceId:"a1"'), `★ 回执应给出验收条目 id（实际：${message}）`);
+    assert.ok(message.includes('里程碑「跑通测试」') && message.includes('「单测全绿」'), '★ 卡面问题要同时带里程碑标题与验收原文');
+
+    // ① 照回执里的形状调 goal_ask(action:"ask") ⇒ 合法（pending）。
+    const asked = await ask.execute({
+        action: 'ask',
+        questions: [{
+            id: 'confirm-a1',
+            header: '这条验收算通过了吗？',
+            question: '里程碑「跑通测试」下的这条验收：「单测全绿」——现在能确认通过了吗？',
+            options: [{ label: '确认通过' }, { label: '还没通过' }],
+        }],
+    }, EXEC);
+    assert.equal(asked.ok, true, `★ 回执教的 goal_ask 调用必须合法（实际：${JSON.stringify(asked)}）`);
+    assert.equal(asked.status, 'pending');
+
+    // ② 用户还没回答就传 byUser:true ⇒ 被拒（回执教的是「用户确认后」才用，不是假通道）。
+    const premature = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, EXEC);
+    assert.equal(premature.ok, false, '★ 用户没发话时 byUser:true 必须被拒');
+    const still = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(still.milestones?.[0]?.acceptance?.[0]?.done, false, '★ 被拒后仍未勾选');
+
+    // ③ 用户真的回答了「确认通过」⇒ 照回执调 goal_milestone(action:"accept", ... byUser:true, evidence) ⇒ 记完成。
+    spokeAt = clock - 1000;
+    const done = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, EXEC);
+    assert.equal(done.ok, true, `★ 回执教的 byUser 收口必须合法（实际：${done.message}）`);
+    const after = await ledger.history('s1');
+    assert.equal(waitingHumanOf(after).waiting, false, '★ 收口后不再等你拍板');
+    const finalList = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(finalList.milestones?.[0]?.acceptance?.[0]?.done, true, '★ 用户确认后应记为完成');
+});
+
+test('★★ 死锁修复③：三处 judge schema 说明都写清 machine / model / human 的分工与 human 的暂停代价', () => {
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger: createLedger(memoryLedgerPort()) });
+    const lifecycle = toolOf(defs, 'goal_lifecycle');
+    const milestone = toolOf(defs, 'goal_milestone');
+    const descriptions = [
+        lifecycle.parameters.properties.milestones.items.properties.acceptance.items.properties.judge.description,
+        milestone.parameters.properties.acceptance.items.properties.judge.description,
+        lifecycle.parameters.properties.acceptance.items.oneOf[1].properties.milestones.items.properties.judge.description,
+    ];
+    assert.equal(descriptions.length, 3);
+    for (const text of descriptions) {
+        assert.equal(typeof text, 'string');
+        assert.match(text, /machine/u);
+        assert.match(text, /model/u);
+        assert.match(text, /human/u);
+        assert.match(text, /优先用它/u, '★ 要写明能命令/文件验证的优先用 machine');
+        assert.match(text, /冻结的 rubric/u, '★ 要写明 model 按冻结 rubric 判');
+        assert.match(text, /暂停/u, '★ 要写明 human 一用 accept 会让整个目标暂停等用户');
+        assert.match(text, /不要把普通验收都写成 human/u, '★ 要明确劝退滥用 human');
+        // ★★ t16 F5：model 档顺序必须与 critic.js 一致 —— 先跑 checks（任一不过直接不通过、不调评审），全过再 rubric。
+        assert.ok(text.includes('先跑 checks'), `★ F5：model 档要先跑 checks（实际：${text}）`);
+        assert.ok(text.includes('任何一条不过就直接判不通过、不调评审'), '★ F5：checks 任一不过直接判不通过、不调评审');
+        assert.ok(text.includes('全过再按冻结的 rubric 判'), '★ F5：checks 全过后再按冻结 rubric 判');
+        assert.ok(
+            text.indexOf('先跑 checks') < text.indexOf('全过再按冻结的 rubric'),
+            '★ F5：顺序不许写反（先 checks，后 rubric）',
+        );
+    }
+    assert.equal(new Set(descriptions).size, 1, '★ 三处口径必须逐字一致（同一份说明）');
+});
+
+test('★★ 死锁修复③（续）：waitForHuman（模型复核弃权交人）回执要求立刻挂 goal_ask 确认卡，并照回执走通 byUser 收口（两种老形状）', async () => {
+    const cases = [
+        {
+            label: '老字符串（零验收里程碑）',
+            acceptance: ['跑通测试套件'],
+            acceptArgs: { index: 1, evidence: 'node --version' },
+            titleTexts: ['跑通测试套件'],
+            expectLocator: 'milestoneId:"m1", byUser:true',
+            byUserArgs: { milestoneId: 'm1' },
+            hasAcceptanceEntry: false,
+        },
+        {
+            label: '老形状带子里程碑',
+            acceptance: [{ title: '父验收', milestones: [{ id: 'k1', title: '子里程碑' }] }],
+            acceptArgs: { index: 1, milestone: 'k1', evidence: 'node --version' },
+            titleTexts: ['父验收', '子里程碑'],
+            expectLocator: 'milestoneId:"m1", acceptanceId:"a1", byUser:true',
+            byUserArgs: { milestoneId: 'm1', acceptanceId: 'a1' },
+            hasAcceptanceEntry: true,
+        },
+    ];
+    for (const one of cases) {
+        const ledger = await declaredWithJudgment(one.acceptance);
+        let spokeAt = 0;
+        const clock = 1_700_000_000_000;
+        const defs = buildGoalToolDefinitions({
+            downgradeApproved: async () => true,
+            ledger,
+            now: () => clock,
+            userSpokeAtLookup: () => spokeAt,
+            runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok' }),
+            reviewEvidence: async () => ({ verdict: 'needs-human', reason: '这条只能由人定：读不出真伪' }),
+        });
+        const accept = toolOf(defs, 'goal_milestone');
+        const ask = toolOf(defs, 'goal_ask');
+
+        const result = await accept.execute({ action: 'accept', ...one.acceptArgs }, EXEC);
+        assert.equal(result.ok, false, `★ ${one.label}：二审弃权交人仍不算完成`);
+        assert.equal(result.waitingHuman, true, `★ ${one.label}：必须挂起等用户`);
+        assert.equal(result.needsHuman, true, `★ ${one.label}：必须标 needsHuman`);
+        assert.equal(result.reviewerAbstained, true, `★ ${one.label}：二审弃权交人的结构化标记照旧`);
+
+        const message = String(result.message ?? '');
+        assert.ok(message.includes('goal_ask(action:"ask")'), `★ ${one.label}：回执必须要求立刻调 goal_ask 挂确认卡（实际：${message}）`);
+        assert.ok(message.includes('现在就做') && message.includes('别等用户先发话'), `★ ${one.label}：要明确叫模型现在就做、别等用户先发话`);
+        assert.ok(message.includes('别只在正文里问一句就结束回合'), `★ ${one.label}：不许只在正文里问一句就结束回合`);
+        assert.ok(message.includes('goal_milestone(action:"accept"'), `★ ${one.label}：回执要写明用户确认后怎么记完成`);
+        assert.ok(message.includes('byUser:true'), `★ ${one.label}：回执要写明用户确认后走 byUser:true`);
+        assert.ok(message.includes('确认通过') && message.includes('还没通过'), `★ ${one.label}：两个选项要写清`);
+        for (const needle of one.titleTexts) {
+            assert.ok(message.includes(needle), `★ ${one.label}：卡面问题要带「${needle}」（实际：${message}）`);
+        }
+        assert.ok(
+            message.includes('需要你来拍板：这条只能由人定：读不出真伪'),
+            `★ ${one.label}：卡面问题要带二审理由（实际：${message}）`,
+        );
+        assert.ok(message.includes(one.expectLocator), `★ ${one.label}：回执要给出该形状真正可用的定位参数（实际：${message}）`);
+        if (!one.hasAcceptanceEntry) {
+            assert.equal(message.includes('acceptanceId:'), false, `★ ${one.label}：零验收里程碑没有验收条目 id，不能硬套 acceptanceId`);
+        }
+        assert.equal(message.includes('你处理完再发一句话让模型继续就行'), false, `★ ${one.label}：旧文案必须删掉`);
+        assert.equal(message.includes('想换一条证据继续试也可以'), false, `★ ${one.label}：旧文案「想换一条证据继续试也可以」也必须删掉`);
+        // ★★ t16：F4 有效期 + 确认后自动恢复进行中（与 judge=human 共用同一生成器）。
+        assert.ok(
+            message.includes('byUser 只在用户刚发话后的 10 分钟之内有效')
+                && message.includes('超时被拒就重新 goal_ask 确认一次'),
+            `★ ${one.label}：F4 要写清 byUser 有效期与超时怎么办（实际：${message}）`,
+        );
+        assert.ok(
+            message.includes('记完成后目标会自动恢复为「进行中」，继续推进'),
+            `★ ${one.label}：记完成后目标自动恢复进行中`,
+        );
+        assert.equal(message.includes('acceptanceId:""'), false, `★ ${one.label}：不许出现空 acceptanceId 的死定位`);
+        // ★★ t19（t7 第2轮必改 A）：二审（模型复核弃权）路径保留「继续修/换新证据再提交」，不走 human 专属告诫。
+        assert.ok(
+            message.includes('用户选「还没通过」⇒ 不要再调 accept，按用户说的继续修，或换一条新证据后再提交验收。'),
+            `★ ${one.label}：waitForHuman 路径要保留「继续修/换新证据再提交」（实际：${message}）`,
+        );
+        assert.equal(message.includes('这条声明为 human 判定 ⇒ 机器不代判'), false, `★ ${one.label}：二审路径不该说成 human 判定永不代判`);
+
+        // ★ 账本行为不变：仍只有一条 pause/paused，读侧 waiting=true；不写 accept/reject/owe，不自动勾选。
+        const entries = await ledger.history('s1');
+        const pauses = entries.filter((e) => e.kind === 'pause');
+        assert.equal(pauses.length, 1, `★ ${one.label}：仍要写一条 pause`);
+        assert.equal(pauses[0].state, 'paused', `★ ${one.label}：仍是 paused`);
+        assert.equal(waitingHumanOf(entries).waiting, true, `★ ${one.label}：读侧仍认得「等你拍板」`);
+        assert.equal(entries.filter((e) => e.kind === 'accept').length, 0, `★ ${one.label}：不许自动写 accept`);
+        assert.equal(entries.filter((e) => e.kind === 'reject').length, 0, `★ ${one.label}：挂起不算补证失败（不占补证次数）`);
+        assert.equal(entries.filter((e) => e.kind === 'owe').length, 0, `★ ${one.label}：挂起不记欠账`);
+        const listed = await accept.execute({ action: 'list' }, EXEC);
+        assert.equal(listed.milestones?.[0]?.done, false, `★ ${one.label}：不许自动勾选`);
+
+        // ① 照回执形状调 goal_ask(action:"ask") ⇒ 合法（pending）。
+        const asked = await ask.execute({
+            action: 'ask',
+            questions: [{
+                id: `confirm-${one.byUserArgs.acceptanceId || 'm1'}`,
+                header: '这条验收算通过了吗？',
+                question: `${one.titleTexts.join(' / ')}——需要你来拍板：这条只能由人定：读不出真伪。现在能确认通过了吗？`,
+                options: [{ label: '确认通过' }, { label: '还没通过' }],
+            }],
+        }, EXEC);
+        assert.equal(asked.ok, true, `★ ${one.label}：回执教的 goal_ask 调用必须合法（实际：${JSON.stringify(asked)}）`);
+        assert.equal(asked.status, 'pending');
+
+        // ② 用户还没回答就传 byUser:true ⇒ 被拒（不是假通道）。
+        const premature = await accept.execute({
+            action: 'accept', ...one.byUserArgs, byUser: true, evidence: '用户回答确认卡：确认通过',
+        }, EXEC);
+        assert.equal(premature.ok, false, `★ ${one.label}：用户没发话时 byUser:true 必须被拒`);
+        const still = await accept.execute({ action: 'list' }, EXEC);
+        assert.equal(still.milestones?.[0]?.done, false, `★ ${one.label}：被拒后仍未勾选`);
+
+        // ③ 用户真的回答了「确认通过」⇒ 照回执调 goal_milestone(action:"accept", ... byUser:true, evidence) ⇒ 记完成。
+        spokeAt = clock - 1000;
+        const done = await accept.execute({
+            action: 'accept', ...one.byUserArgs, byUser: true, evidence: '用户回答确认卡：确认通过',
+        }, EXEC);
+        assert.equal(done.ok, true, `★ ${one.label}：回执教的 byUser 收口必须合法（实际：${done.message}）`);
+        assert.ok(done.message.includes('目标已恢复为「进行中」，继续推进'), `★ ${one.label}：收口后自动恢复进行中（实际：${done.message}）`);
+        const afterEntries = await ledger.history('s1');
+        assert.equal(waitingHumanOf(afterEntries).waiting, false, `★ ${one.label}：收口后不再等你拍板`);
+        assert.equal(reduceGoalState(afterEntries).state, 'active', `★ ${one.label}：收口后状态回到 active`);
+        assert.equal(afterEntries.filter((e) => e.kind === 'restart').length, 1, `★ ${one.label}：自动补一条 restart`);
+        const finalList = await accept.execute({ action: 'list' }, EXEC);
+        assert.equal(finalList.milestones?.[0]?.done, true, `★ ${one.label}：用户确认后应记为完成`);
+        if (one.hasAcceptanceEntry) {
+            assert.equal(finalList.milestones?.[0]?.acceptance?.[0]?.done, true, `★ ${one.label}：验收条目也应记为完成`);
+        }
+    }
+});
+
+test('★★ t16（t7 必改 1a）：等你拍板 paused 目标上 byUser accept 后自动补 restart → 进行中，副作用齐全，勾选/契约不变', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '跑通测试',
+        milestones: [
+            { id: 'm1', title: '单测全绿', judge: 'human', checks: [{ id: 'c1', kind: 'command', command: 'node --test test/x.test.mjs' }] },
+            { id: 'm2', title: '文档更新', judge: 'human', checks: [{ id: 'c2', kind: 'command', command: 'node --test test/y.test.mjs' }] },
+        ],
+    }]);
+    let spokeAt = 0;
+    const clock = 1_700_000_000_000;
+    const statuses = [];
+    const nativeCalls = [];
+    const nativeSync = {
+        enabled: true,
+        resolveEnabled: () => ({ enabled: true, source: 'default' }),
+        describeSource: () => 'root',
+        sync: async ({ objective }) => {
+            nativeCalls.push({ op: 'sync', objective: String(objective ?? '') });
+            return { status: 'edited-resumed', phase: 'active' };
+        },
+        // 读不到原生 phase ⇒ resyncNativeGoal 用 fallbackPhase='paused'（下面断言 reason 里的 paused → active）。
+        readState: async () => null,
+    };
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        now: () => clock,
+        userSpokeAtLookup: () => spokeAt,
+        onStatusChanged: (id, status) => statuses.push({ id, ...status }),
+        nativeSync,
+        runEvidence: async () => ({ exitCode: 0, output: 'pass', failureKind: 'ok' }),
+    });
+    const declare = toolOf(defs, 'goal_lifecycle');
+    const accept = toolOf(defs, 'goal_milestone');
+
+    const human = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+    assert.equal(human.ok, false);
+    assert.equal(human.waitingHuman, true);
+    let entries = await ledger.history('s1');
+    assert.equal(reduceGoalState(entries).state, 'paused', '★ 先进入等你拍板暂停');
+    assert.equal(waitingHumanOf(entries).waiting, true);
+    const beforeContract = await ledger.read('s1');
+
+    spokeAt = clock - 1000;
+    const done = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, EXEC);
+    assert.equal(done.ok, true, `★ byUser 收口必须成功（实际：${done.message}）`);
+    assert.ok(done.message.includes('目标已恢复为「进行中」，继续推进'), `★ message 要明确写恢复进行中（实际：${done.message}）`);
+    assert.ok(done.message.includes('不用再手动 restart'), '★ 要告诉模型/用户不用再手动 restart');
+
+    entries = await ledger.history('s1');
+    assert.equal(reduceGoalState(entries).state, 'active', '★ 状态必须回到 active（不再停在 paused）');
+    assert.equal(waitingHumanOf(entries).waiting, false, '★ 不再等你拍板');
+    const restarts = entries.filter((e) => e.kind === 'restart');
+    assert.equal(restarts.length, 1, '★ 自动补一条 kind=restart');
+    assert.equal(restarts[0].state, 'active');
+    assert.equal(restarts[0].revision, 1, '★ restart 不占修订号（与 handleRestart 同口径）');
+    assert.equal(restarts[0].by, 'root');
+    assert.ok(String(restarts[0].reason).includes('用户当面确认通过后目标恢复为「进行中」'));
+    const accepts = entries.filter((e) => e.kind === 'accept');
+    assert.equal(accepts.length, 1, '★ accept 仍只有 1 条（原勾选未变）');
+    assert.equal(accepts[0].accept.checked, true, '★ 原勾选仍是 checked');
+    assert.deepEqual(await ledger.read('s1'), beforeContract, '★ 契约一字未改（restart 的 from=to）');
+    assert.ok(
+        entries.some((e) => e.kind === 'phase' && String(e.reason).includes('goal_milestone') && String(e.reason).includes('paused → active')),
+        '★ 要写 phase 留痕：trigger=goal_milestone，paused → active',
+    );
+    assert.ok(statuses.some((s) => s.id === 's1' && s.state === 'active'), '★ 要通知状态快照 active');
+    assert.ok(nativeCalls.some((c) => c.objective === 'v5 判定协议目标'), '★ 要重同步原生目标（objective 原样）');
+    assert.ok(
+        entries.some((e) => e.kind === 'native-resync' && String(e.reason).includes('goal_milestone')),
+        '★ native-resync 留痕（action=goal_milestone，fallbackPhase=paused）',
+    );
+    // 进度：2 条验收只确认了 1 条 ⇒ 1/2，另一条仍未勾。
+    const listed = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(listed.progress.done, 1, '★ 进度 done=1');
+    assert.equal(listed.progress.total, 2, '★ 进度 total=2');
+    assert.equal(listed.progress.percent, 50, '★ 进度 50%');
+    assert.equal(listed.milestones[0].acceptance[0].done, true, '★ 被确认的条目 done=true');
+    assert.equal(listed.milestones[0].acceptance[1].done, false, '★ 另一条未被自动勾选');
+    // 已经 active 后再手动 restart 是幂等的（不再写 restart 噪音）。
+    const again = await declare.execute({ action: 'restart', reason: '再点一次' }, EXEC);
+    assert.equal(again.ok, true);
+    assert.equal(again.restarted, false, '★ 自动恢复后 restart 幂等（不写账本）');
+});
+
+test('★★ t16：active 目标上 byUser accept 行为同旧 —— 不产生 restart 噪音条目', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '跑通测试',
+        milestones: [{
+            id: 'm1',
+            title: '单测全绿',
+            judge: 'human',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/x.test.mjs' }],
+        }],
+    }]);
+    const clock = 1_700_000_000_000;
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        now: () => clock,
+        userSpokeAtLookup: () => clock - 1000,
+        runEvidence: async () => ({ exitCode: 0, output: 'pass', failureKind: 'ok' }),
+    });
+    const accept = toolOf(defs, 'goal_milestone');
+    const done = await accept.execute({ action: 'accept', index: 1, milestone: 'm1', byUser: true }, EXEC);
+    assert.equal(done.ok, true, `★ active 上 byUser 仍成功（实际：${done.message}）`);
+    assert.equal(done.message.includes('恢复为「进行中」'), false, '★ 原本 active ⇒ 不该谎称恢复了');
+    const entries = await ledger.history('s1');
+    assert.equal(entries.filter((e) => e.kind === 'restart').length, 0, '★ 不产生 restart 噪音条目');
+    assert.equal(entries.filter((e) => e.kind === 'accept').length, 1);
+    assert.equal(reduceGoalState(entries).state, 'active');
+});
+
+test('★★ t16（t7 必改 1b）：paused 仍在等你拍板 ⇒ restart 仍拒绝；byUser 收口后等待已清（自动恢复失败时）⇒ 可手动 restart 救回', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '跑通测试',
+        milestones: [{
+            id: 'm1',
+            title: '单测全绿',
+            judge: 'human',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/x.test.mjs' }],
+        }],
+    }]);
+    let spokeAt = 0;
+    const clock = 1_700_000_000_000;
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        now: () => clock,
+        userSpokeAtLookup: () => spokeAt,
+        runEvidence: async () => ({ exitCode: 0, output: 'pass', failureKind: 'ok' }),
+    });
+    const declare = toolOf(defs, 'goal_lifecycle');
+    const accept = toolOf(defs, 'goal_milestone');
+
+    const human = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+    assert.equal(human.waitingHuman, true);
+    // ① paused 且 waiting 仍 true ⇒ 照旧拒绝（不许把「等你拍板」顺手清掉）。
+    const refused = await declare.execute({ action: 'restart', reason: '想清掉等你拍板' }, EXEC);
+    assert.equal(refused.ok, false, '★ 仍在等你拍板的 paused 必须继续拒绝 restart');
+    assert.match(String(refused.message), /恢复不适用/u, '★ 拒绝文案照旧说清「恢复不适用」');
+    assert.equal((await ledger.state('s1')).state, 'paused');
+
+    // ② 模拟自动恢复那条 restart 写入失败：accept 仍成功，并如实告诉模型可手动 restart。
+    const realAppend = ledger.append.bind(ledger);
+    let failRestartOnce = true;
+    ledger.append = async (entry) => {
+        if (entry?.kind === 'restart' && failRestartOnce) {
+            failRestartOnce = false;
+            throw new Error('模拟 restart 写入失败');
+        }
+        return realAppend(entry);
+    };
+    spokeAt = clock - 1000;
+    const done = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, EXEC);
+    assert.equal(done.ok, true, '★ restart 失败不许把 accept 搞挂');
+    assert.ok(String(done.message).includes('没能自动恢复为「进行中」'), `★ 要如实说没恢复（实际：${done.message}）`);
+    assert.ok(String(done.message).includes('goal_lifecycle(action:"restart")'), '★ 要给出可手动 restart 的下一步');
+    let entries = await ledger.history('s1');
+    assert.equal(reduceGoalState(entries).state, 'paused', '★ 自动恢复失败 ⇒ 仍 paused');
+    assert.equal(waitingHumanOf(entries).waiting, false, '★ accept 已把「等你拍板」清掉');
+    assert.equal(entries.filter((e) => e.kind === 'restart').length, 0);
+    assert.equal(entries.filter((e) => e.kind === 'accept').length, 1);
+
+    // ③ paused 且 waiting 已清 ⇒ handleRestart 现在允许恢复。
+    const rescued = await declare.execute({ action: 'restart', reason: '把确认后的目标恢复回来' }, EXEC);
+    assert.equal(rescued.ok, true, `★ waiting 已清的 paused 必须可恢复（实际：${rescued.message}）`);
+    assert.equal(rescued.restarted, true);
+    entries = await ledger.history('s1');
+    assert.equal(reduceGoalState(entries).state, 'active');
+    assert.equal(waitingHumanOf(entries).waiting, false);
+    assert.equal(entries.filter((e) => e.kind === 'restart').length, 1);
+    const listed = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(listed.milestones[0].acceptance[0].done, true, '★ 已确认的勾选没有丢');
+});
+
+test('★★ t16（t7 必改 2）：escalated + judge=human 已写 reject 记一次补证失败，回执不谎称「不算一次补证失败」', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '跑通测试',
+        milestones: [{
+            id: 'm1',
+            title: '单测全绿',
+            judge: 'human',
+            checks: [{ id: 'c1', kind: 'command', command: 'node --test test/x.test.mjs' }],
+        }],
+    }]);
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        runEvidence: async () => ({ exitCode: 1, output: 'fail 1', failureKind: 'failed' }),
+    });
+    const accept = toolOf(defs, 'goal_milestone');
+    const first = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+    assert.equal(first.ok, false);
+    assert.equal(first.waitingHuman, undefined, '★ 第一次还不升级');
+    const second = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+    assert.equal(second.ok, false);
+    assert.equal(second.waitingHuman, true);
+    assert.equal(second.escalated, true, '★ 同一 check 连续失败 2 次 ⇒ 升级');
+    assert.equal(second.needsHuman, true);
+    const entries = await ledger.history('s1');
+    assert.ok(entries.filter((e) => e.kind === 'reject').length >= 1, '★ escalated 分支确实写了 reject 记录');
+    assert.equal(entries.filter((e) => e.kind === 'pause').length, 1, '★ 仍只写一条 pause');
+    assert.equal(entries.filter((e) => e.kind === 'pause')[0].state, 'paused');
+    const message = String(second.message ?? '');
+    assert.equal(message.includes('不算一次补证失败'), false, '★ 已写 reject ⇒ 不许再说「不算一次补证失败」');
+    assert.ok(message.includes('这次失败已经记成一次补证失败'), `★ 要如实说记成一次补证失败（实际：${message}）`);
+    assert.ok(message.includes('goal_ask(action:"ask")'), '★ 升级后仍要求立刻挂确认卡');
+    assert.ok(message.includes('确认通过') && message.includes('还没通过'));
+});
+
+test('★★ t20（t7 终审必改）：escalated 的 judge=model/machine 回执不冒充 human 判定，给「修好 check 重交」真出路且修好后 accept 通过并自动恢复', async () => {
+    for (const judge of ['model', 'machine']) {
+        const ledger = await declaredWithJudgment([{
+            title: '跑通测试',
+            milestones: [{
+                id: 'm1',
+                title: '单测全绿',
+                judge,
+                rubric: ['命令输出 pass'],
+                checks: [{ id: 'c1', kind: 'command', command: 'node --version' }],
+            }],
+        }]);
+        let fail = true;
+        const clock = 1_700_000_000_000;
+        const defs = buildGoalToolDefinitions({
+            downgradeApproved: async () => true,
+            ledger,
+            now: () => clock,
+            runEvidence: async () => (fail
+                ? { exitCode: 1, output: 'fail 1', failureKind: 'failed' }
+                : { exitCode: 0, output: 'pass', failureKind: 'ok' }),
+            reviewEvidence: async () => ({ verdict: 'pass', reason: '满足 rubric' }),
+        });
+        const accept = toolOf(defs, 'goal_milestone');
+        const first = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+        assert.equal(first.ok, false, `★ ${judge}：第一次 check 失败`);
+        assert.equal(first.waitingHuman, undefined, `★ ${judge}：第一次未升级`);
+        const second = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+        assert.equal(second.ok, false, `★ ${judge}：第二次仍不算通过`);
+        assert.equal(second.escalated, true, `★ ${judge}：同一 check 连续失败 2 次 ⇒ escalated`);
+        assert.equal(second.waitingHuman, true);
+        assert.equal(second.needsHuman, true);
+        const message = String(second.message ?? '');
+        for (const forbidden of ['声明为 human 判定', '机器不代判', '再交证据也不会自动通过']) {
+            assert.equal(
+                message.includes(forbidden),
+                false,
+                `★ ${judge}：回执不许出现对 model/machine 为假的「${forbidden}」（实际：${message}）`,
+            );
+        }
+        assert.ok(message.includes('修好失败的 check'), `★ ${judge}：要写明真实出路「修好失败的 check」（实际：${message}）`);
+        assert.ok(
+            message.includes('重新提交验收（checks 全过即通过）'),
+            `★ ${judge}：要写明修好 check 后可重新提交、checks 全过即通过（实际：${message}）`,
+        );
+        assert.ok(message.includes('或换一条新证据再提交'), `★ ${judge}：也允许换新证据`);
+        assert.ok(message.includes('goal_ask(action:"ask")'), `★ ${judge}：仍要求立刻挂确认卡`);
+        assert.ok(message.includes('这次失败已经记成一次补证失败'), `★ ${judge}：escalated 失败计数如实`);
+        const beforeContract = await ledger.read('s1');
+        let entries = await ledger.history('s1');
+        assert.equal(entries.filter((e) => e.kind === 'pause').length, 1, `★ ${judge}：仍只写一条 pause`);
+        assert.equal(entries.filter((e) => e.kind === 'pause')[0].state, 'paused');
+        assert.equal(entries.filter((e) => e.kind === 'reject').length, 2, `★ ${judge}：两次失败各留一条 reject`);
+        assert.equal(reduceGoalState(entries).state, 'paused');
+        assert.equal(waitingHumanOf(entries).waiting, true);
+
+        // 按回执把 check 修好后再 accept ⇒ 真能通过（judge=model 还要 rubric 评审 pass），并自动恢复进行中。
+        fail = false;
+        const third = await accept.execute({ action: 'accept', index: 1, milestone: 'm1' }, EXEC);
+        assert.equal(third.ok, true, `★ ${judge}：修好 check 重交必须能通过（实际：${third.message}）`);
+        assert.ok(String(third.message).includes('目标已恢复为「进行中」，继续推进'), `★ ${judge}：通过后自动恢复`);
+        entries = await ledger.history('s1');
+        assert.equal(entries.filter((e) => e.kind === 'accept').length, 1, `★ ${judge}：账本有 accept`);
+        assert.equal(entries.filter((e) => e.kind === 'accept')[0].accept.checked, true);
+        assert.equal(entries.filter((e) => e.kind === 'restart').length, 1, `★ ${judge}：账本有 restart`);
+        assert.equal(reduceGoalState(entries).state, 'active', `★ ${judge}：状态回到 active`);
+        assert.equal(waitingHumanOf(entries).waiting, false, `★ ${judge}：不再等待拍板`);
+        assert.deepEqual(await ledger.read('s1'), beforeContract, `★ ${judge}：契约不变`);
+        const listed = await accept.execute({ action: 'list' }, EXEC);
+        assert.equal(listed.milestones[0].acceptance[0].done, true, `★ ${judge}：验收条目 done`);
+    }
+});
+
+test('★★ t16（t14 审查应改 1）：waitForHuman 多证据（evidence 数组）分支同样要求立刻挂 goal_ask，照回执 byUser 收口并自动恢复', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '根因定位',
+        milestones: [{ id: 'm1', title: '找到根因' }],
+    }]);
+    let spokeAt = 0;
+    const clock = 1_700_000_000_000;
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        now: () => clock,
+        userSpokeAtLookup: () => spokeAt,
+        runEvidence: async () => ({ exitCode: 0, stdout: 'ok', stderr: '' }),
+        reviewEvidence: async () => ({ verdict: 'needs-human', reason: '这条只能由人定：读不出真伪' }),
+    });
+    const accept = toolOf(defs, 'goal_milestone');
+    const ask = toolOf(defs, 'goal_ask');
+
+    const result = await accept.execute({
+        action: 'accept', index: 1, milestone: 'm1', evidence: [{ kind: 'command', command: 'node --version' }],
+    }, EXEC);
+    assert.equal(result.ok, false, '★ 多证据分支二审弃权交人仍不算完成');
+    assert.equal(result.waitingHuman, true, '★ 必须挂起等用户');
+    assert.equal(result.needsHuman, true);
+    const message = String(result.message ?? '');
+    assert.ok(message.includes('goal_ask(action:"ask")'), `★ 多证据分支也要立刻调 goal_ask（实际：${message}）`);
+    assert.ok(message.includes('现在就做') && message.includes('别等用户先发话'), '★ 要明确叫模型现在就做、别等用户先发话');
+    assert.ok(message.includes('确认通过') && message.includes('还没通过'), '★ 两个选项要写清');
+    assert.ok(message.includes('根因定位') && message.includes('找到根因'), '★ 卡面要带里程碑标题与验收原文');
+    assert.ok(message.includes('需要你来拍板：这条只能由人定：读不出真伪'), '★ 卡面要带二审理由');
+    assert.ok(
+        message.includes('milestoneId:"m1", acceptanceId:"a1", byUser:true'),
+        `★ 回执要给出可用定位参数（实际：${message}）`,
+    );
+    assert.ok(
+        message.includes('byUser 只在用户刚发话后的 10 分钟之内有效')
+            && message.includes('超时被拒就重新 goal_ask 确认一次'),
+        '★ F4：byUser 有效期与超时重挂卡',
+    );
+    assert.ok(message.includes('记完成后目标会自动恢复为「进行中」，继续推进'), '★ 确认后自动恢复进行中');
+    assert.equal(message.includes('acceptanceId:""'), false, '★ 不出现空 acceptanceId');
+
+    // 账本仍只有一条 pause（state=paused）、waiting=true；不写 accept/reject/owe。
+    let entries = await ledger.history('s1');
+    const pauses = entries.filter((e) => e.kind === 'pause');
+    assert.equal(pauses.length, 1, '★ 多证据分支仍只写一条 pause');
+    assert.equal(pauses[0].state, 'paused');
+    assert.equal(waitingHumanOf(entries).waiting, true);
+    assert.equal(entries.filter((e) => e.kind === 'accept').length, 0);
+    assert.equal(entries.filter((e) => e.kind === 'reject').length, 0, '★ 挂起不算补证失败');
+    assert.equal(entries.filter((e) => e.kind === 'owe').length, 0);
+
+    // 照回执挂 goal_ask ⇒ pending；未发话 byUser 被拒；用户发话后 byUser 收口 → active + restart。
+    const asked = await ask.execute({
+        action: 'ask',
+        questions: [{
+            id: 'confirm-a1',
+            header: '这条验收算通过了吗？',
+            question: '里程碑「根因定位」的验收「找到根因」——需要你来拍板：这条只能由人定：读不出真伪。现在能确认通过了吗？',
+            options: [{ label: '确认通过' }, { label: '还没通过' }],
+        }],
+    }, EXEC);
+    assert.equal(asked.ok, true, `★ 回执教的 goal_ask 必须合法（实际：${JSON.stringify(asked)}）`);
+    assert.equal(asked.status, 'pending');
+    const premature = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, EXEC);
+    assert.equal(premature.ok, false, '★ 用户没发话时 byUser:true 必须被拒');
+    spokeAt = clock - 1000;
+    const done = await accept.execute({
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, EXEC);
+    assert.equal(done.ok, true, `★ 照回执 byUser 收口必须成功（实际：${done.message}）`);
+    assert.ok(done.message.includes('目标已恢复为「进行中」，继续推进'), '★ 收口后自动恢复进行中');
+    entries = await ledger.history('s1');
+    assert.equal(entries.filter((e) => e.kind === 'accept').length, 1);
+    assert.equal(entries.filter((e) => e.kind === 'restart').length, 1, '★ 自动补一条 restart');
+    assert.equal(reduceGoalState(entries).state, 'active');
+    assert.equal(waitingHumanOf(entries).waiting, false);
+    const listed = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(listed.milestones[0].acceptance[0].done, true, '★ 验收条目记为完成');
+});
+
+test('★★ t19（t7 第2轮必改 B）：等你拍板 paused 期间 judge=model 冻结判据通过（证据提交）⇒ 自动补 restart 回 active、契约/勾选不变', async () => {
+    const ledger = await declaredWithJudgment([{
+        title: '父验收',
+        milestones: [
+            { id: 'm1', title: '人工项', judge: 'human', checks: [{ id: 'c1', kind: 'command', command: 'node --version' }] },
+            { id: 'm2', title: '模型项', judge: 'model', rubric: ['命令输出 pass'], checks: [{ id: 'c2', kind: 'command', command: 'node --version' }] },
+        ],
+    }]);
+    const clock = 1_700_000_000_000;
+    const defs = buildGoalToolDefinitions({
+        downgradeApproved: async () => true,
+        ledger,
+        now: () => clock,
+        runEvidence: async () => ({ exitCode: 0, output: 'pass', failureKind: 'ok' }),
+        reviewEvidence: async () => ({ verdict: 'pass', reason: '满足 rubric' }),
+    });
+    const accept = toolOf(defs, 'goal_milestone');
+
+    // 先让目标进入「等你拍板」暂停：对人工项调 accept（human 永不代判）。
+    const human = await accept.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a1' }, EXEC);
+    assert.equal(human.ok, false);
+    assert.equal(human.waitingHuman, true);
+    assert.equal((await ledger.state('s1')).state, 'paused');
+    assert.equal(waitingHumanOf(await ledger.history('s1')).waiting, true);
+    const beforeContract = await ledger.read('s1');
+
+    // 暂停期间，judge=model 的条目靠冻结判据（checks 全过 + rubric 通过）普通 accept 成功：
+    // 必须自动补 restart 回到 active（不只 byUser 那条路）。
+    const model = await accept.execute({ action: 'accept', milestoneId: 'm1', acceptanceId: 'a2' }, EXEC);
+    assert.equal(model.ok, true, `★ 冻结判据通过应记完成（实际：${model.message}）`);
+    assert.ok(
+        String(model.message).includes('目标已恢复为「进行中」，继续推进'),
+        `★ 暂停期间普通 accept 通过也要自动恢复（实际：${model.message}）`,
+    );
+    const entries = await ledger.history('s1');
+    assert.equal(reduceGoalState(entries).state, 'active', '★ 状态必须回到 active');
+    assert.equal(waitingHumanOf(entries).waiting, false, '★ 不再等你拍板');
+    assert.equal(entries.filter((e) => e.kind === 'restart').length, 1, '★ 账本多一条 restart');
+    assert.equal(entries.filter((e) => e.kind === 'accept').length, 1, '★ 只有这一条 accept（原勾选只有它）');
+    assert.equal(entries.filter((e) => e.kind === 'accept')[0].accept.checked, true);
+    assert.deepEqual(await ledger.read('s1'), beforeContract, '★ 契约一字未改');
+    const listed = await accept.execute({ action: 'list' }, EXEC);
+    assert.equal(listed.milestones[0].acceptance[0].done, false, '★ 人工项仍未被自动勾选');
+    assert.equal(listed.milestones[0].acceptance[1].done, true, '★ 通过的那条模型项记完成');
+});
+
+test('★★ t19（t7 第2轮必改 B）：等你拍板 paused 期间 legacy 证据 accept 通过（单条/多条）⇒ 自动补 restart 回 active、契约/勾选不变', async () => {
+    for (const mode of ['single', 'multi']) {
+        const ledger = await declaredWithJudgment([{
+            title: '父验收',
+            milestones: [{ id: 'k1', title: '子里程碑' }],
+        }]);
+        const clock = 1_700_000_000_000;
+        let reviewMode = 'needs-human';
+        const defs = buildGoalToolDefinitions({
+            downgradeApproved: async () => true,
+            ledger,
+            now: () => clock,
+            runEvidence: async () => ({ exitCode: 0, output: 'ok', stdout: 'ok', stderr: '' }),
+            reviewEvidence: async () => (reviewMode === 'needs-human'
+                ? { verdict: 'needs-human', reason: '这条只能由人定：读不出真伪' }
+                : { verdict: 'pass', reason: '够了' }),
+        });
+        const accept = toolOf(defs, 'goal_milestone');
+        const evidence = mode === 'single' ? 'node --version' : [{ kind: 'command', command: 'node --version' }];
+
+        // 先让二审弃权交人 ⇒ waitForHuman 写 pause/paused + waiting。
+        const first = await accept.execute({ action: 'accept', index: 1, milestone: 'k1', evidence }, EXEC);
+        assert.equal(first.ok, false, `★ ${mode}：第一次二审弃权应失败`);
+        assert.equal(first.waitingHuman, true, `★ ${mode}：应进入等你拍板`);
+        assert.equal((await ledger.state('s1')).state, 'paused');
+        assert.equal(waitingHumanOf(await ledger.history('s1')).waiting, true);
+        const beforeContract = await ledger.read('s1');
+
+        // 暂停期间换一轮二审通过、legacy 证据 accept 写入成功 ⇒ 必须自动恢复进行中。
+        reviewMode = 'pass';
+        const second = await accept.execute({ action: 'accept', index: 1, milestone: 'k1', evidence }, EXEC);
+        assert.equal(second.ok, true, `★ ${mode}：legacy 证据通过应记完成（实际：${second.message}）`);
+        assert.ok(
+            String(second.message).includes('目标已恢复为「进行中」，继续推进'),
+            `★ ${mode}：暂停期间 legacy 证据通过也要自动恢复（实际：${second.message}）`,
+        );
+        const entries = await ledger.history('s1');
+        assert.equal(reduceGoalState(entries).state, 'active', `★ ${mode}：状态必须回到 active`);
+        assert.equal(waitingHumanOf(entries).waiting, false, `★ ${mode}：不再等你拍板`);
+        assert.equal(entries.filter((e) => e.kind === 'restart').length, 1, `★ ${mode}：账本多一条 restart`);
+        assert.equal(entries.filter((e) => e.kind === 'accept').length, 1, `★ ${mode}：一条 accept 记录`);
+        assert.equal(entries.filter((e) => e.kind === 'reject').length, 0, `★ ${mode}：弃权与通过都不写 reject`);
+        assert.deepEqual(await ledger.read('s1'), beforeContract, `★ ${mode}：契约一字未改`);
+        const listed = await accept.execute({ action: 'list' }, EXEC);
+        assert.equal(listed.milestones[0].acceptance[0].done, true, `★ ${mode}：验收条目记完成`);
+    }
+});
+
+test('★★ t19（t7 第2轮必改 B）：active 目标上冻结判据通过 / legacy 证据通过都不追加 restart 噪音', async () => {
+    const cases = [
+        {
+            label: '冻结判据（judge=model 通过）',
+            acceptance: [{
+                title: '跑通测试',
+                milestones: [{
+                    id: 'm1',
+                    title: '模型项',
+                    judge: 'model',
+                    rubric: ['通过'],
+                    checks: [{ id: 'c1', kind: 'command', command: 'node --version' }],
+                }],
+            }],
+            acceptArgs: { index: 1, milestone: 'm1' },
+        },
+        {
+            label: 'legacy 证据（二审通过）',
+            acceptance: [{ title: '父验收', milestones: [{ id: 'k1', title: '子里程碑' }] }],
+            acceptArgs: { index: 1, milestone: 'k1', evidence: 'node --version' },
+        },
+    ];
+    for (const one of cases) {
+        const ledger = await declaredWithJudgment(one.acceptance);
+        const defs = buildGoalToolDefinitions({
+            downgradeApproved: async () => true,
+            ledger,
+            now: () => 1_700_000_000_000,
+            runEvidence: async () => ({ exitCode: 0, output: 'ok', failureKind: 'ok', stdout: 'ok', stderr: '' }),
+            reviewEvidence: async () => ({ verdict: 'pass', reason: '够了' }),
+        });
+        const accept = toolOf(defs, 'goal_milestone');
+        const result = await accept.execute({ action: 'accept', ...one.acceptArgs }, EXEC);
+        assert.equal(result.ok, true, `★ ${one.label}：active 上应正常通过（实际：${result.message}）`);
+        assert.equal(String(result.message).includes('恢复为「进行中」'), false, `★ ${one.label}：原 active 不该谎称恢复`);
+        const entries = await ledger.history('s1');
+        assert.equal(entries.filter((e) => e.kind === 'restart').length, 0, `★ ${one.label}：不产生 restart 噪音条目`);
+        assert.equal(entries.filter((e) => e.kind === 'accept').length, 1);
+        assert.equal(reduceGoalState(entries).state, 'active');
+    }
 });
 
 // ═══════════════ v5 返修（t23）：F2 / F4 / F7 / F10 ═══════════════
@@ -884,10 +1672,13 @@ test('★★ t85：原文摘录**长度有固定上限**（固定长度 240 字�
     const review = await reviewOnce(long);
     // ★ 固定长度：摘录 = 240 字 + 1 个省略号。
     assert.equal(excerptModelText(long).length, REVIEW_RAW_EXCERPT_MAX + 1, '★ 摘录长度必须是固定上限 + 省略号');
-    assert.ok(review.reason.endsWith('…'), '★ 超长必须以省略号结尾');
-    // ★ reason 总长有界（不许把整段原文无界拼进去）。
     assert.ok(
-        review.reason.length <= 400,
+        review.reason.includes(`${'x'.repeat(REVIEW_RAW_EXCERPT_MAX)}…`),
+        '★ 原文摘录超长必须以省略号结尾（2026-12-19 起 reason 末尾还附关键读数）',
+    );
+    // ★ reason 总长有界（不许把整段原文无界拼进去；+关键读数约 80 字）。
+    assert.ok(
+        review.reason.length <= 520,
         `★ reason 长度必须有界（实测 ${review.reason.length} 字，原文 ${long.length} 字）`,
     );
     assert.ok(review.reason.length < long.length, '★ 原文不许整段无界拼进 reason');
@@ -964,11 +1755,10 @@ test('★★ t85：主+兜底 4 次时的降级文案**逐字**钉死（原因 +
     });
     assert.equal(llm.calls.length, 4);
     assert.equal(review.degraded, true);
-    assert.equal(
+    assert.match(
         review.reason,
-        '验收员主路线与兜底路线都没给出有效结论（最后失败：返回的不是合法 JSON（形状不对：要的是 {verdict:…} 这个对象））'
-        + '，这份证据没有经过有效评审；模型最后返回：不是 JSON',
-        '★ 降级文案逐字钉死',
+        /^验收员主路线与兜底路线都没给出有效结论（最后失败：返回的不是合法 JSON（形状不对：要的是 \{verdict:…\} 这个对象）），这份证据没有经过有效评审；模型最后返回：不是 JSON｜关键读数：路线=兜底路线（f\/fm）；第4次；耗时=\d+ms；maxTokens=2048；finish=\(无 finish 帧\)；思考=0字；正文=7字；原文摘录上限=240字$/u,
+        '★ 降级文案逐字钉死（2026-12-19 起末尾带关键读数）',
     );
 });
 

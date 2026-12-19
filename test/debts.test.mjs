@@ -1280,7 +1280,8 @@ test('R2-1 豁免 ≠ 删除：账本保留原记录，reopen 后回到未清并
     const service = apply(ctx, { stateDir: dir });
     const definitions = buildGoalToolDefinitions({ ledger: service.ledger });
     const exec = { agent: { session: { id: 's1' } } };
-    await definitions.find((tool) => tool.name === 'goal_lifecycle').execute({ action: 'declare', objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: ['欠账能看清'] },
+    // ★ 2026-12-19（§4.5）：本条只测欠账豁免/reopen；不声明未勾的独立里程碑（否则会被验收闸先挡）。
+    await definitions.find((tool) => tool.name === 'goal_lifecycle').execute({ action: 'declare', objective: '把欠账清单做完', allow: ['**'], deny: [], acceptance: [] },
       exec,
     );
     // ★★★ v5（0.5.0）/ P3-1：老欠账的**豁免 / 重开**入口只剩**面板**（模型侧的老 goal_todo 随老工具下线）⇒

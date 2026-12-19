@@ -1,0 +1,106 @@
+﻿{
+  "root": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\plugins\\dsh-goal-contract\\.agents\\worktrees\\dsh-70bf661c-ccea",
+  "cases": [
+    {
+      "name": "a-补记+running>0",
+      "injectedIdleHints": 0,
+      "injectedUnhandled": 0,
+      "audit": {
+        "interrupted": true,
+        "verdict": "waiting",
+        "layer": 1,
+        "action": "continue",
+        "evidence": [
+          "还有 1 个子代理正在跑"
+        ],
+        "reason": "不是空转｜命中第 1 层"
+      },
+      "serviceCalls": {
+        "rootOf": 1,
+        "listDescendants": 1,
+        "agentsGet": 3
+      }
+    },
+    {
+      "name": "b-补记+running=0",
+      "injectedIdleHints": 1,
+      "audit": {
+        "interrupted": true,
+        "verdict": "idle",
+        "layer": 3,
+        "action": "hint",
+        "evidence": [
+          "同一动作→同一观察反复 4 次：ops_read:dtbtdxemeledelekbtbxca ⇒ ekbtedeseicbeqcfbtce"
+        ]
+      },
+      "serviceCalls": {
+        "rootOf": 1,
+        "listDescendants": 1,
+        "agentsGet": 3
+      }
+    },
+    {
+      "name": "c-补记+读取抛错",
+      "injectedIdleHints": 1,
+      "audit": {
+        "interrupted": true,
+        "verdict": "idle",
+        "layer": 3,
+        "action": "hint"
+      },
+      "serviceCalls": {
+        "rootOf": 1,
+        "listDescendants": 1,
+        "agentsGet": 2
+      }
+    },
+    {
+      "name": "d-正常收尾+running>0",
+      "audit": {
+        "interrupted": false,
+        "verdict": "waiting",
+        "layer": 1,
+        "action": "continue",
+        "evidence": [
+          "还有 1 个子代理正在跑"
+        ]
+      },
+      "serviceCalls": {
+        "rootOf": 1,
+        "listDescendants": 1,
+        "agentsGet": 2
+      }
+    },
+    {
+      "name": "e-非树根成员",
+      "injectedIdleHints": 1,
+      "audit": {
+        "interrupted": true,
+        "verdict": "idle",
+        "layer": 3,
+        "action": "hint"
+      },
+      "serviceCalls": {
+        "rootOf": 1,
+        "listDescendants": 0,
+        "agentsGet": 2
+      }
+    },
+    {
+      "name": "f-合法消息提醒不被吞",
+      "injectedIdleHints": 0,
+      "injectedUnhandled": 1,
+      "unhandledText": "【未处理的消息】这一轮有 1 句话还没看到处理动作：\n1. 「帮我把周报发给张三」—— 这句话还没看到处理动作（判据：正文回答 / 成功工具 / 记进展 / 记欠账 / 派活 / 反问 / 说明不用处理；它发出来那一轮，这几项一条都没命中）",
+      "messageAudit": {
+        "verdict": "reminder",
+        "action": "inject",
+        "interrupted": true
+      },
+      "idleAudit": {
+        "verdict": "waiting",
+        "layer": 1,
+        "action": "continue"
+      }
+    }
+  ]
+}

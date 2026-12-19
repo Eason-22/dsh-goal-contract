@@ -81,6 +81,47 @@ const EXPLICIT_REJECT_WORDS = Object.freeze([
   '你搞错了',
   '我说的不是这个',
   '不是我要的',
+  // 英文明确否认 / 驳回（按词边界、大小写不敏感，不误伤更长单词）。
+  'wrong',
+  'incorrect',
+  "that's wrong",
+  "that's incorrect",
+  'not correct',
+  'not right',
+  'not what i wanted',
+  'not what i asked for',
+  'not what i meant',
+  "that's not what i wanted",
+  "that's not what i asked for",
+  'redo',
+  'do it again',
+  'try again',
+  'start over',
+  'rework',
+  'fix it',
+  'still not fixed',
+  'not fixed',
+  'still broken',
+  'broken',
+  'still failing',
+  'failed',
+  'still not working',
+  'not working',
+  "doesn't work",
+  'does not work',
+  'doesnt work',
+  "didn't work",
+  'didnt work',
+  "isn't working",
+  'isnt working',
+  "won't work",
+  'wont work',
+  'still wrong',
+  'you misunderstood',
+  'misunderstood',
+  'you got it wrong',
+  'not yet',
+  'not done',
 ]);
 
 /**
@@ -103,6 +144,27 @@ const VAGUE_REJECT_WORDS = Object.freeze([
   '怪怪的',
   '嗯…',
   '嗯...',
+  // 英文含糊 / 犹疑（词边界、大小写不敏感）。
+  'how does this work',
+  'how does it work',
+  'how do i use this',
+  'how do i use it',
+  'are you sure',
+  'is this right',
+  'is that right',
+  'does this work',
+  'does that work',
+  'seems off',
+  'looks off',
+  'looks odd',
+  'looks weird',
+  'not sure',
+  'unsure',
+  'questionable',
+  'suspicious',
+  'i guess',
+  'hmm',
+  'hmmm',
 ]);
 
 /**
@@ -172,7 +234,27 @@ const NOT_REJECT_PATTERNS = Object.freeze([
     '还没做',
     '这行不行',
     '那行不行',
+    'nothing wrong',
+    'not wrong',
+    'anything wrong',
+    'what went wrong',
+    // 英文否定语境：字面含 broken / redo 等，但整句不是驳回。
+    'not broken',
+    'no redo needed',
+    'no need to redo',
+    'nothing to fix',
+    'no fix needed',
 ]);
+
+/** 单条词/短语匹配：中文沿用子串；英文按词边界、大小写不敏感（不误伤更长单词）。 */
+function rejectPhraseMatches(text, phrase) {
+  if (!/^[\x20-\x7e]+$/u.test(phrase)) return text.includes(phrase);
+  const pattern = phrase
+    .replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+    .replace(/['\u2019]/g, "['\u2019]")
+    .replace(/ /g, '\\s+');
+  return new RegExp(`(?<![A-Za-z0-9_])${pattern}(?![A-Za-z0-9_])`, 'iu').test(text);
+}
 
 export function judgeUserReject(userText) {
   if (typeof userText !== 'string' || userText.length === 0) {
@@ -186,7 +268,7 @@ export function judgeUserReject(userText) {
   //     「还没做」  → 命中「没做」判成驳回   → 时态句「还没做，等下做」，不是驳回
   //   ⇒ 加一张**排除表**，命中就判 none，**先于一切**（排除比命中优先，否则排除不掉）。
   for (const phrase of NOT_REJECT_PATTERNS) {
-    if (userText.includes(phrase)) {
+    if (rejectPhraseMatches(userText, phrase)) {
       return { level: 'none', reason: '' };
     }
   }
@@ -197,13 +279,13 @@ export function judgeUserReject(userText) {
   //     这个结果是合理的（用户说「好像不对」确实是在说不对，多记一次不算冤），故不特殊处理；
   //     若哪天要让它进 vague，得改成跨表最长优先，而那会反过来把「是不是不对」也拖进 vague。
   for (const word of EXPLICIT_REJECT_WORDS) {
-    if (userText.includes(word)) {
+    if (rejectPhraseMatches(userText, word)) {
       return { level: 'explicit', reason: `命中「${word}」` };
     }
   }
 
   for (const word of VAGUE_REJECT_WORDS) {
-    if (userText.includes(word)) {
+    if (rejectPhraseMatches(userText, word)) {
       return { level: 'vague', reason: `命中「${word}」` };
     }
   }

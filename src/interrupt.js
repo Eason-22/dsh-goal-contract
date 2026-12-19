@@ -1,14 +1,16 @@
 /**
- * 「强制打断」追踪器 —— 两个检测器的**纯逻辑**（工具连续失败 / 循环检测）。
+ * 「强制打断」追踪器 —— 三个检测器的**纯逻辑**（工具连续失败 / 循环检测 / 文本重复）。
  *
  * ★ 这一份文件**只做判定**，不碰宿主、不碰 IO、不读任何全局状态：
  *   · record() —— 工具跑完之后调，登记一次工具调用；
  *   · judge()  —— 工具跑之前调，回答「这一次调用该不该拦」；
- *   · reset()  —— 回合结束时调，清空所有计数。
- *   真正的接线（把这一条调用拒掉）是**下一张单**的事 —— 这一单只把判据钉死。
+ *   · reset()  —— 命中后 / 清理时调，清空所有计数。
+ *   真正的接线（把这一条调用拒掉、读宿主结果形状）在 src/index.js 里做。
  *
  * ★ 两个检测器（各自独立、各自可调，命中任一就拦）：
- *   ① toolFail —— 同一个工具 isError 连续 N 次（默认 6）→ 再调它就拦；
+ *   ① toolFail —— 同一个工具**连续 N 次报同一个归一化错误**（默认 6）→ 再调它就拦；
+ *      中间成功一次清零；换了一个错（归一化签名不同）旧链断掉、新错从 1 起算；
+ *      报错正文为空 / 取不到 = 未知（不延续也不累计）；被拒绝 / 拦下的调用不算失败。
  *   ② loop     —— 「调用参数 + 结果」指纹连续没新东西（默认 3），或来回摆 A→B→A→B。
  *
  * ★ 循环检测的指纹**必须包含结果**（交接文档 2.3 第 1 条）：
@@ -17,8 +19,13 @@
  * ★ 绝不抛错：畸形输入（args 是 null、resultText 是 undefined、config 缺字段）
  *   一律当「无信息」——不崩，也不影响另一个检测器。
  *
- * ★ 零依赖：本文件不引用任何模块，纯粹是纯逻辑，可以单独单测。
+ * ★ 唯一依赖：src/activity.js 的 stableErrorSignature —— 「同一个错」的比较口径
+ *   复用那一份归一化（时间 / 临时路径 / 数字等易变内容归一化后再哈希），**不另写一套**。
+ *   activity.js 只依赖纯模块 idle-v2.js / injected-markers.js，不反向依赖本文件 ⇒ 不成环。
+ *   签名与原文都只在内存里比一下，不落盘。
  */
+
+import { stableErrorSignature } from './activity.js';
 
 /** 工具连续失败的默认阈值（同一个工具连续报错几次就拦）。 */
 export const DEFAULT_TOOL_FAIL_MAX = 6;
@@ -123,6 +130,48 @@ function readMax(raw, fallback) {
 }
 
 /**
+ * 「拒绝 / 拦截回执」的文本开头名单（宿主把拒绝原因原样包成 `Error: <原因>`）。
+ *
+ * ★ 被拒绝 / 拦下的调用**工具体没有执行** ⇒ 不是工具失败，绝不能喂给失败计数。
+ *   这里只认**能明确辨认的拒绝回执**：
+ *     · 本插件自己的各类拒绝文案（轮次控制 / 旧拦截文案 / 目标契约守卫 / 审批卡片闸 / 目标变更闸 / 原生目标闸）；
+ *     · 宿主审批不通过的英文原文（结构化身份丢失时的兜底）。
+ * ★ 不用泛词（`denied` / `拒绝` / `失败`）去猜：普通工具报错（如 EACCES permission denied）
+ *   里也会出现这些词，那样会把真失败排除掉。认不出的第三方闸拒绝 → 残留边界，见汇报。
+ */
+const DENIAL_RECEIPT_PATTERNS = Object.freeze([
+    /^【轮次控制 · 已拦截这一步】/,
+    /^【轮次控制已拦截】/,
+    /^【连续失败拦截】/,
+    /^【目标契约守卫】/,
+    /^【危险类 · 直接拒】/,
+    /^【越界 · 等用户拍板】/,
+    /^目标变更被拦下[:：]/,
+    /^目标变更还是被拦[:：]/,
+    /^目标变更闸自身出错了/,
+    /^降级闸自身出错了/,
+    /^原生目标工具只负责展示与推动/,
+    /^目标是否完成由用户判断，模型不能自己宣布收尾/,
+    /^这个会话还没有目标契约：先 goal_lifecycle/,
+    /^the user rejected tool\b/i,
+    /^approval for tool\b.*\bwas cancelled\b/i,
+    /^tool\b.*\brequires approval\b/i,
+]);
+
+/**
+ * 这段报错正文是不是一条**拒绝 / 拦截回执**。
+ *
+ * @param {unknown} text 报错正文（可带宿主加的 `Error: ` 信封）。
+ * @returns {boolean} 是能明确辨认的拒绝回执 → true。
+ */
+export function isInterruptDenialText(text) {
+    const raw = String(text ?? '').trim();
+    if (raw === '') return false;
+    const body = raw.replace(/^error\s*[:：]\s*/i, '');
+    return DENIAL_RECEIPT_PATTERNS.some((pattern) => pattern.test(body));
+}
+
+/**
  * 创建一个「强制打断」追踪器。一个 turn 一个实例。
  *
  * @param {{ toolFail?: {max:number}, loop?: {max:number} }} config
@@ -134,8 +183,11 @@ export function createInterruptTracker(config) {
     const toolFailMax = readMax(cfg.toolFail && typeof cfg.toolFail === 'object' ? cfg.toolFail.max : undefined, DEFAULT_TOOL_FAIL_MAX);
     const loopMax = readMax(cfg.loop && typeof cfg.loop === 'object' ? cfg.loop.max : undefined, DEFAULT_LOOP_MAX);
 
-    /** 每个工具的连续失败数（不同工具各自独立，互不带走）。 */
-    const failStreak = new Map();
+    /**
+     * 每个工具当前的「连续同一个错」链：工具名 → `{ signature, count }`。
+     * ★ 只存归一化报错签名的哈希与次数，不存报错原文；不同工具各自独立。
+     */
+    const failChain = new Map();
 
     /** 最近若干条工具调用的指纹（定长；只留哈希，不留原文）。 */
     const history = [];
@@ -144,7 +196,13 @@ export function createInterruptTracker(config) {
     /**
      * 登记一次工具调用（工具跑完之后调）。
      *
-     * @param {{ toolName?: unknown, args?: unknown, isError?: unknown, resultText?: unknown }} entry
+     * ★ 失败判定的输入口径（宿主结果形状的读取在 src/index.js，这里只认这几个字段）：
+     *   · `isError === true` ⇒ 宿主明确报告这次调用本身失败；
+     *   · `rejected === true` ⇒ 被拒绝 / 拦下的调用（工具体没执行）——不算失败，也不清零已有链；
+     *   · `errorText` ⇒ 这次失败的报错正文（没给时退回 `resultText`；空 / 空白 = 未知）；
+     *   · `resultText` ⇒ 循环检测用的结果文本（所有调用都记，含被拒绝的调用）。
+     *
+     * @param {{ toolName?: unknown, args?: unknown, isError?: unknown, rejected?: unknown, errorText?: unknown, resultText?: unknown }} entry
      * @returns {void}
      */
     function record(entry) {
@@ -154,12 +212,28 @@ export function createInterruptTracker(config) {
             const toolName = typeof entry.toolName === 'string' ? entry.toolName : '';
             if (toolName === '') return; // 没有工具名 = 无信息，不登记
 
-            // ① 工具连续失败：只有 isError === true 才算失败；
-            //    其它一律当「成功」——成功一次，连续性就清零。
-            if (entry.isError === true) {
-                failStreak.set(toolName, (failStreak.get(toolName) ?? 0) + 1);
-            } else {
-                failStreak.set(toolName, 0);
+            // ① 工具连续失败：同一个工具 + 连续同一个归一化报错。
+            //    · 被拒绝 / 拦下的调用（或正文本身就是插件自己的拒绝回执）⇒ 不算失败、不动已有链；
+            //    · 成功一次 ⇒ 清零；
+            //    · 报错正文空 / 取不到（未知）⇒ 不延续也不累计（旧链断掉）；
+            //    · 报错签名变了 ⇒ 旧链断掉、新错从 1 起算。
+            const rawErrorText = entry.errorText !== undefined ? entry.errorText : entry.resultText;
+            const errorText = (rawErrorText === null || rawErrorText === undefined)
+                ? ''
+                : String(rawErrorText).trim();
+            const failed = entry.isError === true;
+            const rejected = entry.rejected === true || (failed && isInterruptDenialText(errorText));
+            if (!rejected) {
+                if (!failed) {
+                    failChain.delete(toolName);
+                } else if (errorText === '') {
+                    failChain.delete(toolName);
+                } else {
+                    const signature = stableErrorSignature(errorText);
+                    const previous = failChain.get(toolName);
+                    const count = (previous && previous.signature === signature) ? previous.count + 1 : 1;
+                    failChain.set(toolName, { signature, count });
+                }
             }
 
             // ② 循环检测：登记指纹。
@@ -195,12 +269,12 @@ export function createInterruptTracker(config) {
             const toolName = typeof call.toolName === 'string' ? call.toolName : '';
             if (toolName === '') return null; // 没有工具名 = 无信息，不拦
 
-            // ① 工具连续失败：这个工具已经连续失败到阈值 → 再调它就拦。
-            const streak = failStreak.get(toolName) ?? 0;
+            // ① 工具连续失败：这个工具已经连续同一个错到阈值 → 再调它就拦。
+            const streak = failChain.get(toolName)?.count ?? 0;
             if (streak >= toolFailMax) {
                 return {
                     kind: 'toolFail',
-                    reason: `工具「${toolName}」已连续失败 ${streak} 次（阈值 ${toolFailMax}），这次调用被拦截。换一条路走：先看清错在哪，别再重复同一条命令。`,
+                    reason: `工具「${toolName}」已连续 ${streak} 次报同一个错（阈值 ${toolFailMax}），这次调用被拦截。换一条路走：先看清错在哪，别再重复同一条命令。`,
                     count: streak,
                 };
             }
@@ -264,7 +338,7 @@ export function createInterruptTracker(config) {
      */
     function reset() {
         try {
-            failStreak.clear();
+            failChain.clear();
             history.length = 0;
         } catch {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）

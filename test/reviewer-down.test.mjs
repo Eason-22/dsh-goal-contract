@@ -37,6 +37,13 @@ test('★ 未评审不放行：degraded（非 JSON）→ 不落完成 + owed 欠
   assert.equal(result.ok, false, '★ 未评审的里程碑不许落完成');
   assert.equal(result.reviewerDown, true, '★ 结构化标记：验收员没审');
   assert.match(result.message, /请提示用户/u, '★ 必须明示提示用户，不许静默');
+  assert.match(result.message, /不算完成/u, '★ 保留「不算完成」');
+  assert.match(result.message, /已记一条欠账/u, '★ 保留「已记欠账」');
+  assert.match(
+    result.message,
+    /未评审≠被拒，不占补证次数；验收员恢复或修好后，同一份证据可以原样再交/u,
+    '★ 单条证据的未评审回执要说清：未评审≠被拒、不占补证次数、同一份证据可原样再交',
+  );
   assert.ok(result.debtId, '★ 返回里必须带欠账 id');
 
   const history = await named('goal_lifecycle').execute({ action: 'status' }, EXEC);
@@ -112,6 +119,13 @@ test('★ 多条证据 + degraded → 同样不落完成 + 欠账（多证据路
   assert.equal(result.ok, false);
   assert.equal(result.reviewerDown, true);
   assert.match(result.message, /请提示用户/u);
+  assert.match(result.message, /不算完成/u, '★ 保留「不算完成」');
+  assert.match(result.message, /已记一条欠账/u, '★ 保留「已记欠账」');
+  assert.match(
+    result.message,
+    /未评审≠被拒，不占补证次数；验收员恢复或修好后，同一份证据可以原样再交/u,
+    '★ 多条证据的未评审回执也要说清：未评审≠被拒、不占补证次数、同一份证据可原样再交',
+  );
   assert.ok(result.debtId);
 
   const history = await named('goal_lifecycle').execute({ action: 'status' }, EXEC);
@@ -136,6 +150,32 @@ test('★ 对照：验收员正常通过 → 照旧落完成（没误伤正常�
   assert.equal(history.history.filter((entry) => entry.kind === 'accept').length, 1, '★ 完成记录照旧落账');
   const owed = await named('goal_note').execute({ action: 'list' }, EXEC);
   assert.equal(owed.debts.length, 0, '★ 正常通过不记欠账');
+});
+
+test('★ 未评审后同一份证据原样再交：不占补证次数、不被原样重交闸挡，验收员恢复就通过', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let mode = 'down';
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+    reviewEvidence: async () => (mode === 'down'
+      ? { verdict: 'pass', reason: '验收员返回的不是合法 JSON（空回复：模型什么也没回）', degraded: true }
+      : { verdict: 'pass', reason: '验收员恢复了，证据够', degraded: false }),
+  });
+  const named = (name) => defs.find((tool) => tool.name === name);
+  await named('goal_lifecycle').execute({ action: 'declare', objective: '做 A', acceptance: ['A 真的能跑'] }, EXEC);
+
+  const first = await named('goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(first.ok, false);
+  assert.equal(first.reviewerDown, true);
+  mode = 'up';
+  // 同一份证据（一字不改）原样再交：未评审没写 reject ⇒ 不占补证次数、不被原样重交闸挡。
+  const second = await named('goal_milestone').execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
+  assert.equal(second.ok, true, `★ 验收员恢复后同一份证据应能原样再交通过（实际：${second.message}）`);
+  const history = await named('goal_lifecycle').execute({ action: 'status' }, EXEC);
+  assert.equal(history.history.filter((entry) => entry.kind === 'reject').length, 0, '★ 未评审没有写 reject（不占补证次数）');
+  assert.equal(history.history.filter((entry) => entry.kind === 'accept').length, 1, '★ 恢复后只落一条完成记录');
 });
 
 test('★ 对照：未配置验收员 → 照旧放行（用户主动关掉不算挂掉）', async () => {

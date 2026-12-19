@@ -2368,7 +2368,7 @@ export const DEBTS_ROUTE_PATH = 'api/dsh-goal-contract/debts';
 // ★ 用户拍板（2026-12-02，原话）：「用方案B」= **常驻红色状态条，不自动消失，
 //   点「知道了」才关**；「强制打断不能跟轮次控制一样用注入来提示，注入我一般看不到」。
 // ★ 三种强制打断的 check id（服务端 src/debts.js 写进账本的那三条）：
-//   'text-repeat-interrupted'（文本重复）/ 'tool-fail-interrupted'（工具连续失败）/
+//   'text-repeat-interrupted'（文本重复）/ 'tool-fail-interrupted'（工具连续报同一个错）/
 //   'loop-interrupted'（原地打转）。
 // ★ 这份实现是**前端副本**：客户端产物是**单文件普通脚本**（构建段会把 import 全剥掉，
 //   带 import 直接构建失败）—— 与 DEBT_KINDS 同一个套路。**改一处就要改另一处**。
@@ -2391,7 +2391,7 @@ export const INTERRUPT_CHECK_IDS = Object.freeze([
  */
 export const INTERRUPT_TITLES = Object.freeze({
     'text-repeat-interrupted': '⚠️ 已强制打断：输出连续重复',
-    'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续失败',
+    'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续报同一个错',
     'loop-interrupted': '⚠️ 已强制打断：原地打转',
     // ★★ task-176：空转拦截的打断记录（与服务端那条单的 check id 一一对应）。
     'idle-interrupted': '⚠️ 已强制打断：连续空转没有进展',
@@ -4867,8 +4867,9 @@ export function formatCriticCard(critic) {
  *   但它在**等你点头**（自动续跑已经暂停了）。面板只显示「进行中」的话，
  *   用户看到的与实际发生的**对不上**（看着还在跑，其实停着等他）⇒ 要有一句人话。
  *
- * ★ 判据（**读账本里那一条**，不另算一套）：最新一条 `complete-requested`
- *   的 `request.status === 'pending'` ⇒ 还在等（返回提示语）；
+ * ★ 判据（**读账本里那一条**，不另算一套）：从后往前扫，先遇到谁算谁 ——
+ *   `complete` / `restart` / `amend` / `declare` ⇒ 空串（旧申请作废）；
+ *   `complete-requested` 的 `request.status === 'pending'` ⇒ 还在等（返回提示语）；
  *   否则（declined / 没有申请）⇒ 空串（不显示）。
  *   ★ 权威是**账本条目本身**（面板只是读者）—— 与 ledger.js 的 completionRequestOf 同一把尺。
  */
@@ -4889,7 +4890,10 @@ export function completionPendingHintOf(entries) {
         // ★★★ 0.5.3 第三轮（· F-B）：**与权威读侧 ledger.js 的 completionRequestOf 同一把尺** ——
         //   遇到 `complete`（已确认完成）或 `restart`（已恢复）⇒ **立刻不显示**
         //   （再往前翻到更早那条 pending 就会在「已完成 / 已恢复」的目标上挂着「等你确认完成」）。
-        if (kind === 'complete' || kind === 'restart') return '';
+        // ★★ 2026-12-18 修复②（续）：遇到 `amend` / `declare`（契约已修订 / 新目标已写入账本）⇒
+        //   旧目标上的 pending 申请作废，**立刻不显示**（与 ledger.completionRequestOf 的
+        //   status='superseded' 对齐；否则 amend 换新目标后面板仍挂着「等你确认完成」）。
+        if (kind === 'complete' || kind === 'restart' || kind === 'amend' || kind === 'declare') return '';
         if (kind !== 'complete-requested') continue;
         const request = entry.request && typeof entry.request === 'object' && !Array.isArray(entry.request)
             ? entry.request
@@ -5246,7 +5250,8 @@ export function formatSyncOutcome(outcome, nativeGoalPresent = false) {
  *   `nativeGoal` = 原生目标当前状态（存在 → 横幅已经挂着）；
  *   `entries` = 账本条目（状态载荷里的 `entries`）—— 用来认「申请完成、等你确认」
  *   （pending 的完成申请；读法与面板那句「等你确认完成」同一把尺 completionPendingHintOf，
- *   与 ledger.completionRequestOf 同口径：遇 complete / restart 立刻不算 pending）。
+ *   与 ledger.completionRequestOf 同口径：遇 amend / declare（确认新目标/修订，旧完成申请作废）
+ *   或 complete / restart 立刻不算 pending）。
  *   `contractCompleted` = **契约侧的验收是不是全勾完了**（{@link formatContractCompletion}）。
  *   ★★★ 0.5.3 真机修复（t24）：**它不再单独算「已完成」** —— 0.5.3 起完成要用户确认：
  *   验收全勾完只是「活干完了」，还要模型申请完成、你点确认（账本写 complete）。
@@ -5357,7 +5362,8 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //   这时目标是「进行中」+ 自动续跑暂停（账本 waitingHumanOf.waiting=true）：
     //   既不是已完成（还没点确认），也不是推进中（停着等你）⇒ 单独一态「等你确认完成」。
     //   ★ 读法与面板那句「等你确认完成」**同一份**：completionPendingHintOf(entries)
-    //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 complete / restart 立刻不算 pending）。
+    //     （客户端与 ledger.completionRequestOf 同口径的扫描：遇 amend / declare（确认新目标/修订，
+    //       旧完成申请作废）或 complete / restart 立刻不算 pending）。
     //   ★ entries 由调用方从状态载荷带进来（`state.entries` / 横幅取数那份）——
     //     页面刷新后照样从账本重放，不依赖任何内存态。
     // ★★★ t32 中-4：**服务端全量权威标志优先** —— `completionPending` 由服务端按**全量账本**算好下发
@@ -5412,7 +5418,7 @@ export function formatSyncButtonState(nativeSync, failed = false, translate = nu
     //   已完成（账本说 complete）→ 等你确认完成（有 pending 的完成申请 / 账本挂起等你）→
     //   已暂停（等你拍板 / 原生暂停）→ 同步丢了（原生不在了 / 原生完成但账本说还在跑）→ 已同步。
     //   · 「等你确认完成」必须排在「已完成」之前不可能同时成立（finished 要求账本 complete，
-    //     awaitingConfirmation 要求 completionPendingHintOf 非空 —— 后者见 complete/restart 立刻为空）；
+    //     awaitingConfirmation 要求 completionPendingHintOf 非空 —— 后者见 amend/declare（旧完成申请作废）或 complete/restart 立刻为空）；
     //   · 已暂停：账本 paused（等你拍板那条 pause）或原生 paused/blocked。
     const state = (!sourceReady && !broken)
         ? 'loading'
@@ -11239,7 +11245,7 @@ export function createRouteExtractCardSection(React) {
  *   `desc` = 那一行下面的小字说明（设计稿 :310 / :314 / :318）。
  *
  * ★ 口径与 src/stuck.js 的 `INTERRUPT_KINDS` **完全一致**（同一把尺子：
- *   工具连续失败 → 循环检测 → 文本重复；默认 6 / 3 / 6 —— 2026-11-26 用户拍板「A：三检测器全开」）。
+ *   工具连续报同一个错 → 循环检测 → 文本重复；默认 6 / 3 / 6 —— 2026-11-26 用户拍板「A：三检测器全开」）。
  *
  * ★ 为什么这里**再写一份**而不是直接 import：
  *   客户端产物是**普通脚本**（宿主用 `window.__ModuleLoader__.load(...)` 加载），
@@ -11278,8 +11284,8 @@ export const IDLE_DEFAULT_RHYTHM_ID = 'r3-hint2-stop5';
 export const STUCK_INTERRUPT_KINDS = Object.freeze([
     Object.freeze({
         kind: 'toolFail',
-        label: '工具连续失败',
-        desc: '同一个工具原地报错，连续出现这么多次',
+        label: '工具连续报同一个错',
+        desc: '同一个工具连续报同一个错，出现这么多次',
         min: 3,
         limit: 10,
         max: 6,
@@ -11308,7 +11314,7 @@ export const STUCK_INTERRUPT_KINDS = Object.freeze([
         //     真实生效值既显示不出、也选不成。**别再照设计稿改回 3~10。**
         //   ★ `options`（离散档位）与 `min/limit`（连续区间）是两套表达：
         //     有 `options` 时下拉/夹取一律用它；没有的检测器仍走旧的 min..limit
-        //     （工具连续失败 3~10 / 循环检测 1~6 —— **不许动**）。
+        //     （工具连续报同一个错 3~10 / 循环检测 1~6 —— **不许动**）。
         options: [15, 30, 50, 75, 100],
         // ★ 默认值必须是 options 里的一档（服务端 DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max 同为 30）。
         max: 30,
@@ -11320,7 +11326,7 @@ export const STUCK_INTERRUPT_KINDS = Object.freeze([
  *
  * ★ 两套表达（2026-11-28 引入 `options` 之后）：
  *   · 有 `options`（离散档位，如文本重复 15/30/50/75/100）→ **直接用它**；
- *   · 没有 `options`（工具连续失败 / 循环检测）→ 走旧的连续区间 `min..limit`。
+ *   · 没有 `options`（工具连续报同一个错 / 循环检测）→ 走旧的连续区间 `min..limit`。
  *
  * ★ 为什么不把另外两个也改成 options：用户只指定了「文本重复」这一档
  *   （禁令：toolFail / loop 的范围与默认值不许动）。
@@ -11365,7 +11371,7 @@ export function stuckInterruptAcceptsMax(one, value) {
  * ★★ 2026-11-27（按设计稿收敛 · A 方案纵向堆叠）：本卡现在是**两个 zone** ——
  *   zone 1「软提示」= 只加一句提醒（**不拦**任何动作）；
  *   zone 2「强制打断」= 命中后这一轮直接停下（**会停**）——
- *     三个检测器（工具连续失败 / 循环检测 / 文本重复），
+ *     三个检测器（工具连续报同一个错 / 循环检测 / 文本重复），
  *     行是**遍历** STUCK_INTERRUPT_KINDS 生成的（加一种只改那张表）。
  *   ★ 原来那张**独立的**「强制打断」卡与「安全闸」卡**整张删掉**了（设计稿里没有）。
  *
@@ -11383,7 +11389,7 @@ export function createStuckCardSection(React) {
     /**
      * 「强制打断」里**一行**的统一渲染（勾选框 + 名称 + 一行说明 + 右侧下拉框）。
      *
-     * ★ 三个检测器（工具连续失败 / 循环检测 / 文本重复）与「空转拦截」**共用这一套**：
+     * ★ 三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）与「空转拦截」**共用这一套**：
      *   各写各的 ⇒ 格式必然走样（用户 2026-12-06 原话：「怎么格式跟别的完全不一样啊，要一样才行」）。
      * ★ 行里**没有**边框卡片、没有徽章、没有多余的标题行 —— 与那三项逐字一致。
      *
@@ -11468,7 +11474,7 @@ export function createStuckCardSection(React) {
         // ★★ 2026-11-27（按设计稿收敛）：本卡现在有**两个 zone** ——
         //   zone 1「软提示」（上面那行，只提醒不拦）
         //   zone 2「强制打断」（**会停**：命中后这一轮直接停下）
-        //   强制打断的三个检测器（工具连续失败 / 循环检测 / 文本重复）各管各的
+        //   强制打断的三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）各管各的
         //   「开不开 + 几次算命中」，行是**遍历** STUCK_INTERRUPT_KINDS 生成的。
         //   ★ zone 总开关（interruptEnabled）是**这一块的开关**：
         //   关掉时三个检测器一律按「关」落盘（服务端只有 per-kind 的 enabled，
@@ -11792,7 +11798,7 @@ export function createStuckCardSection(React) {
             // ── zone 2 · 强制打断（**会停**：命中后这一轮直接停下）────────────────
             //   ★ 2026-11-27（按设计稿 :307-320）：这一块**原来是一张独立的卡**
             //     （已删），现在收进「轮次控制」卡里当第二个 zone。
-            //   ★ 三个检测器（工具连续失败 / 循环检测 / 文本重复）的行是**遍历**
+            //   ★ 三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）的行是**遍历**
             //     STUCK_INTERRUPT_KINDS 生成的 —— 以后加第四种检测器只改那张表。
             //     三个检测器的标识分别是：
             //       stuck-interrupt-toolFail-enabled / -max
@@ -11907,7 +11913,7 @@ export function createStuckCardSection(React) {
                 key: 'idle',
                 rowRole: 'stuck-interrupt-idle-row',
                 label: '空转拦截',
-                desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。',
+                desc: '拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。',
                 dimmed: !interruptEnabled,
                 checkbox: h('input', {
                     'data-role': 'stuck-interrupt-idle-enabled',
@@ -15885,6 +15891,8 @@ export const INJECTION_TOGGLE_KEYS = Object.freeze([
     'pending-question',
     'milestone-reminder',
     'goal-create-reminder',
+    // ★★ 2026-12-19（方案模块 4）：「待用户决定提醒」—— 与上面 milestone / goal-create 同属插话开关（事件类）。
+    'goal-ask-followup',
 ]);
 
 /**
@@ -15966,12 +15974,17 @@ export const INJECTION_TOGGLE_CARDS = Object.freeze([
             Object.freeze({
                 key: 'milestone-reminder',
                 label: '里程碑更新提醒',
-                hint: '你说某条里程碑已做完、却还没勾选时，提醒你补勾并附证据。关掉只是不再提醒；不会自动勾选。',
+                hint: '里程碑可能完成、或验收被拒/未评审时，提醒你自己核对并补交验收；不会自动勾选，也不会拦你。关掉只是不再提醒。',
             }),
             Object.freeze({
                 key: 'goal-create-reminder',
                 label: '目标创建提醒',
-                hint: '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
+                hint: '这个会话没有正在推进的目标时（目标已暂停 / 已完成 / 等你确认 / 等你拍板也算），每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。',
+            }),
+            Object.freeze({
+                key: 'goal-ask-followup',
+                label: '待用户决定提醒',
+                hint: '模型在最终回复里问你要不要拍板、你一直没回复时，会在自动续跑继续时提醒模型用 goal_ask 把问题挂起；挂起后只需提示你到输入框右上方铃铛查看。关掉只是不再提醒，不会自动回答你，也不拦工具。',
             }),
         ]),
     }),

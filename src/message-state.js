@@ -177,7 +177,18 @@ export const PURE_ACK_TEXTS = Object.freeze([
     '啊', '收到', '收到啦', '明白', '明白了', '知道了', '懂了', '了解', '没问题',
     '对', '对的', '是的', '没错', 'ok', 'okay', 'k', 'yes', 'no', 'y', 'n',
     'thanks', 'thank you', '继续', '继续吧', '稍等', '等等', '不急',
+    // 常见英文纯应答（整句匹配；空格/标点归一后比较）。
+    'got it', 'gotcha', 'i got it', 'sure', 'sure thing', 'alright', 'all right',
+    'sounds good', 'looks good', 'looks fine', 'all good', 'fair enough', 'makes sense',
+    'continue', 'go ahead', 'go on', 'keep going', 'please continue', 'understood',
+    'i see', 'i understand', 'noted', 'cool', 'great', 'nice', 'perfect', 'fine',
+    'very good', 'well done', 'roger', 'copy', 'copy that', 'will do', 'yep', 'yeah',
+    'yup', 'nope', 'nah', 'thanks a lot', 'thank you very much', 'thx', 'ty',
+    'ok thanks', 'okay thanks', 'got it thanks', 'no problem', 'np',
 ]);
+
+/** 纯应答名单的归一形态（去标点/空白、转小写）——与 isPureAck 对输入做的归一同一口径。 */
+const PURE_ACK_NORMALIZED = new Set(PURE_ACK_TEXTS.map((one) => stripPunctuation(one).toLowerCase()));
 
 /**
  * 处理证据 → 账本 `kind` 的映射（施工总纲 §7.2 的 ③④⑤ 三条）。
@@ -299,7 +310,7 @@ export function messageFingerprint(text) {
 export function isPureAck(text) {
     const stripped = stripPunctuation(text).toLowerCase();
     if (stripped.length < 2) return true;
-    return PURE_ACK_TEXTS.includes(stripped);
+    return PURE_ACK_NORMALIZED.has(stripped);
 }
 
 /**

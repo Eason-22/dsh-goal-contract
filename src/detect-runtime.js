@@ -3,7 +3,7 @@
  *
  * ★ 它是什么：
  *   `src/activity.js`（采活动）、`src/message-state.js`（消息生命周期）、
- *   `src/idle-v2.js`（四层空转）都是**纯判定内核** —— 它们自己不往会话里注入、
+ *   `src/idle-v2.js`（空转判定：等待/终态豁免 + 多窗口燃烧率）都是**纯判定内核** —— 它们自己不往会话里注入、
  *   不决定什么时候提示、也不管状态写在哪儿。本文件是**把它们接起来的那一层**：
  *   收事件 → 跑判定 → 按模式决定要不要注入 → 每次判定留一行审计。
  *
@@ -66,25 +66,22 @@
  *   | 本回合**有用户输入**且给出了非空正文    | ✅       |
  *   | 只有正文、**没有**用户输入（自说自话）  | ❌       |
  *   ★ 「有用户输入 + 正文」算推进，是因为那正是消息生命周期的 ① 号证据
- *     （正文回答 ⇒ 已处理）；「没用户输入只有正文」= 自说自话，**不算**推进，
- *     否则层3-③「连续自说自话」永远不会命中。
+ *     （正文回答 ⇒ 已处理）；「没用户输入只有正文」= 自说自话，**不算**推进
+ *     （否则燃烧率少算这一类无推进轮）。
  *   ★★ t84（F2）改了一条：**写类工具不再「一票通过」**。
  *     采集层的 `wrote` 只说「这个工具**能**写东西」（`ops_bash` 也在内），
  *     它**不说明写成了** —— 真机上「连着跑四次同一条失败命令」每一次都算「有推进」
  *     ⇒ 层4 的燃烧率**恒为 0**（层4 等于没接线）。现在写类**落地**才算推进
  *     （= 那次调用成功），与总纲 §8.4「没有新写入 ⇒ 无推进轮」一致。
  *
- * ── 回合 → 多轮（**用户轮分组**，t84 F2）─────────────────────────────────────
- *   `idle-v2` 的层3 是「**同一用户轮内**、按**不同轮次**计」的证据式重复，
- *   而采集层的「一个回合」= **一个用户回合**（同一用户回合的多个模型步共享一个回合号）。
- *   ⇒ 一回合只成一轮的话，真机那「4 次同一失败动作」全挤在一轮里 ⇒ 只能算 1 次
- *     ⇒ 层3/层4 在真机上**永远打不中**（t63 实测：layer 恒为 0、燃烧率恒为 0）。
- *   ⇒ 本层把**一个活动回合拆成多轮**：每个工具调用一轮 + 一轮正文，
- *     同一活动回合拆出来的轮**共用一个 `userTurn`**（用户轮 id）。
- *     用户轮 id 的口径：**有真人用户消息 ⇒ 新开一个**；**没有 ⇒ 沿用上一个**
- *     （宿主自动续跑的那几轮本来就是同一个用户轮的后续）。
- *   ★ `userInput` 在同一活动回合的每一轮上都取同一个值 ——
- *     否则模型在同一个用户回合里连做三件不同的事会被误判成「连续自说自话」。
+ * ── 回合 → 多轮（t84 F2；2026-12-19 起只服务层4 多窗口燃烧率）────────────────
+ *   采集层的「一个回合」= **一个用户回合**（同一用户回合的多个模型步共享一个回合号）。
+ *   ⇒ 一回合只成一轮的话，真机那「4 次同一失败动作」全挤在一轮里 ⇒ 只能算 1 个无推进轮
+ *     ⇒ 层4 的燃烧率在真机上**永远打不中**（t63 实测：燃烧率恒为 0）。
+ *   ⇒ 本层把**一个活动回合拆成多轮**：每个工具调用一轮 + 一轮正文。
+ *   ★ `userTurn` / `userInput` 字段仍保留在 round 形状里（供采集/回放读取）；
+ *     判定内核现在只按推进标记与结果指纹算燃烧率（层3 已于 2026-12-19 删除）。
+ *   ★ `userInput` 在同一活动回合的每一轮上都取同一个值（保持 round 形状口径一致）。
  *
  * ── 打断补记（t84 F3）──────────────────────────────────────────────────────
  *   宿主在「用户打断模型」那条路径上**不发** `agent/turn-stopping`
@@ -93,25 +90,11 @@
  *     ⇒ 按回合结束的口径**补判一次**（审计 + 消息状态 + 提醒都照常出，
  *     审计行标 `interrupted:true`）。补记走的是**同一条判定路径**，不是另写一份判定。
  *
- * ── ★★ t102：层3 的判据**与参照方 OpenHands Stuck Detector 对齐** ────────────
- *   参照方的口径（已核过原文）：
- *     · **动作** = 工具名 + 动作内容 + 思考，**ID/指标不算**
- *       （⇒ 我们的「动作」= 工具名 + args 指纹；args 指纹**键序无关**、
- *         且**忽略 ≥10 位的数字 ID**（时间戳/uuid/hash）—— 与本仓老轮次控制
- *         `src/interrupt.js` 的 `stableArgs` + `normalizeVolatile` 同一把尺）；
- *     · **观察** = 观察内容 + 工具名（⇒ 我们的观察 = 结果的稳定指纹；
- *         工具名已经在「动作」里，配对键里不会出现「同观察不同工具」被误并）；
- *     · **报错** = 错误消息（⇒ 我们的报错签名 = **报错消息**的稳定指纹，
- *       工具名不进签名 —— 配对键里已经有动作，不会跨工具误并）；
- *     · 阈值：**同一动作→同一观察 4 次** / **同一动作→同一报错 3 次**。
- *   ★★ **真机上以「3 次同一报错」为准** —— 4 次同一观察**不可达**：
- *   本地老轮次控制（`src/interrupt.js` 的 `DEFAULT_LOOP_MAX = 3`）在
- *   「最近 3 次**调用参数 + 结果**完全一样」时会把**第 4 次**调用拦下
- *   ⇒ 层3-①「同一动作→同一观察反复 **4** 次」在真机上永远凑不满；
- *   而层3-②「同一动作→同一报错反复 **3** 次」的阈值本来就是 3，前 3 次已经发生，够判。
- *   ★ **不擅自降阈值**：4 次与 3 次都是判定内核（`src/idle-v2.js`）的判据，本单**不动**；
- *     也**不动**老 loop 闸（它拦得对：同样的动作再跑一遍不会有新结果）。
- *     这里只是把「真机上以哪条为准」**如实写下来**。
+ * ── 与强制打断（src/interrupt.js）的分工（2026-12-19 方案模块 3.1）──────────
+ *   空转内核的层3「证据式重复」已整条删除（含硬编码 4/3/3/6 阈值与导出）。
+ *   强制打断的前三项 —— 工具连续同错 / 循环检测 / 文本重复 —— 仍由
+ *   `src/interrupt.js` 独立实现、按用户设置阈值工作，与本层完全无关；
+ *   本层不得读取或改动它们的阈值/配置。
  *
  * ── 审计（`<stateDir>/sentinel/audit.jsonl`，**每次判定一行**）──────────────
  *   行形状（字段名固定，方便离线回放直接读）：
@@ -155,6 +138,10 @@
  *
  * ctx.on('agent/pre-step', async (payload, next) => {
  *     const decision = await next();
+ *     // ★★ t17：若 runtime.willBackfillInterruptedTurn({ ...payload, decision }) === true，
+ *     //   接线层先用与正常收尾同一个 readRunningSubagents 口径/超时/根限制读取，再
+ *     //   await runtime.onUserMessage({ ...payload, decision }, { runningSubagents })；
+ *     //   普通 pre-step 不预读（onUserMessage 本身仍同步返回补记判定或 null）。
  *     runtime.onUserMessage({ ...payload, decision });  // ← 用户消息 + 开回合
  *     // 别的来源要注入 ⇒ **先问门**，返回 false 就不许注入
  *     if (otherText !== '' && runtime.noteInjection(sessionId, 'waiting-human')) {
@@ -187,21 +174,16 @@
  * ★ **顺序硬前提**：`noteInjection` 必须在 `onUserMessage` **之后**问
  *   （否则运行层还认不出当前回合 ⇒ 门会拒 —— 这是故意的，宁可少一条老提醒）。
  *
- * ── 已知口径损失（**如实写在这里，别当成没有**）───────────────────────────
- *   `idle-v2` 的动作/观察指纹是在**原文**上算的（数字归一化成 `#`），
- *   而 `activity.js` 的硬约束是**只留指纹**。本层把指纹编成稳定 token 喂给它，
- *   于是：
- *   · 「同一动作→同一观察」只在**归一化后相同**时命中 —— 「形状相同、数字不同」
- *     （如「共 12 处」vs「共 34 处」）**判不出来**（少判，不误判）。
- *   · 「乒乓」在**参数只有数字不同**时可能算成两种动作（多判的边缘）。
- *   ★★ t101：**「输出逐字相同」这条已经放宽了** —— 归一化**下沉到采集层**
- *     （`activity.js` 的 `stableResultFingerprint` / `stableErrorSignature`：
- *     耗时、临时路径、时间戳、地址、uuid 都在**哈希之前**被归一化掉）⇒
- *     同一条失败命令跑四次（每次的耗时/临时路径/时间戳都不同）**指纹相同**
- *     ⇒ 层3 的「同一动作→同一观察/同一报错反复」在真机上**真的能凑齐**。
- *     ★ 归一化后的文本**不落盘、也不喂回内核**（活动对象里只有指纹；本层喂的是字母 token）。
- *   ⇒ 结论：本层仍偏**保守**（宁可少判，不制造假空转）——
- *     这与本轮重构的目标（消灭假空转）方向一致。
+ * ── 已知口径（**如实写在这里**）────────────────────────────────────────────
+ *   `activity.js` 的硬约束是**只留指纹**；本层把指纹编成稳定 token 放进
+ *   round.calls/results.text 喂给 `idle-v2`。推进口径只依赖：
+ *   · 采集层给的 `advance / newDispatch / newQuestion`（来自 tool.ok / dispatched / questioned）；
+ *   · 结构信号（新里程碑、新写入落地、新派活、向用户提问）；
+ *   · 结果文本里的「新读数 token」（字母 token；工具结果指纹在采集层已稳定化）。
+ *   ★★ t101：稳定化在采集层已经做了（`activity.js` 的 `stableResultFingerprint` /
+ *     `stableErrorSignature`：耗时、临时路径、时间戳、地址、uuid 在哈希前归一化）。
+ *     归一化后的文本不落盘、也不喂回内核。
+ *   ⇒ 结论：本层仍偏**保守**（宁可少判，不制造假空转）。
  */
 
 import fs from 'node:fs';
@@ -216,17 +198,16 @@ import {
     turnIdOfPayload,
 } from './activity.js';
 import { createMessageStateStore } from './message-state.js';
-import { createIdleV2State, detectIdleV2, idleV2WindowAdvance, IDLE_V2_VERDICT_WAITING } from './idle-v2.js';
+import { createIdleV2State, detectIdleV2 } from './idle-v2.js';
 // ★★ t12：stop 分支要用**老口径**的两个现成事实（不新造阈值）：
 //   · `IDLE_ACTION_STOP` —— 老节奏 `decideIdleAction` 的四种动作之一（'stop'）；
 //   · `IDLE_STOP_MESSAGE` —— 老路径**同一句**暂停提示（不另写一句文案）。
-// ★★ 2026-12-15：第 2 轮固定注入的 ask 卡提示 —— 文案与「该不该给」的判据都在 idle-guard.js
-//   （**唯一出处**；这里只负责把本模式的「连续无进展轮数」喂给它）。
+// ★★ 2026-12-19（方案模块 3.3）：goal_ask 卡提示的整套旁路已删除（文案/状态/
+//   不推进回合数入口都移出空转）；这里只把 idle verdict 交给 decideIdleAction。
 import {
     decideIdleAction,
     IDLE_ACTION_STOP,
     IDLE_STOP_MESSAGE,
-    IDLE_ASK_CARD_ROUND,
 } from './idle-guard.js';
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -341,20 +322,20 @@ export function migrateDetectConfig(stateDir, { logger = console } = {}) {
 }
 
 /**
- * 把指纹编成「只有字母」的稳定 token —— 给 `idle-v2` 当比较键用。
+ * 把指纹编成「只有字母」的稳定 token —— 给 `idle-v2` 当结果文本/读数 token 的来源。
  *
  * ★ 为什么要编而不是直接塞指纹：
- *   `idle-v2` 会在比较键上做「数字归一化」（`\d+` → `#`）。直接塞哈希的话，
- *   两个**不同**的哈希可能因为归一化撞成同一个键 ⇒ 假的「同一动作→同一观察」。
+ *   结果文本会被 `idle-v2` 的读数分词（`idleV2ReadingTokens`）按「≥2 位数字 / 文件路径 /
+ *   标识符 / 哈希」抽 token；直接塞哈希可能因字符形状被误当作路径/哈希。
  *   这里把每个字符编成**两个字母**（26×26 = 676 ≥ ASCII 码）⇒
  *   ① 编码**对 ASCII 指纹是单射的**（不同指纹不会撞）；② 结果里**没有数字**
- *   ⇒ 归一化不会碰它。
+ *   ⇒ 读 token 口径不受哈希内容干扰。
  *
  * ★ **「单射」的适用范围（t54 复审 F6，别当成无条件成立）**：
  *   编码是 `charCode % 676` ⇒ **码点相差 676 的倍数的两个字符会撞**
  *   （例：`一` 与 `傤` 编码相同）。活动指纹全部是 ASCII
  *   （`activity.js` 生成的是 `u-`/`h-`/`a-`/`r-` 开头的十六进制串）⇒ 实际不受影响。
- *   非 ASCII 输入撞出来的后果是「把两个不同动作看成同一个」⇒ 假空转，
+ *   非 ASCII 输入撞出来的后果是「两个不同结果被看成同一读数」⇒ 少算一次新读数，
  *   方向与本轮目标一致（宁可少判，不制造假空转），但**不构成单射**。
  *
  * @param {unknown} value 任意值（一般是 `activity.js` 的指纹串）。
@@ -377,35 +358,24 @@ export function encodeFingerprintToken(value) {
  * ★ 这一步是本层的**适配器**：`activity.js` 的回合对象与 `idle-v2` 期望的 round
  *   形状不是一回事（前者是「指纹 + 计数」，后者要 `calls`/`results`/`text`）。
  *
- * ── ★★★ t84（F2）：**一个活动回合拆成多轮**（同一用户轮内的多个模型步）──────
+ * ── ★★★ t84（F2）：**一个活动回合拆成多轮**（服务层4 多窗口燃烧率）──────────
  *   真机实测（t63）发现的接线缺口：
  *     ① `activity.js` 的「一个回合」= **一个用户回合**（同一用户回合的多个模型步
  *        共享同一个回合号 ⇒ 采集层只留一份）；
- *     ② 而 `idle-v2` 的层3 判据是「**同一用户轮内**、按**不同轮次**计：
- *        同一动作→同一观察 4 次 / 同一动作→同一报错 3 次」——
- *        **一轮只算一次**（`idleV2RepeatEvidence` 内部按轮去重）。
- *     ⇒ 以前「一回合 = 一轮」⇒ 真机那 4 次失败调用**全挤在一轮里** ⇒ 只能算 1 次
- *        ⇒ 层3 在真机上**永远打不中**；层4 的燃烧率也恒为 0（每轮都算「有推进」）。
- *   ⇒ 现在：**一个活动回合 → 每个工具调用一轮 + 一轮正文**，
- *     同一活动回合的这些轮**共享同一个 `userTurn`（用户轮 id）** ⇒ 层3 的分组窗口
- *     真正成立（4 次同一失败动作 = 同一用户轮内的 4 轮 ⇒ 命中层3）。
+ *     ② 层4 的燃烧率按「轮」统计无推进轮占比（长窗 8 轮、短窗 1 轮）。
+ *     ⇒ 以前「一回合 = 一轮」⇒ 真机上一次回合里的多次失败调用**全挤在一轮里**
+ *        ⇒ 只能算 1 个无推进轮 ⇒ 层4 的燃烧率恒为 0（每轮都算「有推进」）。
+ *   ⇒ 现在：**一个活动回合 → 每个工具调用一轮 + 一轮正文**（无正文时不额外造轮）。
+ *   ★ 层3 已于 2026-12-19 整条删除；`userTurn` / `userInput` 字段仍保留在 round 形状里，
+ *     但判定内核现在只使用推进标记与结果指纹（不再按用户轮分组做重复统计）。
  *
  * ── `userTurn`（用户轮 id）怎么算 ──────────────────────────────────────────
  *   · **这一回合有真人用户消息** ⇒ 开一个**新的**用户轮（id = 活动回合的 turnId）。
- *   · **这一回合没有真人用户消息**（宿主自动续跑 / 自说自话）⇒ **沿用上一个用户轮**
- *     （它本来就是同一个用户轮的后续 —— 用户只说了一次，模型自己接着干）。
- *   ⇒ 这条口径与 `idle-v2` 自己的兜底口径（「`userInput:true` 另起一组，
- *     否则沿用上一组」）**逐条一致**，但这里**显式**写出来 ——
- *     因为拆成多轮之后，兜底口径会按**轮**算（拆出来的第 2 轮起就没有 userInput 了）
- *     ⇒ 必须显式给每轮同一个 `userTurn`，分组才不会散。
+ *   · **这一回合没有真人用户消息**（宿主自动续跑 / 自说自话）⇒ **沿用上一个用户轮**。
  *
  * ── `userInput` 为什么每一轮都填同一个值 ──────────────────────────────────
- *   层3-③「连续自说自话」的口径是「**这一轮没有用户输入**且没有实质推进」。
- *   一个用户回合里的第 2、3 轮（工具步）**也是**在回应用户那句话 ——
- *   若把它们标成「没有用户输入」，模型在同一个用户回合里连做三件不同的事
- *   就会被误判成「自说自话」⇒ 假空转。
- *   ⇒ **只要这个活动回合有真人用户消息，它拆出来的每一轮都标 `userInput:true`**；
- *     自说自话只可能出现在**整个活动回合都没有真人消息**的那些轮上（自动续跑轮）。
+ *   `userInput` 在同一活动回合的每一轮上都取同一个值（保持 round 形状口径一致，
+ *   `activity` 采集层/回放仍可读取）。
  *
  * @param {object[]} turns `collector.listTurns(sessionId)` 的结果。
  * @returns {object[]} `idle-v2` 的 round 列表。
@@ -444,11 +414,9 @@ export function buildIdleV2Rounds(turns) {
                 results.push({
                     callId,
                     // ★★ t101：喂的是采集层算好的**稳定指纹**（耗时/临时路径/时间戳
-                    //   在**哈希之前**就归一化掉了）—— 同一条失败命令跑四次，喂进去的是同一个键
-                    //   ⇒ 层3 的「同一动作→同一观察/同一报错反复」真机上才凑得齐。
-                    // ★★ t102：**失败的那次喂「报错签名」**（不是结果指纹）——
-                    //   层3-②「同一动作 → **同一报错**」比的就是它（阈值 3 次）。
-                    //   成功的那次喂结果指纹（层3-①「同一观察」比它）。
+                    //   在**哈希之前**就归一化掉了）—— 同一条命令重复跑，喂进去的是同一个键
+                    //   ⇒ 层4 的「新读数」不会因为易变内容反复算成推进。
+                    // ★★ t102：失败的那次喂「报错签名」（不是结果指纹），成功的那次喂结果指纹。
                     //   ★ 喂进去的是**字母 token**（不是原文）：原文一个字都不出采集层。
                     text: encodeFingerprintToken(failed
                         ? (tool.errorSignature || tool.resultFingerprint || '')
@@ -465,7 +433,7 @@ export function buildIdleV2Rounds(turns) {
             out.push({
                 turn: turnNo,
                 at: toolAt,
-                // ★ 用户轮 id（层3 的分组键）：同一活动回合的这些轮共用一个。
+                // ★ 用户轮 id（round 形状字段；同一活动回合的这些轮共用一个）。
                 userTurn,
                 userInput,
                 text: '',
@@ -507,50 +475,6 @@ export function buildIdleV2Rounds(turns) {
         }
     }
     return out;
-}
-
-/**
- * 「连续没有推进的**回合**数」—— 末尾连续几个回合**整回合都没有推进**。
- *
- * ★ 口径（**回合级**）：
- *   · 一个回合（一次用户回合 = 宿主的一次 turn）里**只要有任何一个**子轮推进了，
- *     这回合就算「有推进」；
- *   · 一个回合里**一个子轮都没推进** ⇒ 这回合算「没推进」；
- *   · 数**末尾连续几个**这样的回合。
- * ★ 为什么必须是回合级（2026-12-15 t5 修）：设置页写的是「第2轮」，
- *   若数**子轮**（idle-v2 把一个回合拆成「每个工具调用一轮 + 一轮正文」），
- *   同一个「第2轮」就跟设置页那句话对不上（一个回合里连着两次失败调用
- *   就会数成 2 轮）⇒ 用户看到的「第2轮」和实际触发点对不上。
- * ★ 推进标记的**口径**仍然用判定内核自己的（`idleV2WindowAdvance`：没有新里程碑、
- *   没有新写入、没有新派活、没有新读数）—— 这里只把它**升到回合级**。
- *
- * @param {Array<object>} turns `collector.listTurns(sessionId)` 的结果（**按时间正序**）。
- * @param {object} [options] 判定内核的选项（与 `detectIdleV2` 同一份）。
- * @returns {number} 末尾连续「整回合都没推进」的回合数（0 = 上一回合有推进）。
- */
-export function idleNoAdvanceTurnStreak(turns = [], options = {}) {
-    const list = Array.isArray(turns) ? turns : [];
-    if (list.length === 0) return 0;
-    // ① 逐子轮的推进标记（口径 = 内核的 `idleV2WindowAdvance`，整段一起算，
-    //    这样「新读数」那套跨回合的去重口径与内核完全一致）。
-    const allRounds = buildIdleV2Rounds(list);
-    const marks = idleV2WindowAdvance(allRounds, options);
-    // ② 把子轮按回合切开（`buildIdleV2Rounds` 是**逐回合**吐子轮的，
-    //    每个回合贡献的子轮数 = 单独跑一遍那个回合得到的条数）。
-    let index = 0;
-    const turnAdvance = list.map((turn) => {
-        const count = buildIdleV2Rounds([turn]).length;
-        const own = marks.slice(index, index + count);
-        index += count;
-        return own.some((one) => one?.advance === true);
-    });
-    // ③ 数末尾连续几个「整回合都没推进」的回合。
-    let streak = 0;
-    for (let i = turnAdvance.length - 1; i >= 0; i -= 1) {
-        if (turnAdvance[i] === true) break;
-        streak += 1;
-    }
-    return streak;
 }
 
 /**
@@ -722,15 +646,6 @@ export function createDetectRuntime({
     /** @type {Map<string, object>} sessionId → idle-v2 的判定状态。 */
     const idleStates = new Map();    /** @type {Map<string, object>} sessionId → 老节奏（decideIdleAction）的策略状态。 */
     const policyStates = new Map();
-    /**
-     * sessionId → 「第 2 轮固定 ask 卡提示**本段给过了**」的标记。
-     *
-     * ★ 为什么不放策略状态里：策略状态在「不是空转」那一轮会被清零
-     *   （`decideIdleAction` 的既有语义：提示计数归零）⇒ 放不住「本段给过了」这个标记。
-     * ★ 「本段」= 一串**连续无推进**的轮次；中间一有推进 ⇒ 标记清掉 ⇒ 下一段重新给一次。
-     * @type {Map<string, boolean>}
-     */
-    const askCardGivenStates = new Map();
     /** @type {Map<string, {source: string, turnId: string, at: number}>} 注入门：会话 → 本回合的注入归属。 */
     const injectOwners = new Map();
     /**
@@ -991,10 +906,17 @@ export function createDetectRuntime({
      *   ★ 补记时**账本增量取空**：那一轮的增量从来没算过（增量是按回合结算时算的），
      *     拿上一轮的增量来判就是**拿别的回合的证据判这一轮** ⇒ 宁可少一条证据。
      *
+     * ★★ t17：补记回合与正常收尾回合使**同一份**「正在运行的子代理数」——
+     *   接线层在确实要补记时（先问 `api.willBackfillInterruptedTurn`）用与正常收尾
+     *   同一个 `readRunningSubagents` 口径/超时/树根限制读取，再通过 `context.runningSubagents`
+     *   传进来；本函数原样转交给 `api.onTurnEnd` 的 `interrupted: true` 上下文。
+     *   不传 / 读不到 / 超时 ⇒ `undefined`/`null` ⇒ 由 onTurnEnd 归 0（不冒充等待；旧行为不变）。
+     *
      * @param {any} payload 宿主事件负载（pre-step）。
+     * @param {{runningSubagents?: number|null}} [context] 补记回合的上下文（可选）。
      * @returns {object|null} 补记的判定结果（没补记给 null）。
      */
-    function backfillInterruptedTurn(payload) {
+    function backfillInterruptedTurn(payload, context = {}) {
         try {
             const sessionId = sessionIdOfPayload(payload);
             if (sessionId === '') return null;
@@ -1003,7 +925,12 @@ export function createDetectRuntime({
             if (!willStartNewTurn(payload, sessionId, pending)) return null;
             pendingTurns.delete(sessionId);
             // ★ 按回合结束的口径补判那一轮（`turnId` 指名要补哪一轮）。
-            return api.onTurnEnd({ sessionId, turnId: pending.turnId }, { interrupted: true });
+            // ★★ t17：runningSubagents 随 context 传给 onTurnEnd 的空转判定（层1 等待态唯一来源）；
+            //   缺省 undefined ⇒ 与旧行为一致（按 0 处理、不冒充等待）。
+            return api.onTurnEnd({ sessionId, turnId: pending.turnId }, {
+                interrupted: true,
+                runningSubagents: context?.runningSubagents,
+            });
         } catch (err) {
      // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('打断补记失败（忽略，不影响这一轮）：' + String(err?.message ?? err));
@@ -1049,18 +976,49 @@ export function createDetectRuntime({
         // ── 事件入口（接线层按宿主事件调）──────────────────────────────
 
         /**
+         * ★★ t17：这次 `onUserMessage(payload)` 会不会补记上一轮（被打断的那一轮）？
+         *
+         * 接线层在 pre-step 里**先问这一句**：只有返回 true 才按需读取运行中子代理数
+         * （见 {@link readRunningSubagents} 的同一口径/超时），普通 pre-step 不做无谓查询。
+         * 纯只读：不改 pendingTurns、不开新回合、不消费任何状态。
+         *
+         * @param {any} payload 宿主事件负载（pre-step）。
+         * @returns {boolean} true = 这一次 onUserMessage 会触发补记。
+         */
+        willBackfillInterruptedTurn(payload) {
+            try {
+                const sessionId = sessionIdOfPayload(payload);
+                if (sessionId === '') return false;
+                const pending = pendingTurns.get(sessionId);
+                if (!pending) return false;
+                return willStartNewTurn(payload, sessionId, pending);
+            } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
+                return false;
+            }
+        },
+
+        /**
          * 用户消息进来（`agent/pre-step` 之后）。
          *
          * ★ t84 F3：**先补记上一轮**（被打断的那一轮），再开新回合 ——
          *   顺序不能反：补记要拿上一轮的用户原话（采集层在开新回合时会把原话清掉）。
+         * ★★ t17：可选第二参数 `context` 只在**确实补记**时转交给 `onTurnEnd`：
+         *   `{ runningSubagents?: number|null }` —— 接线层（src/index.js 的 pre-step）先用
+         *   {@link api.willBackfillInterruptedTurn} 判断会不会补记，会补记才用与正常收尾
+         *   **同一个** `readRunningSubagents` 口径/超时/树根限制读取，再把 running 数传进来，
+         *   使补记回合同样命中空转层1 等待态（子代理活跃时不判空转、不提示、不拦截）。
+         *   不传 context 的旧调用（测试 / 回放 / 脚本）完全向后兼容：runningSubagents 缺失
+         *   ⇒ onTurnEnd 按 0 处理（不冒充等待）。本方法仍**同步**返回补记判定结果或 null。
          *
          * @param {any} payload 宿主事件负载。
+         * @param {{runningSubagents?: number|null}} [context] 补记上下文（可选）。
          * @returns {object|null} 补记的判定结果（这一轮没补记就给 null）。
          */
-        onUserMessage(payload) {
+        onUserMessage(payload, context = {}) {
             let backfilled = null;
             try {
-                backfilled = backfillInterruptedTurn(payload);
+                backfilled = backfillInterruptedTurn(payload, context);
             } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('打断补记失败（忽略）：' + String(error?.message ?? error));
@@ -1120,7 +1078,9 @@ export function createDetectRuntime({
          *   用户把模型打断了，宿主没发 turn-stopping ⇒ 下一回合开始前补判）。
          *
          * @param {any} payload 宿主事件负载。
-         * @param {{pendingQuestions?: any, pendingTasks?: any, interrupted?: boolean}} [context] 本回合的上下文。
+         * @param {{pendingQuestions?: any, pendingTasks?: any, interrupted?: boolean, runningSubagents?: number|null}} [context] 本回合的上下文
+         *   （`runningSubagents` = 接线层用 `readRunningSubagents` 读到的运行中子代理数；
+         *   正常收尾与 t17 的打断补记都经这里传入，是空转层1 等待态唯一来源）。
          * @returns {object} 判定结果（形状见文件头）。
          */
         onTurnEnd(payload, context = {}) {
@@ -1156,7 +1116,7 @@ export function createDetectRuntime({
                 });
                 const reminderText = String(settled?.reminder?.text ?? '');
 
-                // ② 四层空转（判定内核 B）—— 只取 verdict，节奏交给老 decideIdleAction
+                // ② 空转判定（判定内核 B）—— 只取 verdict，节奏交给 decideIdleAction
                 const turns = collector.listTurns(sessionId);
                 const rounds = buildIdleV2Rounds(turns);
                 const idleState = idleStates.get(sessionId) ?? createIdleV2State();
@@ -1180,46 +1140,12 @@ export function createDetectRuntime({
                 });
                 if (idleVerdict?.state) idleStates.set(sessionId, idleVerdict.state);
 
-                // ★★ 2026-12-15：**第 2 轮固定注入的 ask 卡提示**（加出来的一条，不改别的）。
-                //   「轮」的口径 = **连续没推进的回合数**（**回合级**：一个回合里一个子轮都没推进
-                //   才算这回合没推进）—— 与设置页「第2轮」这句话是同一件事。
-                //   见 {@link idleNoAdvanceTurnStreak}。
-                //   ★ **独立于档位**：不论用户选哪一档（含「不拦截」那一档）都给一次。
-                //   ★ 本段（这一串连续没推进的回合）只给一次；一有推进 ⇒ 标记清掉 ⇒ 下一段重新给。
-                const noProgressRounds = idleNoAdvanceTurnStreak(
-                    turns,
-                    idleOptions ?? undefined,
-                );
-                // ★★ t10：「本段给过了」这个标记的**清零**跟着**段**走 —— 而那条提示有**两条尺子**：
-                //   ① 「连续第 2 次判空转」（现有提示那把尺子 ⇒ 段 = 一串连续判空转的回合）；
-                //   ② 「连续没进展回合数 ≥ 2」（本层算的那把尺子 ⇒ 段 = 一串连续没推进的回合）。
-                //   ★ **两条尺子都断了**才清（否则会重复给 / 该清不清）：
-                //     · ① 断了 = 这一轮判的不是空转；
-                //     · ② 断了 = 连续没推进回合数 < 2（这一串已经断了或从没到过 2）。
-                //   ★ 只在①断了就清 ⇒ ②还活着 ⇒ 同一串里会重复给（这是 t5 之前的坑）。
-                let askCardGiven = askCardGivenStates.get(sessionId) === true;
-                const idleSegmentBroke = idleVerdict.idle !== true;
-                const noProgressSegmentBroke = noProgressRounds < IDLE_ASK_CARD_ROUND;
-                if (idleSegmentBroke && noProgressSegmentBroke) {
-                    askCardGivenStates.delete(sessionId);
-                    askCardGiven = false;
-                }
-                // ★★ t13（G-A）：**等待态（waiting）⇒ 那条固定提示一律不给、也不消耗额度**。
-                //   · 等待态自己的语义就是「不判空转、**不提示、不拦截**」（idle-v2 层1 的 reason 原文）。
-                //   · 以前等待期照样会算出那句 ask 卡提示并注入（还被记成「给过了」）
-                //     ⇒ 等真正空转起来时额度已经被吃掉 ⇒ 那句永远送不出去。
-                //   · 现在：等待期**不产、不注、不记** ⇒ 等待结束后的真正空转段仍能拿到那句。
-                const waitingVerdict = String(idleVerdict?.verdict ?? '') === IDLE_V2_VERDICT_WAITING;
-                if (waitingVerdict) {
-                    askCardGivenStates.delete(sessionId);
-                    askCardGiven = false;
-                }
-                // ★ 用户把模型打断了（这一轮是**补记**）⇒ **不给**那条固定提示：
-                //   那一轮不是「模型自己在原地转」，而是**人**把它叫停的；
-                //   而且补记这一轮本来就可能带「用户那句话没处理」的提醒 ⇒ 不叠第二句。
-                const askCardAllowed = interrupted !== true;
+                // ★★ 2026-12-19（方案模块 3.3）：goal_ask 卡提示整套已移出空转
+                //   （文案 / 状态 / 不推进回合数的旁路均已删除）。
+                //   普通空转提示/升级/停止、等待态/终态豁免照旧：等待态/终态 verdict.idle=false
+                //   ⇒ decideIdleAction 返回 continue 并清零策略状态（不提示、不拦截）。
 
-                // ③ 节奏：老 decideIdleAction + 用户现有 idle-rhythm.json（不传 rhythm 就是用用户的）
+                // ③ 节奏：decideIdleAction + 用户现有 idle-rhythm.json（不传 rhythm 就是用用户的）
                 const policyInput = { verdict: idleVerdict, state: policyStates.get(sessionId) ?? null };
                 if (rhythm !== undefined) policyInput.rhythm = rhythm;
                 if (idleEnabled !== undefined) policyInput.enabled = idleEnabled;
@@ -1227,35 +1153,12 @@ export function createDetectRuntime({
                 //   否则这个旋钮在默认模式（active）下就失灵了（同一个决定只留一条路：
                 //   「用户关掉拦截」在两种模式下必须是同一个意思）。
                 if (stopEnabled !== undefined) policyInput.stopEnabled = stopEnabled;
-                // ★★ 2026-12-15：把「第 2 轮固定 ask 卡提示」要用的两样喂给策略层
-                //   （连续无推进轮数 + 本段给没给过）—— **判据与文案都在 idle-guard.js**。
-                //   ★ 补记（用户打断）那一轮 ⇒ 传 0 ⇒ 策略层不给那条提示（见上面那段注释）。
-                policyInput.noProgressRounds = interrupted ? 0 : noProgressRounds;
-                policyInput.askCardGiven = askCardGiven;
-                // ★★ t13（G-A）：等待态 ⇒ 不给那条提示（连策略层那一层都不让它算）。
-                policyInput.askCardAllowed = askCardAllowed && !waitingVerdict;
                 const policy = decideIdleAction(policyInput);
                 if (policy?.state) policyStates.set(sessionId, policy.state);
-                // ★★ 注入哪一条：**现有提示优先**（hint / escalate 的文案一个字都不许变），
-                //   这一轮没有别的可说时，才给那条固定的 ask 卡提示。
-                //   ★ 两句**不会在同一轮撞车**：四个档位的 detectFrom 都 ≥ 3
-                //     ⇒ 第 2 回合现有提示还没开始给（见 IDLE_ASK_CARD_ROUND 的注释）。
-                // ★★ t10：到期判据 = **与现有提示同一把尺子**（连续第 2 次判空转 ⇒ 到期）
-                //   + 「连续没进展回合数 ≥ 2」那条并列条件（老路径用的就是它 ⇒ 不回归）。
-                // ★★ t13（G-A）：等待态 ⇒ 那句固定提示**不产也不注**（等其它层判）。
-                const askCardText = waitingVerdict ? '' : String(policy?.askCardText ?? '');
+                // ★★ 注入文本：只有 hint / escalate 产出提示正文（第1次/第2次/升级原文不变）；
+                //   stop 那一轮不注入提示（暂停提示由接线层 handleSentinelIdleStop 处理）。
                 const isHintText = policy?.action === 'hint' || policy?.action === 'escalate';
-                // ★★ t8：到期的那一回合**与现有提示共用同一个注入槽位** ——
-                //   现有提示的原文**一字不改**（放前面），ask 卡提示**接在后面** ⇒ 两句都送达模型。
-                //   ★ 以前是「现有提示优先、ask 卡提示让路」⇒ 它会被顺延，甚至在拦截那一回合
-                //     被暂停提示顶掉（那句就被白白消耗掉了）⇒ 现在不消耗了。
-                //   ★ **拦截那一回合不带它**（暂停提示优先）⇒ 「给过了」的标记不会被吃掉
-                //     ⇒ 同一段的后续轮次仍能补上那句。
-                const idleText = isHintText
-                    ? (askCardText !== ''
-                        ? String(policy.hintText ?? '') + '\n' + askCardText
-                        : String(policy.hintText ?? ''))
-                    : (policy?.action === IDLE_ACTION_STOP ? '' : askCardText);
+                const idleText = isHintText ? String(policy?.hintText ?? '') : '';
                 // ★★ t12：**stop 分支**（总纲 §8.4 的四个条件）。
                 //   判据**一个字都没新造**：还是老 `decideIdleAction` 那四个条件
                 //   （stopMode ∧ hintsUsed≥上限 ∧ confirmed ∧ evidence），
@@ -1285,18 +1188,6 @@ export function createDetectRuntime({
                 //   审计分不出「这一回合到底是谁在提醒」（总纲 §9 影子模式差异清单靠它）。
                 const messageInjected = injected && reminderText !== '';
                 const idleInjected = injected && reminderText === '' && idleText !== '';
-
-                // ★★ t5/t8：「本段给过了」这个标记**只在真的注入时**才置位。
-                //   以前是「该给就记上」（不等注入）⇒ 那一轮如果槽位被占
-                //   （消息提醒先到），这条固定提示就**永远丢了**：
-                //   标记已经记了 ⇒ 同一段的后续轮次不会再给。
-                //   ⇒ 现在：**真的把那句注入出去了**才记；没注入就**不记**
-                //     ⇒ 同一段的后续轮次仍能补上那条固定提示。
-                //   ★ t8：现在那句可以**跟现有提示同一条**送出去（见上面 idleText 的拼法）⇒
-                //     「送出去了」的判据 = 注入文本里含那句原文。
-                if (askCardText !== '' && idleInjected && idleText.includes(askCardText)) {
-                    askCardGivenStates.set(sessionId, true);
-                }
 
                 // ⑤ 审计：一次回合两行（消息 + 空转）
                 const messageEvidence = [];
@@ -1359,13 +1250,11 @@ export function createDetectRuntime({
                     idle: {
                         verdict: idleVerdict,
                         action: policy?.action ?? DETECT_ACTION_NONE,
-                        // ★ `hintText` = **现有那三条提示**（第1次/第2次/升级）——
-                        //   语义与改之前逐字一致（这里只放策略层给的提示，不放固定那条）。
+                        // ★ `hintText` = **那三条提示**（第1次/第2次/升级）——
+                        //   语义与改之前逐字一致（只放策略层给的提示）。
                         hintText: (policy?.action === 'hint' || policy?.action === 'escalate')
                             ? String(policy.hintText ?? '')
                             : '',
-                        // ★★ 2026-12-15：那条**第 2 轮固定注入**的 ask 卡提示（单独一个字段）。
-                        askCardText: String(policy?.askCardText ?? ''),
                         // ★★ t12：**stop 分支的事实**（接线层据此 disarm 原生目标）。
                         //   · `stop`     —— 四个条件全中（判据见 `policy.conditions`）；
                         //   · `stopText` —— 老路径**同一句**暂停提示（不另写文案）；

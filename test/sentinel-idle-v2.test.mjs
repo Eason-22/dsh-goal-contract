@@ -1,8 +1,11 @@
 /**
- * 四层空转判定（施工总纲 §8）—— 单测。
+ * 空转判定（施工总纲 §8；2026-12-19 方案模块 3.1 删除层3）—— 单测。
  *
- * ★ 覆盖：层1 等待态（t28 起**只认 runningSubagents**：无时间窗、无等待预算）、层2 终态、层3 四种重复模式、
+ * ★ 覆盖：层1 等待态（t28 起**只认 runningSubagents**：无时间窗、无等待预算）、层2 终态、
  *   层4 双窗+迟滞+提示上限+停止四条件，以及总纲 §8.5 明确**不再使用**的三条口径。
+ * ★★ 2026-12-19：**层3 证据式重复（4/3/3/6）已整条删除** —— 同样的动作重复 / 同错重复 /
+ *   自说自话 / 乒乓不再单独使 verdict.idle=true；只有层4 多窗口燃烧率达到阈值才 idle
+ *   （等待/终态仍豁免）。下面的「层3 已删除」用例钉死这一点。
  * ★ 判定内核是纯函数：不读盘、不调模型、不看时钟 ⇒ 同输入必然同输出。
  */
 
@@ -42,35 +45,6 @@ function mkCallRound(name, args, resultText, extra = {}) {
     });
 }
 
-/** 同一动作 → 同一观察（数字归一化后相同），但每轮都有新读数 ⇒ 有推进、不触发自说自话。 */
-const OBS_TEXTS = [
-    '共 12 处命中：src/a.js',
-    '共 34 处命中：src/a.js',
-    '共 56 处命中：src/a.js',
-    '共 78 处命中：src/a.js',
-];
-function obsRound(i, extra = {}) {
-    return mkCallRound('ops_grep', { pattern: 'foo' }, OBS_TEXTS[i % OBS_TEXTS.length], extra);
-}
-
-/** 同一动作 → 同一报错。 */
-const ERR_TEXTS = [
-    '[exit code: 1] 构建失败：12 个文件',
-    '[exit code: 1] 构建失败：34 个文件',
-    '[exit code: 1] 构建失败：56 个文件',
-];
-function errRound(i, extra = {}) {
-    return mkCallRound('ops_bash', { command: 'npm test' }, ERR_TEXTS[i % ERR_TEXTS.length], { isError: true, ...extra });
-}
-
-/** 两种动作乒乓：动作在 A/B 之间来回，观察各不相同（免得撞上「同一观察」那条）。 */
-const PING_WORDS = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf'];
-function pingRound(i, extra = {}) {
-    const name = i % 2 === 0 ? 'ops_grep' : 'ops_bash';
-    const args = i % 2 === 0 ? { pattern: 'foo' } : { command: 'ls' };
-    return mkCallRound(name, args, '读数 ' + (10 + i * 7) + ' 条 ' + PING_WORDS[i % PING_WORDS.length], extra);
-}
-
 /** 真写了一个文件（落盘 ⇒ 算推进）。 */
 function writeRound(i, extra = {}) {
     return mkCallRound('write', { file_path: 'src/f' + i + '.js' }, '写入完成', extra);
@@ -97,12 +71,7 @@ function runPolicy(verdict, { stopEnabled = true } = {}) {
 
 // ── 层1：等待态 ───────────────────────────────────────────────────────────
 
-test('★★ R10-F2（判别力）：推进标记与层3 的跳过集合**用同一份判定** ⇒ `*_subagent` 那类工具也算派活（有推进）', () => {
-    // ★ 病根（t36 复审）：以前「推进标记」（idleV2WindowAdvance）只认派活后缀表 + 宿主那个 `subagent`，
-    //   而层3 的跳过集合（idleV2ActionPairs）**多认**了一个 `*_subagent` 后缀
-    //   ⇒ 这一类工具**被层3 跳过**（不算重复动作）却**不算推进**
-    //   ⇒ 反复调用它反而撞上第三条证据「连续自说自话」⇒ 误判空转（假空转）。
-    // ★ 修法：两份判定合到同一处（派活类工具**既算推进、也不进层3 重复证据**）。
+test('★ R10-F2（推进口径不变）：`*_subagent` 那类工具也算派活（有推进）；重复调用不会判空转', () => {
     const rounds = [];
     for (let i = 0; i < 4; i += 1) {
         rounds.push(mkCallRound('defer_execute_subagent', { name: 'x' }, '已派活', { turn: i + 1 }));
@@ -110,14 +79,10 @@ test('★★ R10-F2（判别力）：推进标记与层3 的跳过集合**用同
     const advance = idleV2.idleV2WindowAdvance(rounds);
     assert.equal(advance.length, 4, '★ 四轮');
     for (const one of advance) {
-        assert.equal(one.advance, true, '★★ 派活类工具必须算推进（与层3 的跳过集合同一份判定）：' + JSON.stringify(advance));
+        assert.equal(one.advance, true, '★★ 派活类工具必须算推进：' + JSON.stringify(advance));
     }
-    const repeat = idleV2.idleV2RepeatEvidence(rounds, advance);
-    assert.equal(
-        repeat.hits.length,
-        0,
-        '★★ 不许命中层3 的任何证据（含「连续自说自话」）：' + JSON.stringify(repeat.evidence),
-    );
+    const v = idleV2.detectIdleV2({ now: NOW, rounds });
+    assert.notEqual(v.verdict, 'idle', '★ 重复派活每轮都算推进 ⇒ 不判空转');
 });
 
 test('层1-a（t28 判别力）：刚调过派活类工具、但宿主接口没人 running ⇒ 不算等待（不再拿工具调用记录猜）', () => {
@@ -254,82 +219,67 @@ test('层2-d（t28 判别力）：传入未终态的团队任务也不影响 —
     assert.equal(v.idle, false);
 });
 
-// ── 层3：证据式重复（只在同一用户轮内统计）─────────────────────────────────
+// ── 层3 已删除：重复不再单独判空转（只有层4 多窗口燃烧率达到阈值才 idle）──────────
 
-test('层3-①：同一动作→同一观察 4 次命中、3 次不命中', () => {
-    const hit = idleV2.detectIdleV2({ now: NOW, rounds: [obsRound(0), obsRound(1), obsRound(2), obsRound(3)] });
-    assert.equal(hit.verdict, 'idle');
-    assert.equal(hit.layer, 3);
-    assert.equal(hit.confirmed, true);
-    assert.equal(hit.hasEvidence, true);
-    assert.ok(hit.evidence.some((e) => e.includes('同一动作→同一观察')));
-
-    const miss = idleV2.detectIdleV2({ now: NOW, rounds: [obsRound(0), obsRound(1), obsRound(2)] });
-    assert.notEqual(miss.verdict, 'idle', '3 次不够阈值 4');
+test('★★★ 层3 已删除：硬编码阈值/导出/分支全部不存在', () => {
+    for (const name of [
+        'IDLE_V2_REPEAT_OBSERVATION_MIN', 'IDLE_V2_REPEAT_ERROR_MIN',
+        'IDLE_V2_SELF_TALK_MIN', 'IDLE_V2_PING_PONG_MIN',
+        'IDLE_V2_LAYER_REPEAT',
+        'idleV2RepeatEvidence', 'idleV2CallSignature', 'idleV2RoundActionSignature',
+        'idleV2PingPongSwitches', 'idleV2UserTurnGroups',
+    ]) {
+        assert.equal(Object.prototype.hasOwnProperty.call(idleV2, name), false, '★ 层3 的名字/导出必须一并删除：' + name);
+    }
+    const src = readFileSync(new URL('../src/idle-v2.js', import.meta.url), 'utf8');
+    assert.ok(!/repeatObservationMin|repeatErrorMin|selfTalkMin|pingPongMin/.test(src), '★ 层3 硬编码阈值不得残留');
+    assert.ok(!/idleV2RepeatEvidence|IDLE_V2_LAYER_REPEAT|IDLE_V2_REPEAT_OBSERVATION_MIN|IDLE_V2_REPEAT_ERROR_MIN|IDLE_V2_SELF_TALK_MIN|IDLE_V2_PING_PONG_MIN/.test(src), '★ 活代码/常量不得残留层3 名字');
 });
 
-test('层3-②：同一动作→同一报错 3 次命中、2 次不命中', () => {
-    const hit = idleV2.detectIdleV2({ now: NOW, rounds: [errRound(0), errRound(1), errRound(2)] });
-    assert.equal(hit.verdict, 'idle');
-    assert.equal(hit.layer, 3);
-    assert.ok(hit.evidence.some((e) => e.includes('同一动作→同一报错')));
-
-    const miss = idleV2.detectIdleV2({ now: NOW, rounds: [errRound(0), errRound(1)] });
-    assert.notEqual(miss.verdict, 'idle', '2 次不够阈值 3');
+test('★★★ 层3 已删除：同一动作→同一观察 4 次、同一动作→同一报错 3 次、自说自话 3 条、乒乓 6 个来回都不再单独判 idle', () => {
+    // 全部用 advance:false 轮（旧层3 只看动作/观察、不看推进标记）但**不满长窗 8 轮** ⇒ 层4 不能触发。
+    const sameObs = [];
+    for (let i = 0; i < 4; i += 1) sameObs.push(mkCallRound('ops_grep', { pattern: 'foo' }, '同样的输出', { turn: i + 1, advance: false }));
+    const sameErr = [];
+    for (let i = 0; i < 3; i += 1) sameErr.push(mkCallRound('ops_bash', { command: 'npm test' }, '同样的报错', { turn: i + 1, advance: false, isError: true }));
+    const selfTalk = [];
+    for (let i = 0; i < 3; i += 1) selfTalk.push(mkRound({ turn: i + 1, advance: false }));
+    const pingPong = [];
+    for (let i = 0; i < 7; i += 1) {
+        pingPong.push(mkCallRound(i % 2 === 0 ? 'ops_grep' : 'ops_bash', i % 2 === 0 ? { pattern: 'foo' } : { command: 'ls' }, '读数 ' + i, { turn: i + 1, advance: false }));
+    }
+    for (const [tag, rounds] of [['同观察×4', sameObs], ['同错×3', sameErr], ['自说自话×3', selfTalk], ['乒乓 6 个来回', pingPong]]) {
+        const v = idleV2.detectIdleV2({ now: NOW, rounds });
+        assert.equal(v.verdict, 'not-idle', '★★ ' + tag + ' 不再单独判空转：' + JSON.stringify(v));
+        assert.equal(v.idle, false, '★★ ' + tag + ' verdict.idle 必须为 false');
+        assert.notEqual(v.layer, 3, '★★ 不允许再出现层3：' + tag);
+        assert.ok(!v.evidence.some((e) => /同一动作|同一报错|自说自话|乒乓/.test(e)), '★ 旧层3 证据不得出现：' + JSON.stringify(v.evidence));
+    }
 });
 
-test('层3-③：连续自说自话 3 条命中、2 条不命中', () => {
-    const selfRound = () => mkRound({});
-    const hit = idleV2.detectIdleV2({ now: NOW, rounds: [selfRound(), selfRound(), selfRound()] });
-    assert.equal(hit.verdict, 'idle');
-    assert.equal(hit.layer, 3);
-    assert.ok(hit.evidence.some((e) => e.includes('自说自话')));
-
-    const miss = idleV2.detectIdleV2({ now: NOW, rounds: [selfRound(), selfRound()] });
-    assert.notEqual(miss.verdict, 'idle', '2 条不够阈值 3');
-});
-
-test('层3-④：两种动作乒乓 6 个来回命中、5 个来回不命中', () => {
-    const seven = [];
-    for (let i = 0; i < 7; i++) seven.push(pingRound(i));
-    const hit = idleV2.detectIdleV2({ now: NOW, rounds: seven });
-    assert.equal(hit.verdict, 'idle');
-    assert.equal(hit.layer, 3);
-    assert.ok(hit.evidence.some((e) => e.includes('乒乓')));
-
-    const six = [];
-    for (let i = 0; i < 6; i++) six.push(pingRound(i));
-    const miss = idleV2.detectIdleV2({ now: NOW, rounds: six });
-    assert.notEqual(miss.verdict, 'idle', '5 个来回不够阈值 6');
-});
-
-test('层3-⑤：重复只在同一用户轮内统计（跨用户轮不算）', () => {
-    const rounds = [
-        obsRound(0, { userTurn: 'u1' }),
-        obsRound(1, { userTurn: 'u1' }),
-        obsRound(2, { userTurn: 'u2' }),
-        obsRound(3, { userTurn: 'u2' }),
-    ];
+test('★★★ 层3 已删除：同样动作重复再多，只要有推进就不 idle（旧层3 会在第 4 次命中）', () => {
+    const rounds = [];
+    for (let i = 0; i < 12; i += 1) rounds.push(writeRound(1, { turn: i + 1 }));
     const v = idleV2.detectIdleV2({ now: NOW, rounds });
-    assert.notEqual(v.verdict, 'idle', '分成两个用户轮 ⇒ 每个用户轮内只有 2 次，不够阈值');
+    assert.equal(v.burnRate, 0, '★ 每轮都落地写入 ⇒ 燃烧率 0');
+    assert.equal(v.verdict, 'not-idle', '★★ 重复 12 次也不靠旧层3 判空转：' + JSON.stringify(v));
+    assert.ok(!v.evidence.some((e) => /同一动作|同一观察/.test(e)), '★ 不产旧层3 证据');
 });
 
-test('层3-⑥：自说自话按「所在用户轮」逐轮核对推进标记（不拿别的用户轮的标记来判）', () => {
-    // 第一个用户轮：3 轮都有推进；第二个用户轮：3 轮都没推进
-    // ⇒ 自说自话必须在**第二个用户轮**里成立（不能借第一个用户轮的推进标记）
-    const rounds = [
-        mkRound({ turn: 1, userTurn: 'u1', advance: true }),
-        mkRound({ turn: 2, userTurn: 'u1', advance: true }),
-        mkRound({ turn: 3, userTurn: 'u1', advance: true }),
-        mkRound({ turn: 4, userTurn: 'u2' }),
-        mkRound({ turn: 5, userTurn: 'u2' }),
-        mkRound({ turn: 6, userTurn: 'u2' }),
-    ];
+test('★★★ 只有层4 多窗口燃烧率达到阈值才 idle —— 同样的重复动作，8 轮无推进由层4 命中（layer=4）', () => {
+    const rounds = [];
+    for (let i = 0; i < 8; i += 1) {
+        rounds.push(mkCallRound('ops_grep', { pattern: 'foo' }, '同样的输出', { turn: i + 1, advance: false }));
+    }
     const v = idleV2.detectIdleV2({ now: NOW, rounds });
-    assert.equal(v.verdict, 'idle');
-    assert.equal(v.layer, 3);
-    assert.ok(v.evidence.some((e) => e.includes('自说自话')));
+    assert.equal(v.verdict, 'idle', '★ 8 轮全无推进 ⇒ 层4 命中');
+    assert.equal(v.layer, 4, '★★ 必须是层4（不是旧层3）：' + v.layer);
+    assert.equal(v.burnRate, 1);
+    assert.ok(v.evidence.some((e) => e.includes('长窗 8 轮燃烧率')), '★ 证据是层4 的双窗燃烧率：' + JSON.stringify(v.evidence));
+    assert.ok(!v.evidence.some((e) => /同一动作|同一观察|同一报错|自说自话|乒乓/.test(e)), '★ 不得出现旧层3 证据');
+    assert.ok(v.reason.includes('层4'), '★ 理由写明层4：' + v.reason);
 });
+
 
 // ── 层4：多窗口 + 迟滞 ───────────────────────────────────────────────────
 

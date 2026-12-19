@@ -54,9 +54,11 @@ test('① 运行层：空转判到 stop ⇒ 报出 stop、四个条件与老路�
         runtime.onAssistantText({ id: 's1' }, { type: 'assistant/message', data: { turn: 1, message: { content: [{ text: '已经发完了。' }] } } });
         runtime.onTurnEnd({ sessionId: 's1', turn: { id: '1' } });
 
-        // ② 之后几回合：没有新用户消息（自说自话）+ 同一个失败的工具 ⇒ 判空转。
+        // ② 之后几回合：没有新用户消息 + 同一个失败的工具（无推进轮）⇒ 层4 多窗口燃烧率判空转。
+        // ★ 2026-12-19：旧层3 已删 + detectFrom 生效（默认档第3次判空转才提示、第5次停）⇒
+        //   第 9 回合起才由层4 判空转（前 8 轮长窗填满）⇒ 第 13 回合才会 stop，循环上限放宽到 20。
         let stopped = null;
-        for (let turnNo = 2; turnNo <= 12 && stopped === null; turnNo += 1) {
+        for (let turnNo = 2; turnNo <= 20 && stopped === null; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
             runtime.onToolCall(
                 { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
@@ -120,10 +122,12 @@ function mountPlugin({ idle } = {}) {
 }
 
 /**
- * 走几个「自说自话 + 同一个失败工具」的回合（层3 那条空转判据）。
+ * 走几个「没有新用户消息 + 同一个失败工具」的回合（攒无推进轮 → 层4 多窗口燃烧率判空转）。
  *
  * ★ 形状照 `test/sentinel-runtime.test.mjs` 里那条**已验证**的配方：
  *   第 1 回合用户发话 + 模型回答；之后几回合没有新用户消息 + 同一个失败工具。
+ * ★ 2026-12-19：旧层3 已删；第 9 回合长窗 8 轮填满后由层4 判空转，默认档 detectFrom=3、
+ *   maxHints=2 ⇒ 第 11/12 次判空转提示、第 13 回合 stop ⇒ 循环跑到 20 足够覆盖。
  *
  * @param {Map<string, Function>} handlers 事件表。
  * @param {string} sessionId 会话 id。
@@ -141,8 +145,8 @@ async function driveIdleRounds(handlers, sessionId) {
     });
     await handlers.get('agent/turn-stopping')({ ...session, turn: { id: '1' } });
 
-    // ② 之后几回合：没有新用户消息（自说自话）+ 同一个失败的工具调用。
-    for (let turnNo = 2; turnNo <= 12; turnNo += 1) {
+    // ② 之后几回合：没有新用户消息 + 同一个失败的工具调用（无推进轮，层4 在第 9 回合起判空转）。
+    for (let turnNo = 2; turnNo <= 20; turnNo += 1) {
         await handlers.get('agent/pre-step')({ ...session, turn: turnNo }, async () => ({ messages: [] }));
         const execution = { sessionId, name: 'ops_grep', args: { pattern: 'x' } };
         await handlers.get('tools/pre-execute')(execution, async () => undefined);

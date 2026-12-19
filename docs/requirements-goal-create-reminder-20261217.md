@@ -1,5 +1,7 @@
 # 「目标创建提醒 + 去掉系统提示段」实施契约（定稿）
 
+> **已废止（2026-12-17 22:26 用户拍板，rev2）**：本文件中「旧文案 181 字 + 出现真实交付动作才提醒」的口径已被取代。现行口径：**只在主会话仍无目标且轮到双数轮（第 2、4、6…轮）时注入一次新文案（210 字，条件式：已确认实施方案要落地才建目标；讨论方案 / 查资料 / 改文档这类小活不用建）**；不再看交付证据。以 README 与 `src/goal-create-reminder.js`、`test/goal-create-reminder*.test.mjs` 为准；下文只作历史存档。
+
 | 项 | 值 |
 | --- | --- |
 | 文档性质 | requirements / 可直接执行的中文实施契约（定稿） |
@@ -295,7 +297,7 @@ export function isGoalCreateDeliveryEvidence({ tool, args, action, tmpDir, works
   - `function goalCreateReminderStatePath(stateDir) { return path.join(resolveStateDir(stateDir), GOAL_CREATE_REMINDER_STATE_FILE); }`
   - `function readGoalCreateReminderState(stateDir, { logger = console } = {}) { … normalizeGoalCreateReminderState(parsed) … catch → degrade + normalize(null) }`
   - `function writeGoalCreateReminderState(stateDir, state, { logger = console } = {}) { … normalizeGoalCreateReminderState(state) + fs.writeFileSync … catch → degrade debug 返回 false }`
-- `apply` 闭包内（紧邻 `const milestoneReminderCandidates = new Map();` 那一片）：
+- `apply` 闭包内（紧邻里程碑更新提醒运行态 `const milestoneFinalReply = new Map();` / `let milestoneReminderState = null;` 之后，现有 `let goalCreateReminderState = null;` 所在的那一片）：
   - `let goalCreateReminderState = null;`
   - `const goalCreateReminderSessionStateOf = (sessionId) => { … 惰性 readGoalCreateReminderState(diagnosticDir,{logger})；hasOwnProperty 取条目；没有则 defineProperty 写 {deliverySeen:false,evidenceAt:0,lastInjectedTurnKey:'',lastInjectedAt:0,lastSuppressedTurnKey:''}；返回条目 }`
   - `const lookupGoalCreateReminderSession = (sessionId) => { … 惰性读；own property 且为普通对象才返回，不创建不落盘 }`

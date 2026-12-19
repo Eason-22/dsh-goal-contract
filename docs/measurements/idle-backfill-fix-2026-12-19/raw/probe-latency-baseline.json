@@ -1,0 +1,113 @@
+﻿{
+  "root": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\plugins\\dsh-goal-contract",
+  "cases": [
+    {
+      "name": "L1-普通pre-step(无pending,不读子代理)",
+      "ms": {
+        "n": 5,
+        "min": 2,
+        "median": 4,
+        "max": 14,
+        "all": [
+          2,
+          3,
+          4,
+          9,
+          14
+        ]
+      },
+      "listDescendantsCalls": 0
+    },
+    {
+      "name": "L2-补记pre-step(宿主服务正常快返)",
+      "ms": {
+        "n": 5,
+        "min": 2,
+        "median": 3,
+        "max": 3,
+        "all": [
+          2,
+          3,
+          3,
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "name": "L3-补记pre-step(宿主服务挂起5s⇒3s超时上限)",
+      "ms": {
+        "n": 2,
+        "min": 2,
+        "median": 3,
+        "max": 3,
+        "all": [
+          2,
+          3
+        ]
+      },
+      "auditAfterTimeout": [
+        {
+          "verdict": "idle",
+          "layer": 3,
+          "action": "hint",
+          "interrupted": true
+        },
+        {
+          "verdict": "idle",
+          "layer": 3,
+          "action": "hint",
+          "interrupted": true
+        }
+      ]
+    },
+    {
+      "name": "L4-补记pre-step(宿主无subagents服务)",
+      "ms": {
+        "n": 5,
+        "min": 2,
+        "median": 2,
+        "max": 3,
+        "all": [
+          2,
+          2,
+          2,
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "name": "L5-补记pre-step(宿主服务抛错)",
+      "ms": {
+        "n": 5,
+        "min": 2,
+        "median": 2,
+        "max": 3,
+        "all": [
+          2,
+          2,
+          2,
+          3,
+          3
+        ]
+      }
+    },
+    {
+      "name": "L6-正常收尾turn-stopping(对照)",
+      "ms": {
+        "n": 5,
+        "min": 4,
+        "median": 5,
+        "max": 8,
+        "all": [
+          4,
+          5,
+          5,
+          5,
+          8
+        ]
+      }
+    }
+  ]
+}

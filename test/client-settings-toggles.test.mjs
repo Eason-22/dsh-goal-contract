@@ -16,6 +16,9 @@
  *   ⑦（t45）设置页底部补上样稿那一句（与样稿逐字一致、≤80 字）。
  *   ⑧（2026-12-17）新增「目标创建提醒」独立开关（`goal-create-reminder`）：
  *      镜像 14 类末尾、event 卡逐字 label/hint、默认勾选、关闭/开启只 POST 该类、读盘接受该类。
+ *   ⑨（2026-12-19）新增「待用户决定提醒」独立开关（`goal-ask-followup`）：
+ *      镜像 15 类末尾、event 卡逐字 label/hint、默认勾选、关闭/开启只 POST 该类、读盘接受该类；
+ *      与里程碑更新提醒 / 目标创建提醒 / 空转拦截各自独立。
  *
  * ★ 不写命名辅助函数（图谱闸会把测试里的辅助函数算成未授权的 fn_added）——
  *   一律用内联表达式与常量（箭头函数赋值给 const，与 t36 那份同一个套路）。
@@ -494,10 +497,11 @@ test('★★ t37：写回走的就是服务端那条按类开关的路由', () =
 });
 
 // ── ⑩ 注入类：里程碑更新提醒（默认开启、独立开关、写回读回、审计仍写） ────
-test('★★ 里程碑更新提醒：镜像清单里紧跟 pending-question（其后是 goal-create-reminder），event 卡有独立开关（默认开）文案逐字、说明逐字', () => {
-    // ① 镜像类清单与服务端逐项相等；2026-12-17 起末尾是 goal-create-reminder，milestone-reminder 仍紧跟 pending-question。
+test('★★ 里程碑更新提醒：镜像清单里紧跟 pending-question（其后是 goal-create-reminder、goal-ask-followup），event 卡有独立开关（默认开）文案逐字、说明逐字', () => {
+    // ① 镜像类清单与服务端逐项相等；2026-12-19 起 15 类，末尾是 goal-ask-followup，milestone-reminder 仍紧跟 pending-question。
     assert.deepEqual([...INJECTION_TOGGLE_KEYS], [...INJECTION_TOGGLE_CLASSES], '★ 客户端镜像与服务端类清单逐项相等');
-    assert.equal(INJECTION_TOGGLE_KEYS[INJECTION_TOGGLE_KEYS.length - 1], 'goal-create-reminder', '★ 末尾是 goal-create-reminder（紧跟 milestone-reminder）');
+    assert.equal(INJECTION_TOGGLE_KEYS.length, 15, '★ 镜像清单 15 项');
+    assert.equal(INJECTION_TOGGLE_KEYS[INJECTION_TOGGLE_KEYS.length - 1], 'goal-ask-followup', '★ 末尾是 goal-ask-followup（紧跟 goal-create-reminder）');
     assert.equal(
         INJECTION_TOGGLE_KEYS.indexOf('milestone-reminder'),
         INJECTION_TOGGLE_KEYS.indexOf('pending-question') + 1,
@@ -508,6 +512,11 @@ test('★★ 里程碑更新提醒：镜像清单里紧跟 pending-question（�
         INJECTION_TOGGLE_KEYS.indexOf('milestone-reminder') + 1,
         '★ goal-create-reminder 紧跟在 milestone-reminder 之后',
     );
+    assert.equal(
+        INJECTION_TOGGLE_KEYS.indexOf('goal-ask-followup'),
+        INJECTION_TOGGLE_KEYS.indexOf('goal-create-reminder') + 1,
+        '★ goal-ask-followup 紧跟在 goal-create-reminder 之后',
+    );
     // ② event 卡里有这笔独立开关（按 key 找，不再是末尾那一行），label / hint 与契约逐字一致。
     const eventCardDef = INJECTION_TOGGLE_CARDS.find((one) => one.id === 'event');
     assert.ok(eventCardDef, '★ event 卡在');
@@ -516,7 +525,7 @@ test('★★ 里程碑更新提醒：镜像清单里紧跟 pending-question（�
     assert.deepEqual({ ...milestoneRow }, {
         key: 'milestone-reminder',
         label: '里程碑更新提醒',
-        hint: '你说某条里程碑已做完、却还没勾选时，提醒你补勾并附证据。关掉只是不再提醒；不会自动勾选。',
+        hint: '里程碑可能完成、或验收被拒/未评审时，提醒你自己核对并补交验收；不会自动勾选，也不会拦你。关掉只是不再提醒。',
     }, '★ 新开关 key / label / hint 逐字符合契约');
     // ③ 渲染出来：行存在、勾选框存在、默认勾选（payload 里没写它 ⇒ 默认开启）。
     states.length = 0;
@@ -591,7 +600,7 @@ test('★★ 里程碑更新提醒：取消勾选 → 保存 POST 写回 false �
 });
 
 // ── ⑪ 新注入类：目标创建提醒（2026-12-17；默认开启、独立开关、写回读回） ────
-test('★★ 目标创建提醒：镜像清单末尾是 goal-create-reminder（14 项、紧跟 milestone-reminder），event 卡独立开关文案逐字、默认勾选', () => {
+test('★★ 目标创建提醒：镜像清单 15 项里 goal-create-reminder 紧跟 milestone-reminder（其后是 goal-ask-followup），event 卡独立开关文案逐字、默认勾选', () => {
     const EXPECTED_KEYS = [
         'repeat-correction',
         'repeat-soft',
@@ -607,13 +616,15 @@ test('★★ 目标创建提醒：镜像清单末尾是 goal-create-reminder（1
         'pending-question',
         'milestone-reminder',
         'goal-create-reminder',
+        'goal-ask-followup',
     ];
-    const HINT = '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
-    // ① 逐项相等：客户端镜像 == 服务端类清单 == 契约固定的 14 项顺序（不是拿源码自己比自己）。
-    assert.deepEqual([...INJECTION_TOGGLE_KEYS], EXPECTED_KEYS, '★ 客户端镜像逐项等于契约 14 项顺序');
-    assert.deepEqual([...INJECTION_TOGGLE_CLASSES], EXPECTED_KEYS, '★ 服务端类清单逐项等于契约 14 项顺序');
-    assert.equal(INJECTION_TOGGLE_KEYS.length, 14, '★ 镜像清单 14 项');
-    assert.equal(INJECTION_TOGGLE_KEYS[13], 'goal-create-reminder', '★ 第 14 项（末尾）是 goal-create-reminder');
+    const HINT = '这个会话没有正在推进的目标时（目标已暂停 / 已完成 / 等你确认 / 等你拍板也算），每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
+    // ① 逐项相等：客户端镜像 == 服务端类清单 == 契约固定的 15 项顺序（不是拿源码自己比自己）。
+    assert.deepEqual([...INJECTION_TOGGLE_KEYS], EXPECTED_KEYS, '★ 客户端镜像逐项等于契约 15 项顺序');
+    assert.deepEqual([...INJECTION_TOGGLE_CLASSES], EXPECTED_KEYS, '★ 服务端类清单逐项等于契约 15 项顺序');
+    assert.equal(INJECTION_TOGGLE_KEYS.length, 15, '★ 镜像清单 15 项');
+    assert.equal(INJECTION_TOGGLE_KEYS[13], 'goal-create-reminder', '★ 第 14 项是 goal-create-reminder');
+    assert.equal(INJECTION_TOGGLE_KEYS[14], 'goal-ask-followup', '★ 第 15 项（末尾）是 goal-ask-followup');
     assert.equal(
         INJECTION_TOGGLE_KEYS.indexOf('milestone-reminder'),
         INJECTION_TOGGLE_KEYS.indexOf('pending-question') + 1,
@@ -624,18 +635,19 @@ test('★★ 目标创建提醒：镜像清单末尾是 goal-create-reminder（1
         INJECTION_TOGGLE_KEYS.indexOf('milestone-reminder') + 1,
         '★ goal-create-reminder 紧跟 milestone-reminder',
     );
-    // ② event 卡 rows 末尾逐字就是这一行。
+    // ② event 卡里按 key 找到这一行；逐字断言。
     const eventCardDef = INJECTION_TOGGLE_CARDS.find((one) => one.id === 'event');
     assert.ok(eventCardDef, '★ event 卡在');
-    const lastRow = eventCardDef.rows[eventCardDef.rows.length - 1];
-    assert.deepEqual({ ...lastRow }, {
+    const goalCreateRow = eventCardDef.rows.find((one) => one.key === 'goal-create-reminder');
+    assert.ok(goalCreateRow, '★ event 卡里有 goal-create-reminder 这一行');
+    assert.deepEqual({ ...goalCreateRow }, {
         key: 'goal-create-reminder',
         label: '目标创建提醒',
         hint: HINT,
-    }, '★ 新开关 key / label / hint 与契约 §2.6 逐字一致，且在 event 卡 rows 末尾');
-    // ③ 两张卡合起来每类恰好一个开关（14 类，不多不少）。
+    }, '★ 新开关 key / label / hint 与契约 §2.6 逐字一致，且在 event 卡里');
+    // ③ 两张卡合起来每类恰好一个开关（15 类，不多不少）。
     const rowKeys = INJECTION_TOGGLE_CARDS.flatMap((one) => one.rows.map((row) => row.key));
-    assert.deepEqual([...rowKeys].sort(), [...EXPECTED_KEYS].sort(), '★ 14 类每类恰好一个开关');
+    assert.deepEqual([...rowKeys].sort(), [...EXPECTED_KEYS].sort(), '★ 15 类每类恰好一个开关');
     // ④ 真的渲染：行存在、label/hint 可见、默认勾选（payload 里没有它 ⇒ 默认开）。
     states.length = 0;
     const tree = render({ ...PAYLOAD, injectionToggles: {} });
@@ -744,7 +756,7 @@ test('★★ 目标创建提醒：readInjectionTogglesFile 接受该类 false、
     }
     // 源码与产物都含新类 key / label / 逐字 hint。
     const DIST = fs.readFileSync(path.join(ROOT, 'dist', 'client.js'), 'utf8');
-    const HINT = '你已经动手干活、这个会话却还没有目标时，提醒你创建目标、里程碑及对应验收。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
+    const HINT = '这个会话没有正在推进的目标时（目标已暂停 / 已完成 / 等你确认 / 等你拍板也算），每逢第 2、4、6…轮（双数轮）提醒你：已确认实施方案要落地才建目标，讨论方案、查资料、改文档这类小活不用建。关掉只是不再提醒；不会自动建目标，也不会拦工具。';
     for (const [name, text] of [['src/client.js', SOURCE], ['dist/client.js', DIST]]) {
         assert.ok(text.includes("'goal-create-reminder'"), `★ ${name} 含新类 key 'goal-create-reminder'`);
         assert.ok(text.includes('目标创建提醒'), `★ ${name} 含中文名「目标创建提醒」`);
@@ -752,4 +764,160 @@ test('★★ 目标创建提醒：readInjectionTogglesFile 接受该类 false、
     }
     const expected = createHash('sha256').update(SOURCE).digest('hex').slice(0, 16);
     assert.ok(DIST.includes(`source-sha256: ${expected}`), '★ dist/client.js 内嵌源哈希等于当前 src/client.js（由 node src/client.js 重建，不手改）');
+});
+
+// ── ⑫ 新注入类：待用户决定提醒（2026-12-19；默认开启、独立开关、写回读回） ────
+test('★★ 待用户决定提醒：镜像清单末尾 goal-ask-followup（15 项、紧跟 goal-create-reminder），event 卡独立开关文案逐字、默认勾选，独立于里程碑/目标创建/空转', async () => {
+    const HINT = '模型在最终回复里问你要不要拍板、你一直没回复时，会在自动续跑继续时提醒模型用 goal_ask 把问题挂起；挂起后只需提示你到输入框右上方铃铛查看。关掉只是不再提醒，不会自动回答你，也不拦工具。';
+    const EXPECTED_KEYS = [
+        'repeat-correction',
+        'repeat-soft',
+        'idle-guard',
+        'round-control',
+        'subagent-interrupt',
+        'session-status-line',
+        'recall',
+        'closing-list',
+        'detector-notice',
+        'unhandled-message',
+        'task-notice',
+        'pending-question',
+        'milestone-reminder',
+        'goal-create-reminder',
+        'goal-ask-followup',
+    ];
+    assert.deepEqual([...INJECTION_TOGGLE_KEYS], EXPECTED_KEYS, '★ 客户端镜像逐项等于契约 15 项顺序');
+    assert.deepEqual([...INJECTION_TOGGLE_CLASSES], EXPECTED_KEYS, '★ 服务端类清单逐项等于契约 15 项顺序');
+    assert.equal(INJECTION_TOGGLE_KEYS.length, 15, '★ 镜像清单 15 项');
+    assert.equal(INJECTION_TOGGLE_KEYS[14], 'goal-ask-followup', '★ 第 15 项（末尾）是 goal-ask-followup');
+    assert.equal(
+        INJECTION_TOGGLE_KEYS.indexOf('goal-ask-followup'),
+        INJECTION_TOGGLE_KEYS.indexOf('goal-create-reminder') + 1,
+        '★ goal-ask-followup 紧跟 goal-create-reminder',
+    );
+    const eventCardDef = INJECTION_TOGGLE_CARDS.find((one) => one.id === 'event');
+    assert.ok(eventCardDef, '★ event 卡在');
+    const rowDef = eventCardDef.rows.find((one) => one.key === 'goal-ask-followup');
+    assert.ok(rowDef, '★ event 卡里有 goal-ask-followup 这一行');
+    assert.deepEqual({ ...rowDef }, {
+        key: 'goal-ask-followup',
+        label: '待用户决定提醒',
+        hint: HINT,
+    }, '★ 新开关 key / label / hint 逐字符合契约');
+    const rowKeys = INJECTION_TOGGLE_CARDS.flatMap((one) => one.rows.map((row) => row.key));
+    assert.deepEqual([...rowKeys].sort(), [...EXPECTED_KEYS].sort(), '★ 15 类每类恰好一个开关');
+    // 渲染：独立一行、名称/说明可见、说明写清 goal_ask/铃铛/不自动回答也不拦工具、默认勾选。
+    states.length = 0;
+    const tree = render({ ...PAYLOAD, injectionToggles: {} });
+    const row = collect(tree, 'injection-toggle-row-goal-ask-followup')[0];
+    assert.ok(row, '★ 设置页渲染出待用户决定提醒那一行');
+    const rowText = textOf(row).join('');
+    assert.ok(rowText.includes('待用户决定提醒'), '★ 行里可见中文名「待用户决定提醒」');
+    assert.ok(rowText.includes(HINT), '★ 行里可见逐字说明');
+    assert.ok(rowText.includes('goal_ask'), '★ 说明写明用 goal_ask 把问题挂起');
+    assert.ok(rowText.includes('输入框右上方铃铛'), '★ 说明写明挂起后提示到输入框右上方铃铛查看');
+    assert.ok(rowText.includes('不会自动回答你，也不拦工具'), '★ 说明写明关掉只是不再提醒、不会自动回答、也不拦工具');
+    const box = collect(tree, 'injection-toggle-goal-ask-followup')[0];
+    assert.ok(box, '★ 有一个独立勾选框');
+    assert.equal(box.props.checked, true, '★ 默认开启（payload 没写该类时默认勾选）');
+    // 独立：只关新类时，里程碑更新提醒 / 目标创建提醒 / 空转拦截仍各自开着。
+    const onlyOffTree = render({ ...PAYLOAD, injectionToggles: { ...ALL_ON, 'goal-ask-followup': false } });
+    assert.equal(collect(onlyOffTree, 'injection-toggle-goal-ask-followup')[0].props.checked, false, '★ 只有新类显示关');
+    assert.equal(collect(onlyOffTree, 'injection-toggle-milestone-reminder')[0].props.checked, true, '★ 里程碑更新提醒不受影响');
+    assert.equal(collect(onlyOffTree, 'injection-toggle-goal-create-reminder')[0].props.checked, true, '★ 目标创建提醒不受影响');
+    assert.equal(collect(onlyOffTree, 'injection-toggle-idle-guard')[0].props.checked, true, '★ 空转拦截（空转暂停提示）不受影响');
+    // 请求构造只带被改的那一类，body 精确。
+    assert.deepEqual(
+        JSON.parse(buildInjectionTogglesRequestInit({ 'goal-ask-followup': false }).body),
+        { toggles: { 'goal-ask-followup': false } },
+        '★ 关闭请求体只带这一类 false',
+    );
+    assert.deepEqual(
+        JSON.parse(buildInjectionTogglesRequestInit({ 'goal-ask-followup': true }).body),
+        { toggles: { 'goal-ask-followup': true } },
+        '★ 开启请求体只带这一类 true',
+    );
+    assert.deepEqual(
+        JSON.parse(buildInjectionTogglesRequestInit({ recall: false }).body),
+        { toggles: { recall: false } },
+        '★ 关其它类不会捎上新类',
+    );
+    // 读盘接受该类 false、其余默认 true；只关别的类时新类仍默认开。
+    const os = await import('node:os');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-toggles-'));
+    try {
+        fs.writeFileSync(path.join(dir, 'injection-toggles.json'), JSON.stringify({ 'goal-ask-followup': false }), 'utf8');
+        const table = readInjectionTogglesFile(dir);
+        assert.equal(table['goal-ask-followup'], false, '★ readInjectionTogglesFile 接受 goal-ask-followup=false');
+        for (const key of INJECTION_TOGGLE_CLASSES) {
+            if (key === 'goal-ask-followup') continue;
+            assert.equal(table[key], true, `★ 其它类 ${key} 保持默认开启`);
+        }
+        fs.writeFileSync(path.join(dir, 'injection-toggles.json'), JSON.stringify({ 'milestone-reminder': false }), 'utf8');
+        assert.equal(readInjectionTogglesFile(dir)['goal-ask-followup'], true, '★ 只关别的类时新类仍默认开');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // 源码与产物都含新类 key / label / 逐字 hint，且产物内嵌源哈希等于当前源码。
+    const DIST = fs.readFileSync(path.join(ROOT, 'dist', 'client.js'), 'utf8');
+    for (const [name, text] of [['src/client.js', SOURCE], ['dist/client.js', DIST]]) {
+        assert.ok(text.includes("'goal-ask-followup'"), `★ ${name} 含新类 key 'goal-ask-followup'`);
+        assert.ok(text.includes('待用户决定提醒'), `★ ${name} 含中文名「待用户决定提醒」`);
+        assert.ok(text.includes(HINT), `★ ${name} 含逐字 hint`);
+    }
+    const { createHash } = await import('node:crypto');
+    const expected = createHash('sha256').update(SOURCE).digest('hex').slice(0, 16);
+    assert.ok(DIST.includes(`source-sha256: ${expected}`), '★ dist/client.js 内嵌源哈希等于当前 src/client.js（由 node src/client.js 重建，不手改）');
+});
+
+test('★★ 待用户决定提醒：取消勾选 → 保存 POST 仅带该类 false → 读回 false 再显示关；重新勾选 → POST 仅带 true；其它类不受影响', async () => {
+    states.length = 0;
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+        calls.push({ url: String(url), init });
+        const body = init && typeof init.body === 'string' ? JSON.parse(init.body) : {};
+        const table = { ...ALL_ON, ...(body.toggles ?? {}) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, injectionToggles: table }) };
+    };
+    try {
+        const first = render(PAYLOAD);
+        const box = collect(first, 'injection-toggle-goal-ask-followup')[0];
+        assert.ok(box, '★ 找到待用户决定提醒勾选框');
+        assert.equal(box.props.checked, true, '★ 初始默认开启');
+        box.props.onChange({ target: { checked: false } });
+        cursor = 0;
+        const second = render(states[0]);
+        assert.equal(collect(second, 'injection-toggle-goal-ask-followup')[0].props.checked, false, '★ 取消勾选后草稿为关');
+        await collect(second, 'injection-toggle-save-event')[0].props.onClick();
+        assert.equal(calls.length, 1, '★ 只发一次保存请求');
+        assert.ok(calls[0].url.includes('injection-toggles'), '★ 走现有按类开关写回通道');
+        assert.equal(calls[0].init.method, 'POST', '★ 写回走 POST');
+        assert.deepEqual(JSON.parse(calls[0].init.body), { toggles: { 'goal-ask-followup': false } }, '★ 请求体精确只带新类 false');
+        assert.equal(states[0].injectionToggles['goal-ask-followup'], false, '★ 服务端回包新类为 false');
+        for (const key of INJECTION_TOGGLE_KEYS) {
+            if (key === 'goal-ask-followup') continue;
+            assert.equal(states[0].injectionToggles[key], true, `★ 其它类 ${key} 保持 true`);
+        }
+        cursor = 0;
+        const third = render(states[0]);
+        assert.equal(collect(third, 'injection-toggle-goal-ask-followup')[0].props.checked, false, '★ 保存后界面显示关');
+        // 刷新（从服务端载荷重建）仍显示关；再勾选 → POST 仅带 true。
+        cursor = 0;
+        const afterClose = render({ ...PAYLOAD, injectionToggles: { ...ALL_ON, 'goal-ask-followup': false } });
+        assert.equal(collect(afterClose, 'injection-toggle-goal-ask-followup')[0].props.checked, false, '★ 刷新后仍显示关');
+        collect(afterClose, 'injection-toggle-goal-ask-followup')[0].props.onChange({ target: { checked: true } });
+        cursor = 0;
+        const reopened = render(states[0]);
+        assert.equal(collect(reopened, 'injection-toggle-goal-ask-followup')[0].props.checked, true, '★ 重新勾选后草稿为开');
+        await collect(reopened, 'injection-toggle-save-event')[0].props.onClick();
+        assert.equal(calls.length, 2, '★ 第二次保存只发一个请求');
+        assert.deepEqual(JSON.parse(calls[1].init.body), { toggles: { 'goal-ask-followup': true } }, '★ 开启请求体精确只带新类 true');
+        assert.equal(states[0].injectionToggles['goal-ask-followup'], true, '★ 服务端回包新类为 true');
+        cursor = 0;
+        const afterReopen = render(states[0]);
+        assert.equal(collect(afterReopen, 'injection-toggle-goal-ask-followup')[0].props.checked, true, '★ 保存后界面显示开');
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
 });

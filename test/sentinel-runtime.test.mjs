@@ -122,14 +122,15 @@ async function readAudit(stateDir) {
 }
 
 /**
- * 跑一个**真的能走到空转提示**的场景（层3「连续自说自话」那条路）。
+ * 跑一个**真的能走到空转提示**的场景（2026-12-19 新口径：层4 多窗口燃烧率 + 档位 detectFrom）。
  *
  * ★ 为什么单独造这个 helper：验收要求「注入门在消息提醒与空转提示**两条路**上
  *   都成立」，而空转那条路要走满「连续几轮没进展」才触发 —— 手工拼容易写歪。
  *   这里的配方是实测能稳定走到提示的那一条：
  *   ① 第 1 回合：用户发话 + 模型正文回答 ⇒ 这一句**已处理**（不产生消息提醒）；
- *   ② 之后几回合：**没有新用户消息**（自说自话）+ 同一个**失败**的工具调用
- *      ⇒ 层3「同一动作→同一报错反复」+「连续自说自话」⇒ 判空转 ⇒ 老节奏给提示。
+ *   ② 之后几回合：**没有新用户消息**（自说自话）+ 无推进的工具调用
+ *      ⇒ 长窗攒满 8 轮、无推进轮占比到阈值 ⇒ 层4 判空转 ⇒ 按档位 detectFrom（默认 r3-hint2-stop5 第 3 次起）给提示。
+ *   （旧层3 证据式重复已删除：重复本身不再判空转，也不再用它凑提示。）
  *
  * @param {object} runtime 运行层。
  * @param {(turnNo: number) => void} [beforeTurnEnd] 每回合结束前的钩子（用来抢注入门）。
@@ -141,8 +142,8 @@ function driveIdleHint(runtime, beforeTurnEnd) {
     runtime.onAssistantText({ id: 's1' }, assistantEvent('已经发完了。', 1));
     runtime.onTurnEnd(turnStopping('s1', 1));
 
-    // ② 之后几回合：没有新用户消息（自说自话）+ 同一个失败工具 ⇒ 判空转
-    for (let turnNo = 2; turnNo <= 8; turnNo += 1) {
+    // ② 之后几回合：没有新用户消息 + 无推进 ⇒ 攒满长窗 8 轮后连续判空转，到 detectFrom 才给提示（默认第 10 回合首次提示）。
+    for (let turnNo = 2; turnNo <= 14; turnNo += 1) {
         runtime.onUserMessage(preStep('s1', '', turnNo));
         runtime.onToolCall(
             { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
@@ -273,11 +274,9 @@ test('适配器：没有用户输入的回合沿用上一个用户轮（自说�
 // t84：接线缺口的回归（F2 层3/层4 可达 · F3 打断补记 · F4 审计落盘时序）
 // ════════════════════════════════════════════════════════════════════════════
 
-test('t84 F2：真机形状「一个用户轮内 4 次同一失败动作」⇒ 命中层3（层4 燃烧率也不再恒 0）', () => {
-    // ★ 这条**模拟真机**，不是构造内核用例：
-    //   真机上「用户说一句『连着试四次』，模型就在**同一个用户回合**里调了四次同一条失败命令」。
-    //   以前接线是「一个活动回合 = 一轮」⇒ 四次调用全挤在一轮里 ⇒ 层3 按轮去重后只算 1 次
-    //   ⇒ 真机上层3 **永远打不中**（t63 实测：跑了四次同一条失败命令，layer 恒为 0）。
+test('t84 F2：真机形状「一个用户轮内 4 次同一失败动作」⇒ 层3 已删除，不再单独判 idle（燃烧率读数仍可算）', () => {
+    // ★ 2026-12-19 新口径（方案模块 3.1）：层3 证据式重复整条删除 ⇒ 同一动作/同一报错重复不再判空转；
+    //   只有长窗 8 轮填满且燃烧率达到阈值才由层4 命中。这里同一用户轮 4 次失败调用只有 4 轮（长窗未满）⇒ not-idle。
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '连着试四次那条命令', 1));
     for (let i = 0; i < 4; i += 1) {
@@ -288,22 +287,25 @@ test('t84 F2：真机形状「一个用户轮内 4 次同一失败动作」⇒ �
     }
     const decision = runtime.onTurnEnd(turnStopping('s1', 1));
 
-    assert.equal(decision.idle?.verdict?.layer, 3, '★ 层3 必须命中（实际：' + JSON.stringify(decision.idle?.verdict) + '）');
-    assert.equal(decision.idle?.verdict?.verdict, 'idle');
+    assert.notEqual(decision.idle?.verdict?.layer, 3, '★★ 层3 已删除，不得再命中：' + JSON.stringify(decision.idle?.verdict));
+    assert.equal(decision.idle?.verdict?.verdict, 'not-idle', '★ 只有 4 轮（长窗未满）⇒ not-idle：' + JSON.stringify(decision.idle?.verdict));
+    assert.equal(decision.idle?.verdict?.idle, false);
     assert.ok(
-        String(decision.idle?.verdict?.reason ?? '').includes('层3'),
-        '★ 理由里要写明是层3：' + decision.idle?.verdict?.reason,
+        !String(decision.idle?.verdict?.reason ?? '').includes('层3'),
+        '★ 理由里不得再出现层3：' + decision.idle?.verdict?.reason,
     );
-    // ★ 层4 的燃烧率不再恒 0（四轮全无推进 ⇒ 燃烧率 1）。
-    const burn = decision.idle?.verdict?.burnRate;
-    assert.equal(typeof burn, 'number', '★ 燃烧率要是个数字（不是 null）');
-    assert.ok(burn > 0, '★ 层4 燃烧率不再恒 0（实际：' + burn + '）');
+    // ★ 燃烧率仍按窗口算出（四轮全无推进 ⇒ 1），但长窗未填满不触发。
+    const verdict = decision.idle?.verdict;
+    assert.equal(typeof verdict?.burnRate, 'number', '★ 燃烧率要是个数字（不是 null）');
+    assert.equal(verdict?.burnRate, 1, '★ 无推进轮占比按真实读数算（4/4=1）');
+    assert.equal(verdict?.windows?.full, false, '★ 长窗（8 轮）未填满');
+    assert.ok(!verdict?.evidence?.some((one) => /同一动作|同一报错|自说自话|乒乓/.test(one)), '★ 旧层3 证据不得出现');
 });
 
-test('t101：真机形状（4 次失败命令的耗时/临时路径/时间戳都不同）⇒ 稳定指纹相同 ⇒ 仍命中层3', () => {
+test('t101：真机形状（4 次失败命令的耗时/临时路径/时间戳都不同）⇒ 稳定指纹相同；层3 已删除不再据此判空转', () => {
     // ★ 这条是 **t87 真机复验** 的形状：模型真跑了 4 次同一条失败命令，
-    //   但每次输出里的**运行期信息**（耗时、临时路径、时间戳）都不同。
-    //   以前采集层直接哈希原文 ⇒ 四次指纹各不相同 ⇒ 层3 打不中（真机 layer 恒为 0）。
+    //   但每次输出里的**运行期信息**（耗时、临时路径、时间戳）都不同 ⇒ 采集层归一化后稳定指纹相同。
+    //   2026-12-19 起：稳定指纹仍归一化正确，但层3 已删除 ⇒ 这个重复本身不再判空转（长窗未满 ⇒ not-idle）。
     const outputs = [
         '[exit code: 7]\nnode -e "process.exit(7)"\n耗时 1.23s\n临时文件 /tmp/tmpA1B2\n2026-12-09T01:02:03.456Z',
         '[exit code: 7]\nnode -e "process.exit(7)"\n耗时 9.87s\n临时文件 /tmp/tmpC3D4\n2026-12-09T01:02:44.001Z',
@@ -328,26 +330,26 @@ test('t101：真机形状（4 次失败命令的耗时/临时路径/时间戳都
     );
 
     const decision = runtime.onTurnEnd(turnStopping('s1', 1));
-    assert.equal(
+    assert.notEqual(
         decision.idle?.verdict?.layer,
         3,
-        '★ 层3 必须命中（实际：' + JSON.stringify(decision.idle?.verdict) + '）',
+        '★★ 层3 已删除：' + JSON.stringify(decision.idle?.verdict),
     );
-    assert.match(
+    assert.equal(decision.idle?.verdict?.verdict, 'not-idle', '★ 4 轮无推进不满足长窗 8 轮 ⇒ not-idle');
+    assert.doesNotMatch(
         String(decision.idle?.verdict?.reason ?? ''),
-        /反复 4 次/,
-        '★ 证据要凑满 4 次：' + decision.idle?.verdict?.reason,
+        /反复 4 次|层3/,
+        '★ 旧层3 证据不得出现：' + decision.idle?.verdict?.reason,
     );
-    // ★ 燃烧率也不再恒 0（失败的那几次没有推进）。
-    assert.ok(Number(decision.idle?.verdict?.burnRate ?? 0) > 0, '★ 层4 燃烧率不再恒 0');
+    // ★ 燃烧率仍按真实读数算（失败的那几次没有推进）。
+    assert.equal(decision.idle?.verdict?.burnRate, 1, '★ 4 轮全无推进 ⇒ 燃烧率 1');
 });
 
-test('t102：真实运行层 3 次同一失败命令（键序抖动 + 非零退出码 isError:false）⇒ 命中层3', () => {
-    // ★ 这是 t87 attempt 4 的真机形状：
-    //   ① 宿主把非零退出码报成 isError:false（内容里有 [exit code: 9]）；
-    //   ② 第 1 次的参数键序与后 2 次不同（{"description","command"} vs {"command","description"}）。
-    //   ⇒ 层3-②「同一动作 → 同一报错，反复 **3** 次」是本单要验的那条
-    //   （层3-① 的 4 次阈值在老 loop 闸 loop.max=3 存在时不可达 —— 见 detect-runtime.js 文件头）。
+test('★★★ 新口径（替换旧 t102）：真实运行层 3 次非零退出码的正常命令（isError:false）⇒ 不算失败、不命中层3', () => {
+    // ★ 2026-12-19 扩大修复：宿主把非零退出码报成 isError:false（内容里有 [exit code: 9]）
+    //   是「命令跑完并返回了结果」—— 退出码是命令结果，不是工具失败。
+    //   第 1 次参数键序与后 2 次不同（{"description","command"} vs {"command","description"}）
+    //   只用于核对 args 指纹仍是同一个动作；关键读数：三次都是成功、没有报错签名、不判层3。
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '连着试三次那条命令', 1));
     const argsList = [
@@ -358,7 +360,7 @@ test('t102：真实运行层 3 次同一失败命令（键序抖动 + 非零退�
     for (const args of argsList) {
         runtime.onToolCall(
             { sessionId: 's1', name: 'ops_bash', args },
-            // ★ isError:false —— 宿主就是这么报非零退出码的（老打断层看的是退出码）。
+            // ★ isError:false —— 宿主就是这么报非零退出码的（只报告、不抛错）。
             { content: '[exit code: 9]\n命令失败', isError: false },
         );
     }
@@ -370,29 +372,124 @@ test('t102：真实运行层 3 次同一失败命令（键序抖动 + 非零退�
         '★ 键序不同也算同一个动作（args 指纹必须相同）：' + JSON.stringify(tools.map((one) => one.argsFingerprint)),
     );
     assert.ok(
-        tools.every((one) => one.ok === false && one.errorSignature !== ''),
-        '★ 三次都算失败（退出码 9）且都有报错签名：' + JSON.stringify(tools.map((one) => ({ ok: one.ok, e: one.errorSignature }))),
+        tools.every((one) => one.ok === true && one.errorSignature === ''),
+        '★ 三次都算成功且没有报错签名（退出码不是失败）：' + JSON.stringify(tools.map((one) => ({ ok: one.ok, e: one.errorSignature }))),
     );
+    // 算推进：三个工具轮都带 ok=true ⇒ advance=true。
+    const rounds = buildIdleV2Rounds(runtime.listTurns('s1'));
+    assert.equal(rounds.length, 3, '三次工具调用 = 三轮');
+    assert.ok(rounds.every((one) => one.advance === true), '★ 退出码 9 但有正常结果的命令算有推进：' + JSON.stringify(rounds.map((one) => one.advance)));
 
     const decision = runtime.onTurnEnd(turnStopping('s1', 1));
-    assert.equal(
+    assert.notEqual(
         decision.idle?.verdict?.layer,
         3,
-        '★ 层3 必须命中（实际：' + JSON.stringify(decision.idle?.verdict) + '）',
+        '★ 不算失败的正常命令不该命中层3（实际：' + JSON.stringify(decision.idle?.verdict) + '）',
     );
-    assert.match(
-        String(decision.idle?.verdict?.reason ?? ''),
-        /同一报错反复 3 次/,
-        '★ 证据要是「同一动作→同一报错反复 3 次」：' + decision.idle?.verdict?.reason,
+    assert.ok(!String(decision.idle?.verdict?.reason ?? '').includes('同一报错'), '层3 的「同一报错」证据不该出现');
+});
+
+test('★★★ 新口径：同一用户回合 8 次不同 pwsh 命令、退出码 1 但有正常输出 ⇒ 不算失败、不再判空转层4', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '把八件事各跑一遍', 1));
+    const words = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel'];
+    for (const word of words) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'pwsh', args: { command: `Write-Output "${word}"; exit 1` } },
+            // 真实命令结果：退出码 1 但有正常输出，宿主报告 isError:false。
+            {
+                isError: false,
+                content: [{ type: 'text', text: `[cwd: resolvedFrom="C:\\\\repo"]\n${word}\n[exit code: 1]\n` }],
+                value: { stdout: { text: `${word}\n`, truncated: false }, stderr: { text: '', truncated: false }, exitCode: 1 },
+                meta: { opsShell: { exitCode: 1 } },
+            },
+        );
+    }
+    const tools = runtime.listTurns('s1')[0].tools;
+    assert.equal(tools.length, 8, '8 次 pwsh 都记上了');
+    assert.ok(tools.every((one) => one.ok === true && one.errorSignature === ''), '★ 8 次都不算失败、无报错签名');
+    const rounds = buildIdleV2Rounds(runtime.listTurns('s1'));
+    assert.equal(rounds.length, 8, '8 次工具调用 = 8 轮（同一用户回合）');
+    assert.ok(rounds.every((one) => one.advance === true), '★ 8 轮都算有推进（退出码 1 不抹掉推进）');
+
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.notEqual(
+        decision.idle?.verdict?.layer,
+        4,
+        '★ 8 轮都有推进 ⇒ 长窗燃烧率为 0，不该判空转层4（旧口径会因 ok=false 判层4）。实际：'
+        + JSON.stringify(decision.idle?.verdict),
+    );
+    assert.equal(decision.idle?.verdict?.burnRate, 0, '★ 长窗燃烧率应为 0（无推进轮占比 0）');
+});
+
+test('★★★ 新口径：3 次相同命令、退出码 1 但有正常输出 ⇒ 不算失败、不判空转层3（循环对照另由轮次控制负责）', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '同一条命令跑三次', 1));
+    for (let i = 0; i < 3; i += 1) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'pwsh', args: { command: 'Write-Output "same"; exit 1' } },
+            {
+                isError: false,
+                content: [{ type: 'text', text: 'same\n[exit code: 1]\n' }],
+                meta: { opsShell: { exitCode: 1 } },
+            },
+        );
+    }
+    const tools = runtime.listTurns('s1')[0].tools;
+    assert.ok(tools.every((one) => one.ok === true && one.errorSignature === ''), '3 次都是成功、无报错签名');
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.notEqual(
+        decision.idle?.verdict?.layer,
+        3,
+        '★ 退出码 1 的正常输出没有被宿主报成失败 ⇒ 不命中层3「同报错反复」（实际：'
+        + JSON.stringify(decision.idle?.verdict) + '）',
     );
 });
 
-test('t102 后果（如实钉住）：只调了**失败命令**的回合 ⇒ 消息判「未处理」⇒ 出提醒', () => {
-    // ★ 这是「失败尺统一」的**直接后果**，不是 bug：
-    //   施工总纲 §7.2 的证据 ② 是「**成功**的工具调用」（失败的**不算** ——
-    //   失败恰恰是「没干成」）。以前非零退出码被当成成功 ⇒ 失败命令也算「处理了」
-    //   ⇒ 不提醒；现在失败尺与老打断层统一 ⇒ 失败命令**不算**处理了 ⇒ 会提醒。
-    //   ★ 真机复验时要盯这一条：**只调了失败命令的回合会多出一条提醒**。
+test('★★★ 对照：真正的宿主失败（isError:true）同一动作同一报错反复 3 次 ⇒ 不再由已删除的层3 判空转（失败签名仍正确归一化）', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '同一条坏命令跑三次', 1));
+    for (let i = 0; i < 3; i += 1) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_bash', args: { command: 'node -e "process.exit(7)"' } },
+            { isError: true, content: [{ type: 'text', text: 'Error: EACCES: permission denied' }], error: { message: 'EACCES: permission denied' } },
+        );
+    }
+    const tools = runtime.listTurns('s1')[0].tools;
+    assert.ok(tools.every((one) => one.ok === false && one.errorSignature !== ''), '★ 真失败：ok=false 且有归一化报错签名');
+    assert.equal(new Set(tools.map((one) => one.errorSignature)).size, 1, '★ 三次失败签名相同（归一化仍在）');
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.notEqual(decision.idle?.verdict?.layer, 3, '★★ 层3 已删除：真正的宿主失败重复也不再单独判空转（实际：' + JSON.stringify(decision.idle?.verdict) + '）');
+    assert.equal(decision.idle?.verdict?.verdict, 'not-idle', '★ 只 3 轮（长窗未满）⇒ not-idle');
+    assert.ok(!decision.idle?.verdict?.evidence?.some((one) => /同一报错/.test(one)), '★ 旧层3「同一报错」证据不得出现');
+});
+
+test('★★★ 空正文的真实失败（isError:true 但取不到报错正文）重复 3 次 ⇒ 不产生共用签名、不被层3 当同报错', () => {
+    const { runtime } = makeRuntime();
+    runtime.onUserMessage(preStep('s1', '同一条取不到报错正文的失败命令跑三次', 1));
+    for (let i = 0; i < 3; i += 1) {
+        runtime.onToolCall(
+            { sessionId: 's1', name: 'ops_bash', args: { command: 'node -e "process.exit(7)"' } },
+            // 宿主报失败，但 content / error 都是空（只有 value.stdout）；旧实现会产出共用签名 e-0-0。
+            { isError: true, content: [], error: {}, value: { stdout: { text: `stdout run ${i}`, truncated: false }, exitCode: 7 } },
+        );
+    }
+    const tools = runtime.listTurns('s1')[0].tools;
+    assert.equal(tools.length, 3, '三次工具调用都记上');
+    assert.ok(tools.every((one) => one.ok === false), '三次都是真实失败（ok=false）');
+    assert.ok(tools.every((one) => one.errorSignature === ''), '取不到报错正文 ⇒ errorSignature 为空串（不是 e-0-0）：' + JSON.stringify(tools.map((one) => one.errorSignature)));
+    assert.ok(tools.every((one) => one.resultFingerprint === ''), '失败且无报错正文 ⇒ resultFingerprint 也置空，接线层不会把结果指纹当报错签名');
+    const decision = runtime.onTurnEnd(turnStopping('s1', 1));
+    assert.notEqual(
+        decision.idle?.verdict?.layer,
+        3,
+        '★ 空正文失败是未知：不参与「同一个错」比较，不该命中层3（实际：' + JSON.stringify(decision.idle?.verdict) + '）',
+    );
+});
+
+test('★★★ 新口径后果（替换旧 t102）：只调了退出码非 0 但宿主报成功的命令 ⇒ 算「处理过」⇒ 不触发未处理提醒', () => {
+    // 旧 t102 曾把非零退出码判成失败 ⇒ 只调失败命令的回合被当成「没处理」出提醒。
+    // 新口径：退出码是命令结果，宿主报告 isError:false ⇒ 成功工具调用算这一轮处理过了。
     const { runtime } = makeRuntime();
     runtime.onUserMessage(preStep('s1', '帮我跑一下那条命令', 1));
     runtime.onToolCall(
@@ -400,11 +497,8 @@ test('t102 后果（如实钉住）：只调了**失败命令**的回合 ⇒ 消
         { content: '[exit code: 9]\nboom', isError: false },
     );
     const decision = runtime.onTurnEnd(turnStopping('s1', 1));
-    assert.equal(decision.injected, true, '★ 失败命令不算「处理了」⇒ 这一回合该提醒');
-    assert.ok(
-        String(decision.text ?? '').includes('帮我跑一下那条命令'),
-        '★ 提醒里要列哪句话没处理：' + decision.text,
-    );
+    assert.equal(decision.injected, false, '★ 成功工具调用算处理过了 ⇒ 不该出「未处理」提醒');
+    assert.ok(!String(decision.text ?? '').includes('帮我跑一下那条命令'), '提醒里不该再列这句话没处理：' + decision.text);
 });
 
 test('t84 F2 反证：同一用户轮内**四次不同**的失败动作 ⇒ 不许命中层3-②（不制造假空转）', () => {

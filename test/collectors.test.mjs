@@ -61,6 +61,8 @@ const makeTools = (ledger) => {
   return buildGoalToolDefinitions({
     downgradeApproved: async () => true,
     ledger,
+    // ★ 2026-12-19（§4.5）：收尾闸也看独立里程碑 —— 本 fixture 走真实 accept，证据命令给恒成功执行器。
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
     syncNativeGoal: async () => '原生目标已同步',
     approvalLookup: () => null,
     onApprovalMissing: () => {},
@@ -88,6 +90,10 @@ const buildFullLedger = async () => {
 
   await declare.execute({ action: 'declare', objective: '把采集器补齐', acceptance: ['四维都能读'] }, EXEC);
   await amend.execute({ action: 'amend', reason: REASON, acceptance: ['四维都能读', '重启后仍在'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：收尾闸也看独立里程碑 —— 先把这两条验收勾完（真实 accept 路径）。
+  const milestone = defs.find((def) => def.name === 'goal_milestone');
+  await milestone.execute({ action: 'accept', index: 1, evidence: 'node --version' }, EXEC);
+  await milestone.execute({ action: 'accept', index: 2, evidence: 'node --version' }, EXEC);
   const owed = await seedLegacyDebt(ledger, GOAL, { type: 'owed', content: '还差一条采样', evidence: 'docs/collect.md' });
   const debtId = String(owed.id ?? '');
   if (debtId !== '') {

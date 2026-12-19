@@ -184,12 +184,6 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '旧卡片的抽取字段清单：真机卡片走 CARD_FIELDS 那条路，这份只被测试直接读；清理归面板改版单',
     },
     {
-        file: 'src/idle-guard.js',
-        names: ['idleAskCardText'],
-        why: '第2轮固定提示的正文取用器：生产路径（decideIdleAction）自己按两条尺子算，'
-            + '这个包装只被测试直接读；随节奏层一起留着（清理归「旧死代码」单）',
-    },
-    {
         file: 'src/index.js',
         names: ['PROMISE_DECLARE_EVERY_TURN_REMINDER'],
         why: '承诺申报的每轮提醒文案：0.5.0 已删该注入，常量只剩测试在读；清理归「旧死代码」单',

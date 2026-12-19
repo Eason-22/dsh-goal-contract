@@ -43,6 +43,9 @@ import './ledger.test.mjs';
 import './ledger-shard.test.mjs';
 // ★★ 2026-12-03：账本「等你拍板」标记的读侧（waitingHumanOf / WAITING_HUMAN_MARK）。
 import './ledger-waiting-human.test.mjs';
+// ★★ 2026-12-18 修复②：完成申请读侧 completionRequestOf（amend / declare 后旧 pending 作废）。
+//   ★ 为什么必须登记：t1 新增后漏登记，垫片自检当场变红（跑不到它 = 假绿灯）。
+import './ledger-completion-request.test.mjs';
 // 账本一次性迁移（domainLedgerPort 路径 C）：整本 ledger.json → 分片目录；幂等 + 失败回退。
 import './ledger-migrate.test.mjs';
 import './tools.test.mjs';
@@ -157,6 +160,8 @@ import './contract-freshness.test.mjs';
 import './contract-trace.test.mjs';
 import './reviewer-parse.test.mjs';
 import './reviewer-retry.test.mjs';
+// ★ 2026-12-19（复核 §4.3）：验收员 2048 额度 / 思考字数与 finish 原因 / 截断识别 / 关键读数留痕。
+import './reviewer-truncation.test.mjs';
 import './critic-fallback.test.mjs';
 // ★★ 2026-12-03：二审三档（pass / insufficient / needs-human）+「连续 2 次不够就转人档」。
 //   不加这一行 = 这两个文件不在验收命令里，测试全绿只是假绿灯（本文件末尾自检会抓）。
@@ -246,6 +251,10 @@ import './milestone-lock-options.test.mjs';
 import './milestone-lock-debt.test.mjs';
 // B层★（task-168）：goal_complete 欠账闸与 goal_debts 主清单同口径（coveredByMilestone 判定对齐）。
 import "./complete-debt-coverage.test.mjs";
+// ★ 2026-12-19（复核 §4.5）：收尾闸与里程碑提醒/清单同一把尺 —— 顶层无子验收的独立里程碑未勾也拦。
+import './complete-gate-bare-milestones.test.mjs';
+// ★ 2026-12-19（复核 §4.6）：验收通过后，同身份的过期 owed 欠账（reviewer-down / milestone-lock）自动结清。
+import './acceptance-owe-auto-settle.test.mjs';
 // ★★ B层★★-1：多条证据（证据数组）的分项结论（五面覆盖 + 严格 schema 兼容）。
 import './multi-evidence.test.mjs';
 // 证据数组被序列化成 JSON 字符串时的还原（2026-11-24 真机踩坑：白试 5 次才定位）。
@@ -326,6 +335,8 @@ import './lane-b-detectors.test.mjs';
 import './interrupt.test.mjs';
 // ★ 强制打断**接进运行时**（post-execute 记录 → pre-execute 拦截 → 文案）—— 8 条端到端用例（含 5 组对照组）。
 import './interrupt-wiring.test.mjs';
+// ★★ 2026-12-19 失败判定扩大修复：报错正文/签名归一化、空正文未知、拒绝回执身份、写落地口径、设置行/横幅/dist 文案守卫。
+import './round-control-fail-fix.test.mjs';
 // ★ 强制打断第三个检测器「文本重复」：纯函数判据 + 真打断接线（session/event → agent.cancel）—— 16 条用例。
 import './text-repeat.test.mjs';
 // ★ lane-ui2：「修改目标 / 修改里程碑」编辑区**只许内联**的源码守卫（浮层 / portal / 会话容器全禁）。
@@ -361,9 +372,11 @@ import './queue-done-hints.test.mjs';
 import './reviewer-budget.test.mjs';
 // ★ #98 同步按钮按「目标生命周期」显示（已完成 / 已暂停 / 推进中）。
 import './sync-goal-lifecycle.test.mjs';
-// ★ 失败计数器（纯内存零件，本单只建函数不接线）：阈值 6 + 只读白名单 + 按工具分别计数。
+// ★ 2026-12-19 迁移：旧独立失败计数器已退场；lane-fail-counter 改为测唯一还活着的 toolFail 计数器
+//   （旧导出零残留 + 只读白名单 + 阈值 3/6/10 + 会话/工具隔离 + 按 kind 清零 + 同错连续口径）。
 import './lane-fail-counter.test.mjs';
-// ★ 失败计数器**接线**：建实例 + 复用 tools/result 钩子计数 + 现有 guard 里的连续失败拦截（含对照组）。
+// ★ 2026-12-19 迁移：lane-fail-wire 改为走真实 apply 钩子的 toolFail 接线对照
+//   （同错 6 次拦 / 异错不拦 / 拒绝回执不喂计数 / 退出码非 0 不触发 / 只读白名单 / 开关关掉无旧文案拦截）。
 import './lane-fail-wire.test.mjs';
 
 // ★ lane-milestone-count：面板上的「勾」与底下那个数字必须是同一个数（2026-11-26 用户报障）—— 6 条用例。
@@ -514,10 +527,10 @@ import './panel-onboarding-dock.test.mjs';
 //   （标题正文逐字 / 三步逐字 + 有序列表 / 界面名加粗 / 只剩一个按钮 / 源码里搜不到旧按钮与跳转逻辑）。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './onboarding-final-copy.test.mjs';
-// ★★ task-180：「工具连续失败」判据认得出**命令退出码非 0** —— 11 条用例
-//   （宿主真实形状退出码 0 ⇒ 成功 / 退出码 1 ⇒ 失败 / 三个来源各自认得出 /
-//     畸形输入不抛错 / 不许误伤 goal_* 的拒绝载荷 /
-//     反证：退出码非 0 连 6 次 ⇒ 第 7 次被拦）。
+// ★★ 2026-12-19 改写（替换旧 task-180「退出码非 0 算失败」断言）：工具失败的唯一判定口径 ——
+//   isError:true / 有效 error 才算失败；退出码非 0、正文 `[exit code: 1]`、空 error 都不算；
+//   退出码 1 的正常命令连 6 次不触发 toolFail；真正宿主失败同错 6 次仍被拦；文案真实计数；
+//   并含新工具失败追踪器入口的对照。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './interrupt-exit-code.test.mjs';
 // ─────────────────────────────────────────────────────────────────────────────
@@ -595,6 +608,11 @@ import './system-prompt-section-removed.test.mjs';
 //   （子代理还在跑 ⇒ 一直算等待、不判空转）+ 读取层的失败兜底。
 //   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
 import './idle-subagent-waiting.test.mjs';
+// ★★ 2026-12-19（t18 / t17）：等待态覆盖「被打断补记」路径 —— 真实 apply 的 agent/pre-step
+//   补记时也读取运行中子代理数（同一来源/超时/树根限制）+ 对照（running=0/读取失败仍判空转、
+//   正常收尾等待保持、非树根不采用、未处理消息提醒不被吞、懒读取对照、旧调用形状兼容）。
+//   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
+import './idle-backfill-running-subagent.test.mjs';
 
 // ── 2026-12-17 简化目标契约 + 里程碑更新提醒（t2 / t3 / t4）新增用例登记 ─────
 //   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
@@ -618,11 +636,22 @@ import './client-two-cols-changes.test.mjs';
 // ── 2026-12-17 目标创建提醒 + 去掉系统提示段（t2 / t3 / t4）新增用例登记 ───────
 //   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
 //     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
-//   · goal-create-reminder.test.mjs：目标创建提醒纯模块（逐字文案 / turn 键 / due 真值表 / 状态规整 / 通用交付证据）（impl-A）。
-//   · goal-create-reminder-wiring.test.mjs：目标创建提醒运行层接线（首次 / 同 turn / 每新 turn / 已有目标 / root 归属 / 开关审计 / turn 缺失兜底）（impl-A）。
+//   · goal-create-reminder.test.mjs：目标创建提醒纯模块（2026-12-17 rev2：新文案 210 码点 / 只认正整数 turn / 无目标+正偶数轮 due / 3 键状态）。
+//   · goal-create-reminder-wiring.test.mjs：目标创建提醒运行层接线（rev2：只在主会话且无目标的双数轮注一次 / 奇数轮不注 / 同 turn 不重复 / 旧交付证据已删 / 开关审计 / turn 缺失不猜奇偶）。
 //   · system-prompt-section-removed.test.mjs：Goals and milestones 系统提示段已移除的防复活守卫（impl-B；旧 system-prompt-goals-milestones.test.mjs 已删）。
 import './goal-create-reminder.test.mjs';
 import './goal-create-reminder-wiring.test.mjs';
+
+// ── 2026-12-19 模块4：待用户决定提醒（goal-ask-followup）纯模块新增用例登记 ─────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · goal-ask-followup.test.mjs：独立注入类 goal-ask-followup / 逐字 127 码点文案 /
+//     中英双语“向用户要决定”句式（末尾 500 码点；中文 172 条调研样本离线回测 + 英文人工五类正反例）/
+//     下一 turn 结束或累计 12 模型步到期 / 用户回复·goal_ask·pending 清除 / 只到期一次 / 状态归一化与坏输入不抛。
+import './goal-ask-followup.test.mjs';
+//   · goal-ask-followup-wiring.test.mjs：待用户决定提醒运行层接线（独立类/开关/状态；末 500 字命中；
+//     下一 turn 结束或累计 12 模型步先到注入一次；用户回复/已调 goal_ask/pending 清除；与里程碑共用最终回复读取）。
+import './goal-ask-followup-wiring.test.mjs';
 
 // ── 可选用例：目录里存在才加载 ────────────────────────────────────────────
 // 将来新增可选用例时写在这里；文件不存在就直接跳过，不会把垫片写崩。

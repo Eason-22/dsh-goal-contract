@@ -6,15 +6,25 @@
  *   验收员连续三次问「缺 X 的读数」—— 因为我们的证据是**按测试文件**组织的
  *   （一个测试文件覆盖好几个子项），**没有「每条验收一项读数」的东西**。
  *   于是每次结单都在猜「该跑哪个文件」，猜错就再被驳回一轮。
- * ⇒ 这份脚本按**目标契约的结构**（14 条）逐条给读数：
+ * ⇒ 这份脚本按**目标契约的结构**逐条给读数（当前 16 条；2026-12-19 第二轮新增 [2.5] 待用户决定提醒）：
  *   `[n.m] ✔ 结论 —— 读数`，一条一行，**读数全是当场跑出来的**（真调工具 / 真读账本 / 真扫源码），
  *   任何一条不满足 ⇒ 该行 `✘` 且整个进程非零退出。
  *   它同时是**交付物的复核入口**：别人 clone 下来 `node scripts/evidence-0.5.0.mjs` 就知道过没过。
  * ★ 本轮口径迁移：已删除的执行方案 / 执行文档旧断言不再要求；[2.1] 改验「执行方案整套移除」，
- *   [2.3] 改验「里程碑更新提醒（完成句+实词线索 + 24 步/4 turn 双冷却）」，
- *   [2.4] 增验「目标创建提醒（逐字文案 / 通用交付证据 / 首次后每个新 turn 一次直到建目标 / 已有目标不注入 / 开关）
+ *   [2.3] 改验「里程碑更新提醒（软提醒文案 B 逐字/不点名 + 全部命中项不排序不截断 + 24 步/4 turn 双冷却 + amend/declare 后旧的完成申请作废、不再挡住提醒资格）」
+ *   + 2026-12-19 第二轮最终口径：冷却中命中当场丢弃、不落盘待发、无新命中不补发；一次性未过提醒（新 reject 后下一个模型步注入一次、不按冷却卡）；状态 v2 无 pendingReminder 与旧 v1 兼容；中文「验收通过/未验收通过」与英文完成句正反例；
+ *   [2.4] 增验「目标创建提醒 rev2（逐字新文案 210 码点 / 没有正在推进的目标 + 正偶数轮（第 2、4、6…轮）才注入 / 同 turn 不重复 / 有正在推进的目标（advancingGoalExists=true）不注入 / turn 缺失不猜奇偶 / 开关）
  *   + Goals and milestones 系统提示段不再注册（源码零残留、四条工具描述保留）」，
  *   [3.2] 增验「state.notes 归约（31 surfaced→1 条、固定 8 键、超 200 条裁剪仍保留）」。
+ * ★ 2026-12-18 死锁修复口径同步：[1.2] 增验 judge 三档使用建议（三处 schema 同一说明）+ human 判定被 accept 挡回时
+ *   回执要求模型立刻用 goal_ask(action:"ask") 挂确认卡（选项「确认通过」/「还没通过」，用户确认后走 byUser:true）
+ *   + 回执模板（10 分钟有效期 / 自动恢复 / human「还没通过」出路 / amend 改 judge）+ 仍 waiting 的 paused restart 被拒
+ *   + byUser 确认通过自动追加 restart 回 active（t16–t22 口径）；
+ *   [2.3] 增验 amend/declare 后旧的 pending 完成申请作废（status=superseded）⇒ 里程碑提醒资格恢复，修订后的新申请仍挡住；
+ * ★ 2026-12-19 第二轮最终口径：[2.3] 的旧文案断言（「面板收成两列」出现在提醒里 / accept 指引片段）改为新口径看门狗：
+ *   文案 B / 未过提醒逐字、不点名 / 不拼 milestoneId、删除的旧常量函数零残留、多命中不排序不截断、冷却中命中丢弃不落盘待发且无新命中不补发、中文验收通过/未验收通过、英文完成句正反例、未过提醒按水位一次性、状态 v2 无 pendingReminder 与 v1 兼容；
+ *   [2.4] 把「无目标 / 已有目标」的旧读数口径改为「没有正在推进的目标 / 有正在推进的目标」（纯函数只认调用方传入的 advancingGoalExists 标志），并新增运行层完成冻结 2 turn + 《目标已完成·后续提醒》逐字检查；
+ *   [2.5] 新增待用户决定提醒独立类检查（常量 / 第 15 类开关 / 中英正反例 / 尾部 500 码点 / 12 模型步与下一 turn 结束先到一次）。
  *
  * ★ 干净检出可跑（验收硬要求）：
  *   只用 `src/` + `test/` + `package.json`，**不碰 .git / .work / 任何缓存**；
@@ -29,20 +39,46 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildGoalToolDefinitions, evidenceFingerprint, pathWithinScope } from '../src/tools.js';
-import { buildStatePayload, PANEL_ENTRY_LIMIT } from '../src/state-route.js';
-import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { buildStatePayload, PANEL_ENTRY_LIMIT, flushBoundedAppends } from '../src/state-route.js';
+import { completionRequestOf, createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { apply } from '../src/index.js';
 import {
+    MILESTONE_COMPLETION_EN_MARKERS,
+    MILESTONE_COMPLETION_MARKERS,
+    MILESTONE_FAILED_REMINDER_TEXT,
+    MILESTONE_REMINDER_STATE_FILE,
+    MILESTONE_REMINDER_STATE_VERSION,
+    MILESTONE_REMINDER_TEXT,
+    MILESTONE_SENTENCE_EXCLUDE_EN_WORDS,
+    MILESTONE_SENTENCE_EXCLUDE_WORDS,
+    isMilestoneReminderEligible,
     matchPendingMilestones,
     milestoneReminderCoolingDown,
     milestoneReminderText,
+    normalizeMilestoneReminderState,
 } from '../src/milestone-reminder.js';
 import {
     GOAL_CREATE_REMINDER_TEXT,
     goalCreateReminderDue,
     goalCreateReminderTurnKey,
-    isGoalCreateDeliveryEvidence,
     normalizeGoalCreateReminderState,
 } from '../src/goal-create-reminder.js';
+import {
+    GOAL_ASK_FOLLOWUP_AUDIT_REASON,
+    GOAL_ASK_FOLLOWUP_CLASS,
+    GOAL_ASK_FOLLOWUP_MAX_STEPS,
+    GOAL_ASK_FOLLOWUP_STATE_FILE,
+    GOAL_ASK_FOLLOWUP_STATE_VERSION,
+    GOAL_ASK_FOLLOWUP_TAIL_CHARS,
+    GOAL_ASK_FOLLOWUP_TEXT,
+    advanceGoalAskFollowupStep,
+    advanceGoalAskFollowupTurnEnd,
+    goalAskFollowupMatches,
+    goalAskFollowupPendingOf,
+    goalAskFollowupTailOf,
+    normalizeGoalAskFollowupState,
+    recordGoalAskFollowupAsk,
+} from '../src/goal-ask-followup.js';
 import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS } from '../src/rules.js';
 import * as goalToolsApi from '../src/tools.js';
 import { listJsFiles, scanBareLedgerAwaits, scanErrorPaths } from '../test/_error-path-scan.mjs';
@@ -90,7 +126,7 @@ function readAllSources(dir) {
 
 const SNAPSHOT = readAllSources(SRC);
 
-// ── 15 条检查 ────────────────────────────────────────────────────────────────
+// ── 16 条检查 ────────────────────────────────────────────────────────────────
 // 每条：{ id, title, run() ⇒ { ok, reading } }。读数一律**现算**，不许写死。
 
 /** 1.1 父子结构：里程碑为父、验收条目为子 —— **逐条 id + 文本 diff 为空**（不是只比数量）。 */
@@ -230,10 +266,68 @@ async function checkMachineJudge() {
     //   第 3 次照旧不放行（不会因为「又试了一次」就自动通过）。
     const escalationOk = escalatedAt === 2 && rounds.every((one) => one.ok === false) && pauses === 1;
 
+    // ⑥ ★★ 死锁修复③ + judge 三档说明：
+    //    · 三处 schema 的 judge 说明共用同一句（三档使用建议：能用命令/文件验证的优先 machine；model 按冻结 rubric；human 只留确实要本人拍板）；
+    //    · judge=human 的验收被 accept 挡回时，回执要求模型**立刻**用 goal_ask(action:"ask") 挂确认卡
+    //      （选项「确认通过」/「还没通过」），用户确认后走 goal_milestone(action:"accept", …, byUser:true, evidence)；
+    //    · 账本行为不变：只写一条 pause（state=paused），不自动勾选（无 accept）、不写 reject（不占补证次数）。
+    const humanEnv = makeEnv();
+    const judgeAdviceHits = count(JSON.stringify(humanEnv.defs), '一用 accept 就会让整个目标暂停等你拍板');
+    await call(humanEnv.defsByName, 'goal_lifecycle', {
+        action: 'declare', objective: '把证据清单做出来',
+        milestones: [{
+            id: 'm1', title: '里程碑一',
+            acceptance: [{ id: 'a1', claim: '第一条验收条目', judge: 'human' }],
+        }],
+    }, 'ev-human');
+    const humanBounce = await call(humanEnv.defsByName, 'goal_milestone', {
+        action: 'accept', index: 1, milestone: 'a1',
+    }, 'ev-human');
+    const humanMessage = String(humanBounce?.message ?? '');
+    const humanHistory = await humanEnv.ledger.history('ev-human');
+    const humanPauses = humanHistory.filter((one) => one.kind === 'pause');
+    const humanAccepts = humanHistory.filter((one) => one.kind === 'accept').length;
+    const humanRejects = humanHistory.filter((one) => one.kind === 'reject').length;
+    // ★★ t16–t22 新口径：
+    //    · 仍停在「等你拍板」的 paused ⇒ restart 仍拒绝；
+    //    · 照回执用 byUser:true 确认通过 ⇒ 自动追加 restart 回 active，回执写明自动恢复（不用手动 restart）；
+    //    · 同一公共模板含 10 分钟有效期、自动恢复、human 档「还没通过」的真实出路（重新挂卡 / amend 改 judge）。
+    const restartWhileWaiting = await call(humanEnv.defsByName, 'goal_lifecycle', {
+        action: 'restart', reason: '试着不等用户直接恢复',
+    }, 'ev-human');
+    const humanConfirmed = await call(humanEnv.defsByName, 'goal_milestone', {
+        action: 'accept', milestoneId: 'm1', acceptanceId: 'a1', byUser: true, evidence: '用户回答确认卡：确认通过',
+    }, 'ev-human');
+    const humanAfterConfirm = await humanEnv.ledger.history('ev-human');
+    const humanRestarts = humanAfterConfirm.filter((one) => one.kind === 'restart').length;
+    const humanAcceptAt = humanAfterConfirm.findIndex((one) => one.kind === 'accept');
+    const humanRestartAt = humanAfterConfirm.findIndex((one) => one.kind === 'restart');
+    const humanStateAfter = String((await humanEnv.ledger.state('ev-human'))?.state ?? '');
+    const humanTemplateOk = humanMessage.includes('10 分钟之内有效')
+        && humanMessage.includes('自动恢复为「进行中」')
+        && humanMessage.includes('也不算一次补证失败')
+        && humanMessage.includes('再交证据也不会自动通过')
+        && humanMessage.includes('goal_lifecycle(action:"amend")');
+    const humanResumeOk = restartWhileWaiting?.ok === false
+        && humanConfirmed?.ok === true
+        && String(humanConfirmed?.message ?? '').includes('目标已恢复为「进行中」')
+        && humanRestarts === 1 && humanAcceptAt >= 0 && humanRestartAt > humanAcceptAt && humanStateAfter === 'active';
+    const humanOk = judgeAdviceHits === 3
+        && humanBounce?.ok === false && humanBounce?.waitingHuman === true && humanBounce?.needsHuman === true
+        && humanMessage.includes('goal_ask(action:"ask")')
+        && humanMessage.includes('goal_milestone(action:"accept"')
+        && humanMessage.includes('byUser:true')
+        && humanMessage.includes('确认通过') && humanMessage.includes('还没通过')
+        && humanMessage.includes('第一条验收条目')
+        && humanMessage.includes('用户没回答时传 byUser:true 会被拒')
+        && humanPauses.length === 1 && humanPauses[0]?.state === 'paused'
+        && humanAccepts === 0 && humanRejects === 0
+        && humanTemplateOk && humanResumeOk;
+
     const ok = passed?.ok === true && passed?.unreviewed === true
         && String(failed?.failedCheckId ?? '') === 'c1'
         && unreviewed?.ok === true && unreviewed?.unreviewed === true
-        && frozen && escalationOk;
+        && frozen && escalationOk && humanOk;
     return {
         ok,
         reading: `checks 全过 ⇒ 免证据 ok=${String(passed?.ok)}（未评审 ${String(passed?.unreviewed)}）`
@@ -243,7 +337,16 @@ async function checkMachineJudge() {
             + `（${frozen ? '改它无效' : '被改动了'}）`
             + `｜连续失败：3 次 ok=${JSON.stringify(rounds.map((one) => one.ok))}，`
             + `第 ${escalatedAt} 次转人工（escalated=${JSON.stringify(rounds.map((one) => one.escalated))}），`
-            + `账面 reject×${rejects} / pause×${pauses}`,
+            + `账面 reject×${rejects} / pause×${pauses}`
+            + `｜judge 三档说明命中 ${judgeAdviceHits}/3 处`
+            + `｜human 被 accept 挡回：ok=${String(humanBounce?.ok)}、waitingHuman=${String(humanBounce?.waitingHuman)}、`
+            + `回执要求立刻 goal_ask 挂确认卡=${String(humanMessage.includes('goal_ask(action:"ask")'))}、`
+            + `选项「确认通过」/「还没通过」=${String(humanMessage.includes('确认通过') && humanMessage.includes('还没通过'))}、`
+            + `byUser:true 指引=${String(humanMessage.includes('byUser:true'))}、`
+            + `账面 accept×${humanAccepts} / reject×${humanRejects} / pause×${humanPauses.length}（state=${String(humanPauses[0]?.state)}）`
+            + `｜回执模板（10 分钟有效期 / 自动恢复 / human「还没通过」出路 / amend 改 judge）=${String(humanTemplateOk)}`
+            + `｜仍 waiting 的 paused restart 被拒=${String(restartWhileWaiting?.ok === false)}`
+            + `｜byUser 确认通过自动恢复 active=${String(humanResumeOk)}（restart×${humanRestarts}，state=${humanStateAfter}）`,
     };
 }
 
@@ -366,8 +469,21 @@ async function checkScopeNeedsApproval() {
     };
 }
 
-/** 2.3 里程碑更新提醒：完成句 + 未勾项实词线索匹配 + 24 步/4 turn 双冷却 + 短文案。 */
+/**
+ * 2.3 里程碑更新提醒 / 未过提醒（2026-12-19 复核后新口径看门狗）：
+ *   · 文案 B / 未过提醒逐字；不点名、不拼 milestoneId、无旧硬断言；
+ *   · 旧常量 / 旧函数 / 旧单槽候选零残留；
+ *   · 匹配正反例不变；多命中按 pending 原顺序返回全部命中项（不排序、不截断、无 score）；
+ *   · 双冷却 24 步 AND 4 turn 真值表；amend/declare 作废旧完成申请恢复资格、新 pending 仍挡住；
+ *   · 状态 v2 规整 / 无 pendingReminder / 旧 v1 可读 / 旧数据带 pendingReminder 被忽略丢弃 / 未过待提醒与水位保留；
+ *   · 中文「验收通过」命中 /「未验收通过」不命中；英文完成句与验收通过正反例（词边界、大小写不敏感）；
+ *   · 运行层实录（真 apply + 真账本）：冷却中命中当场丢弃、不落盘待发 → 步差 24 到点无新命中不补发 →
+ *     新命中且冷却满足后注入文案 B 一次并更新冷却；新 reject 后下一个模型步（即使更新提醒仍冷却）
+ *     注入未过提醒一次、推进水位且不改更新提醒冷却。
+ */
 async function checkMilestoneReminder() {
+    const EXPECTED_TEXT = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就马上用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，让用户看到真实进度；如果还没完成，或这条提醒不对，直接忽略本条即可，不影响你继续做事。';
+    const EXPECTED_FAILED_TEXT = '【里程碑未过提醒】你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。';
     const pending = [{
         key: 'm1:a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '面板收成两列',
     }];
@@ -383,155 +499,397 @@ async function checkMilestoneReminder() {
     const question = matchPendingMilestones({ replyText: '已完成：面板收成两列？', pending });
     const negative = matchPendingMilestones({ replyText: '还没有完成：面板收成两列。', pending });
 
+    // 2026-12-19 第二轮：中文「验收通过」命中 /「未验收通过」不命中；英文完成句 / 验收通过正反例（词边界、大小写不敏感）。
+    const acceptanceHit = matchPendingMilestones({ replyText: '验收通过：面板收成两列。', pending });
+    const acceptanceNeg = matchPendingMilestones({ replyText: '未验收通过：面板收成两列。', pending });
+    const enPending = [{ key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: 'Export report' }];
+    const enHit = matchPendingMilestones({ replyText: 'All tests passed for the export report.', pending: enPending });
+    const enAccept = matchPendingMilestones({ replyText: 'The acceptance checks passed for the export report.', pending: enPending });
+    const enNeg = matchPendingMilestones({ replyText: 'The tests have not passed yet for the export report.', pending: enPending });
+    const enPlan = matchPendingMilestones({ replyText: 'The export report will be completed next.', pending: enPending });
+    const zhAcceptOk = MILESTONE_COMPLETION_MARKERS.includes('验收通过')
+        && MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('未验收通过')
+        && acceptanceHit.length === 1 && acceptanceHit[0]?.sentence === '验收通过：面板收成两列。'
+        && acceptanceNeg.length === 0;
+    const enAcceptOk = MILESTONE_COMPLETION_EN_MARKERS.includes('all tests pass')
+        && MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.includes('not')
+        && enHit.length === 1 && enAccept.length === 1
+        && enHit[0]?.sharedClues?.includes('export') === true
+        && enNeg.length === 0 && enPlan.length === 0;
+
+    // 多命中：全部返回、按 pending 原顺序、不截断、不排序、无 score（文案不点名）。
+    const multiPending = [
+        { key: 'm1:a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '面板收成两列' },
+        { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板布局调整' },
+        { key: 'm3', kind: 'milestone', milestoneId: 'm3', acceptanceId: '', title: '面板样式统一' },
+    ];
+    const multi = matchPendingMilestones({
+        replyText: '面板已经收成两列，面板样式已统一，布局调整也已完成。',
+        pending: multiPending,
+    });
+    const multiOk = multi.length === 3
+        && multi.map((one) => one.key).join(',') === 'm1:a1,m2,m3'
+        && multi.every((one) => !Object.prototype.hasOwnProperty.call(one, 'score'));
+
     // 双冷却真值表边界（24 步 AND 4 turn 同时满足才可注入）。
     const cooling23 = milestoneReminderCoolingDown({ currentStep: 123, currentTurn: 20, lastInjectedStep: 100, lastInjectedTurn: 10 });
     const ready24 = milestoneReminderCoolingDown({ currentStep: 124, currentTurn: 20, lastInjectedStep: 100, lastInjectedTurn: 10 });
     const coolingTurn = milestoneReminderCoolingDown({ currentStep: 200, currentTurn: 13, lastInjectedStep: 100, lastInjectedTurn: 10 });
     const readyTurn = milestoneReminderCoolingDown({ currentStep: 200, currentTurn: 14, lastInjectedStep: 100, lastInjectedTurn: 10 });
 
+    // 文案 B 逐字、不点名、不拼 milestoneId、无旧硬断言；空 / 非法输入 → ''；未过提醒逐字。
     const text = milestoneReminderText(positive);
-    const textOk = text.includes('【里程碑更新提醒】')
-        && text.includes('goal_milestone(action:"accept")')
-        && text.includes('面板收成两列');
+    const oldHardAssertion = '你刚才说的事' + '已完成';
+    const oldIdLabel = 'milestoneId' + '="';
+    const textOk = MILESTONE_REMINDER_TEXT === EXPECTED_TEXT
+        && text === EXPECTED_TEXT
+        && milestoneReminderText([]) === ''
+        && milestoneReminderText(null) === ''
+        && !text.includes(oldHardAssertion)
+        && !text.includes(oldIdLabel)
+        && !text.includes('面板收成两列')
+        && MILESTONE_FAILED_REMINDER_TEXT === EXPECTED_FAILED_TEXT
+        && MILESTONE_FAILED_REMINDER_TEXT.includes('你刚才的验收没有通过（被拒或未评审）');
+
+    // 旧设计连名字删干净：旧常量 / 旧函数 / 旧单槽候选在相关源码里 0 残留。
+    const sourceText = ['src/milestone-reminder.js', 'src/index.js', 'src/rules.js']
+        .map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')).join('\n');
+    const BANNED_OLD = [
+        oldHardAssertion,
+        'MILESTONE_REMINDER_MAX_ITEMS',
+        'MILESTONE_REMINDER_TITLE_MAX',
+        'displayTitleOf',
+        'idsLabelOf',
+        'milestoneReminderCandidates',
+    ];
+    const residue = BANNED_OLD.reduce((sum, word) => sum + sourceText.split(word).length - 1, 0);
 
     const matchOk = positive.length === 1 && shared.length >= 1
         && first.title === '面板收成两列'
         && generic.length === 0 && noClue.length === 0 && question.length === 0 && negative.length === 0;
     const cooldownOk = cooling23 === true && ready24 === false && coolingTurn === true && readyTurn === false;
-    const ok = matchOk && cooldownOk && textOk;
+
+    // ★★ 死锁修复②：amend / declare 之后旧的「等你确认完成」作废 —— 不再挡住里程碑更新提醒资格。
+    //   修订前旧的 pending 申请挡住提醒；amend / declare 之后 completionRequestOf 记 superseded（不 pending）⇒ 恢复可评估；
+    //   修订之后新产生的 pending 申请仍应挡住提醒（闸不是整个删掉）。
+    const reminderContract = {
+        objective: '面板收成两列',
+        allow: [],
+        deny: [],
+        milestones: [{
+            id: 'm1', title: '面板收成两列',
+            acceptance: [{ id: 'a1', claim: '面板收成两列', judge: 'model', rubric: [], waived: false }],
+        }],
+    };
+    const reminderDeclare = {
+        kind: 'declare', revision: 1, at: 1000, from: null, to: reminderContract, reason: '首次声明', by: 'model',
+    };
+    const reminderPending = {
+        kind: 'complete-requested', revision: 1, at: 2000, by: 'model', reason: '申请完成',
+        request: { status: 'pending', reason: '申请完成', summary: '旧目标做完了' },
+    };
+    const reminderAmend = {
+        kind: 'amend', revision: 2, at: 3000, from: reminderContract, to: reminderContract, reason: '修订目标：换新目标', by: 'user',
+    };
+    const reminderRedeclare = { ...reminderDeclare, at: 3000, revision: 2, reason: '重新声明目标' };
+    const entriesBefore = [reminderDeclare, reminderPending];
+    const entriesAfterAmend = [...entriesBefore, reminderAmend];
+    const entriesAfterDeclare = [...entriesBefore, reminderRedeclare];
+    const requestBefore = completionRequestOf(entriesBefore);
+    const requestAfterAmend = completionRequestOf(entriesAfterAmend);
+    const requestAfterDeclare = completionRequestOf(entriesAfterDeclare);
+    const eligibleBefore = isMilestoneReminderEligible(reminderContract, entriesBefore);
+    const eligibleAfterAmend = isMilestoneReminderEligible(reminderContract, entriesAfterAmend);
+    const eligibleAfterDeclare = isMilestoneReminderEligible(reminderContract, entriesAfterDeclare);
+    const newPendingBlocks = isMilestoneReminderEligible(reminderContract, [
+        ...entriesAfterAmend,
+        { ...reminderPending, at: 4000, request: { status: 'pending', reason: '新目标申请完成' } },
+    ]) === false;
+    const amendOk = requestBefore.pending === true && eligibleBefore === false
+        && requestAfterAmend.pending === false && requestAfterAmend.status === 'superseded' && eligibleAfterAmend === true
+        && requestAfterDeclare.pending === false && requestAfterDeclare.status === 'superseded' && eligibleAfterDeclare === true
+        && newPendingBlocks;
+
+    // 状态 v2：旧 v1 可读且其它新字段默认（未过待提醒 / 水位 -1）；状态彻底没有 pendingReminder，
+    // 旧 v1 / v2 原始数据带着它也被忽略丢弃（不恢复待发）。
+    const milestoneSource = fs.readFileSync(path.join(ROOT, 'src/milestone-reminder.js'), 'utf8');
+    const pendingFieldGone = !milestoneSource.includes('pendingReminder');
+    const v1 = normalizeMilestoneReminderState({
+        version: 1,
+        sessions: { s1: { stepSeq: 42, lastInjectedStep: 30, lastInjectedTurn: 7, lastInjectedAt: 123 } },
+    });
+    const v1Session = v1.sessions?.s1 ?? {};
+    const v1Ok = v1.version === MILESTONE_REMINDER_STATE_VERSION && v1.version === 2
+        && v1Session.stepSeq === 42 && v1Session.lastInjectedStep === 30
+        && v1Session.lastInjectedTurn === 7 && v1Session.lastInjectedAt === 123
+        && Object.hasOwn(v1Session, 'pendingReminder') === false
+        && v1Session.pendingFailedReminder === false && v1Session.acceptanceFailedWatermark === -1;
+    const v2 = normalizeMilestoneReminderState({
+        version: 2,
+        sessions: {
+            s1: {
+                stepSeq: 50, lastInjectedStep: 40, lastInjectedTurn: 8, lastInjectedAt: 456,
+                pendingReminder: { at: 7, step: 44, turn: 9 },
+                pendingFailedReminder: true,
+                acceptanceFailedWatermark: 3,
+            },
+        },
+    });
+    const v2Session = v2.sessions?.s1 ?? {};
+    const v2Ok = v2.version === 2 && Object.hasOwn(v2Session, 'pendingReminder') === false
+        && v2Session.stepSeq === 50 && v2Session.lastInjectedStep === 40
+        && v2Session.lastInjectedTurn === 8 && v2Session.lastInjectedAt === 456
+        && v2Session.pendingFailedReminder === true && v2Session.acceptanceFailedWatermark === 3;
+    const stateOk = pendingFieldGone && v1Ok && v2Ok;
+
+    // 运行层实录：真 apply + 真账本 + 真状态文件（临时目录，仅用内存账本端口，不碰用户目录）。
+    const wiring = await runMilestoneReminderWiring();
+    const ok = matchOk && cooldownOk && textOk && multiOk && amendOk && stateOk && zhAcceptOk && enAcceptOk && residue === 0 && wiring.ok;
     return {
         ok,
         reading: `正例命中 ${positive.length} 条（「${String(first.title ?? '')}」shared 线索 ${shared.length} 个：${shared.slice(0, 4).join('、')}）`
             + `｜反例（泛词/无线索/问句/否定）命中 ${[generic, noClue, question, negative].map((one) => one.length).join('/')}`
+            + `｜多命中全部返回且按 pending 原序不截断=${String(multiOk)}（${multi.length} 条）`
             + `｜双冷却：23 步冷却=${String(cooling23)}、24 步冷却=${String(ready24)}；`
             + `3 turn 冷却=${String(coolingTurn)}、4 turn 冷却=${String(readyTurn)}`
-            + `｜文案含 headline=${String(text.includes('【里程碑更新提醒】'))}、accept 指引=${String(text.includes('goal_milestone(action:"accept")'))}`,
+            + `｜文案 B 逐字=${String(text === EXPECTED_TEXT)}、不点名/不拼 id=${String(!text.includes('面板收成两列') && !text.includes(oldIdLabel) && !text.includes(oldHardAssertion))}、空→空串=${String(milestoneReminderText([]) === '')}`
+            + `｜未过提醒逐字=${String(MILESTONE_FAILED_REMINDER_TEXT === EXPECTED_FAILED_TEXT)}`
+            + `｜旧常量/旧函数/旧单槽残留 ${residue} 处`
+            + `｜中文验收通过命中/未验收通过不命中=${String(zhAcceptOk)}｜英文完成句/验收通过正反例（词边界）=${String(enAcceptOk)}`
+            + `｜状态 v2 无 pendingReminder=${String(v2Ok)}、旧 v1 兼容且其余字段默认=${String(v1Ok)}、源码无该字段=${String(pendingFieldGone)}`
+            + `｜amend/declare 作废旧完成申请：修订前旧 pending 挡住提醒=${String(requestBefore.pending === true && eligibleBefore === false)}；`
+            + `amend 后 pending=${String(requestAfterAmend.pending)}/status=${requestAfterAmend.status}/恢复可评估=${String(eligibleAfterAmend)}；`
+            + `declare 后 pending=${String(requestAfterDeclare.pending)}/status=${requestAfterDeclare.status}/恢复可评估=${String(eligibleAfterDeclare)}；`
+            + `修订后的新 pending 仍挡住=${String(newPendingBlocks)}`
+            + `｜运行层：${wiring.detail}`,
     };
 }
 
 /**
+ * `[2.3]` 的运行层实录（临时目录 + 内存账本，结束清理）—— 最终口径「冷却中命中丢弃、无新命中不补发」：
+ *   ① 回合末命中 → 下一步步差 23 冷却中：命中当场丢弃，不注入、不写审计、不写待发；
+ *   ② 再下一步步差 24 且 turn 差 10：没有新的最终回复命中 ⇒ 仍不注入、不补发旧命中；
+ *   ③ 新的最终回复再次命中且冷却满足 ⇒ 注入文案 B 一次、写 `injected:true` 审计、更新冷却；
+ *   ④ 追加一条带 accept 载荷的 reject → 下一步即使更新提醒仍冷却，也注入未过提醒一次、水位 0→1、
+ *      不更新更新提醒冷却；没有新事件下一步不再注入（审计仍只有 2 行）。
+ */
+async function runMilestoneReminderWiring() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ev-reminder-'));
+    const originalLog = console.log;
+    const originalWarn = console.warn;
+    console.log = () => {};
+    console.warn = () => {};
+    try {
+        const quiet = { info() {}, warn() {}, debug() {}, error() {}, log() {} };
+        const handlers = new Map();
+        const ctx = {
+            logger: quiet,
+            provide: () => {},
+            reflect: { get: () => undefined },
+            inject: (_deps, cb) => cb({ tools: { register: () => () => {}, guard: () => () => {} }, effect: () => {} }),
+            on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+        };
+        const sid = 'ev-ms-reminder';
+        const contract = {
+            objective: '面板收成两列',
+            allow: [],
+            deny: [],
+            milestones: [{ id: 'm1', title: '面板收成两列', trigger: '', acceptance: [] }],
+        };
+        fs.writeFileSync(path.join(dir, MILESTONE_REMINDER_STATE_FILE), JSON.stringify({
+            version: 2,
+            sessions: {
+                [sid]: {
+                    stepSeq: 122, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900,
+                    pendingFailedReminder: false, acceptanceFailedWatermark: 0,
+                },
+            },
+        }), 'utf8');
+        const service = apply(ctx, { stateDir: dir });
+        await service.ledger.append({
+            goalId: sid, revision: 1, at: 1000, kind: 'declare', from: null,
+            to: contract, reason: '首次声明目标契约', by: 'model',
+        });
+        const readState = () => JSON.parse(
+            fs.readFileSync(path.join(dir, MILESTONE_REMINDER_STATE_FILE), 'utf8'),
+        ).sessions[sid];
+        const step = async (turn) => {
+            const decision = await handlers.get('agent/pre-step')(
+                { agent: { session: { id: sid } }, turn },
+                async () => ({
+                    messages: [{
+                        role: 'user', id: `u-${turn}`, source: { kind: 'user' },
+                        content: [{ type: 'text', text: '继续' }],
+                    }],
+                }),
+            );
+            const texts = (Array.isArray(decision?.messages) ? decision.messages : [])
+                .filter((message) => message?.source?.kind === 'system')
+                .map((message) => (Array.isArray(message?.content)
+                    ? message.content.map((part) => String(part?.text ?? '')).join('')
+                    : String(message?.content ?? '')));
+            return {
+                reminders: texts.filter((one) => one === MILESTONE_REMINDER_TEXT),
+                failed: texts.filter((one) => one === MILESTONE_FAILED_REMINDER_TEXT),
+            };
+        };
+        const audit = async () => {
+            await flushBoundedAppends();
+            const file = path.join(dir, 'injections.jsonl');
+            if (!fs.existsSync(file)) return [];
+            return fs.readFileSync(file, 'utf8').split('\n').map((line) => line.trim())
+                .filter((line) => line !== '').map((line) => JSON.parse(line))
+                .filter((row) => row.class === 'milestone-reminder');
+        };
+
+        // ① 回合末：最终回复含完成句 × 未勾里程碑 ⇒ 命中；下一步步差 23 < 24 冷却中 ⇒ 命中当场丢弃。
+        handlers.get('session/event')({ id: sid }, {
+            type: 'assistant/message',
+            data: { turn: 20, step: 1, message: { content: [{ type: 'text', text: '面板已经收成两列，已完成。' }] } },
+        });
+        await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
+        // 第一步：stepSeq 122 → 123，步差 23 < 24；turn 差 10；冷却中命中丢弃、不落盘待发、不注入、不写审计。
+        const cooled = await step(20);
+        const stateCooled = readState();
+        const discarded = cooled.reminders.length === 0 && cooled.failed.length === 0
+            && stateCooled.stepSeq === 123 && stateCooled.lastInjectedStep === 100
+            && stateCooled.lastInjectedTurn === 10
+            && Object.hasOwn(stateCooled, 'pendingReminder') === false
+            && (await audit()).length === 0;
+        // ② 第二步：stepSeq 124，步差 24 且 turn 差 10，但没有新的最终回复命中 ⇒ 不补发旧命中、不注入。
+        const noBackfill = await step(20);
+        const stateNoBackfill = readState();
+        const noBackfillOk = noBackfill.reminders.length === 0 && noBackfill.failed.length === 0
+            && stateNoBackfill.stepSeq === 124 && stateNoBackfill.lastInjectedStep === 100
+            && stateNoBackfill.lastInjectedTurn === 10
+            && Object.hasOwn(stateNoBackfill, 'pendingReminder') === false
+            && (await audit()).length === 0;
+        // ③ 新的最终回复再次命中（冷却已满足）⇒ 紧接的下一模型步注入文案 B 一次并更新冷却。
+        handlers.get('session/event')({ id: sid }, {
+            type: 'assistant/message',
+            data: { turn: 20, step: 2, message: { content: [{ type: 'text', text: '面板已经收成两列，已完成。' }] } },
+        });
+        await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
+        const ready = await step(20);
+        const stateReady = readState();
+        const auditAfterReady = await audit();
+        const delivered = ready.reminders.length === 1 && ready.failed.length === 0
+            && stateReady.stepSeq === 125 && stateReady.lastInjectedStep === 125
+            && stateReady.lastInjectedTurn === 20
+            && Object.hasOwn(stateReady, 'pendingReminder') === false
+            && auditAfterReady.length === 1 && auditAfterReady[0].injected === true
+            && auditAfterReady[0].class === 'milestone-reminder' && auditAfterReady[0].turn === 20;
+        // ④ 新 reject（带 accept 载荷）⇒ 下一个模型步即使更新提醒仍冷却，也注入一次未过提醒。
+        await service.ledger.append({
+            goalId: sid, revision: 1, at: 5000, kind: 'reject', from: contract, to: contract,
+            reason: '验收员说证据不够：证据不充分', by: 'model',
+            accept: {
+                index: 0, checked: false, text: '面板收成两列', acceptance: '', acceptanceText: '',
+                milestone: 'm1', milestoneText: '面板收成两列', evidence: 'node --test（exit 1）', exitCode: 1,
+            },
+        });
+        const afterReject = await step(21);
+        const stateAfterReject = readState();
+        const auditAfterReject = await audit();
+        const failedOnce = afterReject.failed.length === 1 && afterReject.reminders.length === 0
+            && stateAfterReject.pendingFailedReminder === false
+            && stateAfterReject.acceptanceFailedWatermark === 1
+            && stateAfterReject.lastInjectedStep === 125 && stateAfterReject.lastInjectedTurn === 20
+            && Object.hasOwn(stateAfterReject, 'pendingReminder') === false
+            && auditAfterReject.length === 2 && auditAfterReject[1].injected === true
+            && auditAfterReject[1].class === 'milestone-reminder';
+        // ⑤ 没有新的未过事件：下一步不再注入未过提醒、不写新审计。
+        const quietStep = await step(22);
+        const failedOnceOnly = quietStep.failed.length === 0 && quietStep.reminders.length === 0
+            && (await audit()).length === 2;
+        return {
+            ok: discarded && noBackfillOk && delivered && failedOnce && failedOnceOnly,
+            detail: `冷却中(23步)命中丢弃且无待发键=${String(discarded)}｜到点(24步)无新命中不补发=${String(noBackfillOk)}`
+                + `｜新命中且冷却满足后注入文案 B 一次并更新冷却=${String(delivered)}`
+                + `｜新 reject 后未过提醒一次(不按冷却卡/不改更新冷却/水位→1)=${String(failedOnce)}｜无新事件不重复=${String(failedOnceOnly)}`,
+        };
+    } catch (error) {
+        return { ok: false, detail: `运行层实录跑崩了：${String(error?.message ?? error)}` };
+    } finally {
+        console.log = originalLog;
+        console.warn = originalWarn;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+/**
  * 2.4 目标创建提醒 + 去掉 Goals and milestones 系统提示段：
- *   · 文案逐字（独立字面量比对，181 码点）；
- *   · 通用交付证据：改工作区文件 / 非只读命令 / 对外改状态 = true；只读 / run_code / 临时目录写 / 临时脚本 / 本插件工具 = false；
- *   · turn 键：有宿主 turn 用 turn:<n>；缺失退回 human:<真人消息标识>；都无 → ''；
- *   · 节奏：首次 true；同 turn false；新 turn 无新证据仍 true（不按步数冷却）；已有目标 false；空 turn false；
- *   · 状态规整、开关末尾追加且默认开；
+ *   · 文案逐字（独立字面量比对，210 码点；条件式：已确认实施方案才建目标，讨论/查资料/简单改文档不用建）；
+ *   · 到期判断（纯函数 goalCreateReminderDue）：调用方传入 advancingGoalExists=false（= 没有正在推进的目标）+ 正偶数 turn + 该 turn 未处理即到期；
+ *     advancingGoalExists=true（= 有正在推进的目标）/ 奇数轮 / 空 turn / 非正偶数 turn 均 false；没有新增注入通道；
+ *     ★ 2026-12-18 口径：主会话「有没有正在推进的目标」由 index.js 读账本判定（只有建过目标 + active + 不在等你拍板 + 无待确认完成申请
+ *       才算「正在推进」；账本为空 / paused / complete / 等你确认完成 / 等你拍板都照常提醒）；纯函数只认调用方传入的 advancingGoalExists 标志。
+ *   · turn 键只认宿主正整数 turn（数字或数字串）→ turn:<n>；缺失 / 小数 / 0 / 负数 / 非数字串 → ''（不用真人消息标识兜底）；
+ *   · 状态规整为 3 键（lastInjectedTurnKey / lastInjectedAt / lastSuppressedTurnKey），旧 deliverySeen / evidenceAt 丢弃、开关末尾追加且默认开；
  *   · 系统提示段不再注册：src 零残留 + tools 不再导出旧段 + 四条工具描述仍保留。
  */
 async function checkGoalCreateReminder() {
-    const EXPECTED_TEXT = '【目标创建提醒】检测到你已经开始动手干活了，但这个会话还没有目标、里程碑及对应验收，这会导致用户无法知道你后续的工作细节和进度。请主动调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收。';
+    const EXPECTED_TEXT = '【目标创建提醒】如果你和用户已经确认了实施方案，且接下来是要落地并验收的多步任务，请先调用 goal_lifecycle({ action: "declare", objective: "这次要做成什么", milestones: [{ title: "做完能看见的结果" }] }) 建好目标、里程碑及对应验收，再动手；如果还在讨论方案、只是查资料或回答提问，或者只是简单改个文档这类小活，不用创建目标，忽略本条即可。';
     const textOk = GOAL_CREATE_REMINDER_TEXT === EXPECTED_TEXT
-        && Array.from(GOAL_CREATE_REMINDER_TEXT).length === 181;
+        && Array.from(GOAL_CREATE_REMINDER_TEXT).length === 210
+        && GOAL_CREATE_REMINDER_TEXT.includes('已经确认了实施方案')
+        && GOAL_CREATE_REMINDER_TEXT.includes('简单改个文档这类小活，不用创建目标')
+        && !GOAL_CREATE_REMINDER_TEXT.includes('检测到你已经开始动手干活了');
 
-    const tmpDir = os.tmpdir();
-    // ★ 合成一个**不在系统临时目录下**的工作区根：干净检出副本本身可能就在 tmpdir 下（那时
-    //   ROOT 会被「临时目录路径不算交付」正确排除）—— 证据判定要用与仓库实际位置无关的路径。
-    const workspaceRoot = path.join(path.parse(tmpDir).root, 'ev-goal-create-reminder-workspace');
-    const workspaceFile = path.join(workspaceRoot, 'src', 'ev-goal-create-reminder-probe.js');
-    const tmpFile = path.join(tmpDir, 'ev-goal-create-reminder-probe.mjs');
-    const positiveCases = [
-        isGoalCreateDeliveryEvidence({
-            tool: 'write',
-            args: { file_path: workspaceFile },
-            action: { tool: 'write', kind: 'write', path: workspaceFile },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'pwsh',
-            args: { command: 'Set-Content -Path docs/a.md -Value x' },
-            action: { tool: 'pwsh', kind: 'command', command: 'Set-Content -Path docs/a.md -Value x' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'plugin_manager',
-            args: {},
-            action: { tool: 'plugin_manager', kind: 'manage' },
-            tmpDir,
-            workspaceRoot,
-        }),
-    ];
-    const negativeCases = [
-        isGoalCreateDeliveryEvidence({
-            tool: 'read',
-            args: { file_path: path.join(workspaceRoot, 'README.md') },
-            action: { tool: 'read', kind: 'read' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'pwsh',
-            args: { command: 'Get-ChildItem' },
-            action: { tool: 'pwsh', kind: 'command', command: 'Get-ChildItem' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'cua_run_code',
-            args: { code: 'return 1;' },
-            action: { tool: 'cua_run_code', kind: 'command', command: 'return 1;' },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'write',
-            args: { file_path: tmpFile },
-            action: { tool: 'write', kind: 'write', path: tmpFile },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'pwsh',
-            args: { command: `node "${tmpFile}"` },
-            action: { tool: 'pwsh', kind: 'command', command: `node "${tmpFile}"` },
-            tmpDir,
-            workspaceRoot,
-        }),
-        isGoalCreateDeliveryEvidence({
-            tool: 'goal_lifecycle',
-            args: { action: 'declare' },
-            action: { tool: 'goal_lifecycle', kind: 'manage' },
-            tmpDir,
-            workspaceRoot,
-        }),
-    ];
-    const positiveHits = positiveCases.filter((one) => one === true).length;
-    const negativeHits = negativeCases.filter((one) => one === false).length;
-    const evidenceOk = positiveHits === positiveCases.length && negativeHits === negativeCases.length;
-
-    const turnPresent = goalCreateReminderTurnKey({ turn: 3, humanMark: 'id:u-1' }) === 'turn:3';
-    const turnMissing = goalCreateReminderTurnKey({ humanMark: 'id:u-1' }) === 'human:id:u-1';
-    const turnNone = goalCreateReminderTurnKey({}) === '';
-    const turnOk = turnPresent && turnMissing && turnNone;
+    const turnPresent = goalCreateReminderTurnKey({ turn: 3 }) === 'turn:3'
+        && goalCreateReminderTurnKey({ turn: '3' }) === 'turn:3';
+    const turnMissing = goalCreateReminderTurnKey({ humanMark: 'id:u-1' }) === ''
+        && goalCreateReminderTurnKey({ turn: 3.5 }) === ''
+        && goalCreateReminderTurnKey({ turn: 0 }) === ''
+        && goalCreateReminderTurnKey({}) === '';
+    const turnOk = turnPresent && turnMissing;
 
     const firstDue = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    });
+    const oddTurn = goalCreateReminderDue({
+        advancingGoalExists: false, turnKey: 'turn:1', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const sameTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:1', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
     });
-    const nextTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: '',
+    const nextEven = goalCreateReminderDue({
+        advancingGoalExists: false, turnKey: 'turn:4', lastInjectedTurnKey: 'turn:2', lastSuppressedTurnKey: '',
     });
-    const goalExists = goalCreateReminderDue({
-        goalExists: true, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+    // 纯函数只认调用方传入的 advancingGoalExists 标志：true 表示「有正在推进的目标」⇒ 不到期（不算「已有目标」的旧口径）。
+    const advancingGoal = goalCreateReminderDue({
+        advancingGoalExists: true, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const emptyTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
+        advancingGoalExists: false, turnKey: '', lastInjectedTurnKey: '', lastSuppressedTurnKey: '',
     });
     const suppressedTurn = goalCreateReminderDue({
-        goalExists: false, deliverySeen: true, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: 'turn:1', lastSuppressedTurnKey: 'turn:2',
     });
-    const dueOk = firstDue === true && sameTurn === false && nextTurn === true
-        && goalExists === false && emptyTurn === false && suppressedTurn === false;
+    const noEvidenceNeeded = goalCreateReminderDue({
+        advancingGoalExists: false, turnKey: 'turn:2', lastInjectedTurnKey: '', lastSuppressedTurnKey: '', deliverySeen: false,
+    });
+    const dueOk = firstDue === true && oddTurn === false && sameTurn === false && nextEven === true
+        && advancingGoal === false && emptyTurn === false && suppressedTurn === false && noEvidenceNeeded === true;
 
     const emptyState = normalizeGoalCreateReminderState(null);
-    const stateOk = emptyState?.version === 1 && Object.keys(emptyState.sessions ?? {}).length === 0;
+    const legacyState = normalizeGoalCreateReminderState({
+        version: 1,
+        sessions: { s: { deliverySeen: true, evidenceAt: 123, lastInjectedTurnKey: 'turn:2', lastInjectedAt: 5, lastSuppressedTurnKey: '' } },
+    });
+    const legacyEntry = legacyState?.sessions?.s ?? {};
+    const stateOk = emptyState?.version === 1 && Object.keys(emptyState.sessions ?? {}).length === 0
+        && legacyEntry.lastInjectedTurnKey === 'turn:2'
+        && Object.hasOwn(legacyEntry, 'deliverySeen') === false
+        && Object.hasOwn(legacyEntry, 'evidenceAt') === false
+        && Object.keys(legacyEntry).sort().join(',') === 'lastInjectedAt,lastInjectedTurnKey,lastSuppressedTurnKey';
 
-    const toggleOk = INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-create-reminder'
-        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2] === 'milestone-reminder'
-        && INJECTION_TOGGLE_DEFAULTS['goal-create-reminder'] === true;
+    const toggleOk = INJECTION_TOGGLE_CLASSES.length === 15
+        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-ask-followup'
+        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 2] === 'goal-create-reminder'
+        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 3] === 'milestone-reminder'
+        && INJECTION_TOGGLE_DEFAULTS['goal-create-reminder'] === true
+        && INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'] === true;
 
     // 系统提示段「Goals and milestones」不再注册：src 零残留、tools 不再导出旧段、四条工具描述仍保留。
     const SYSTEM_PROMPT_RESIDUE = /Goals and milestones|goals-and-milestones|GOAL_SYSTEM_PROMPT_SECTION|registerGoalSystemPromptSection|systemPrompt/gu;
@@ -549,17 +907,191 @@ async function checkGoalCreateReminder() {
         && milestoneDescription.includes('do not check one you have not finished');
     const systemPromptOk = systemPromptResidual === 0 && sectionExportsGone && descriptionsKept;
 
-    const ok = textOk && evidenceOk && turnOk && dueOk && stateOk && toggleOk && systemPromptOk;
+    const indexSource = fs.readFileSync(path.join(SRC, 'index.js'), 'utf8');
+    const legacyCodeGone = !/isGoalCreateDeliveryEvidence|deliverySeen|evidenceAt|goalCreateReminderRootOf|lookupGoalCreateReminderSession/u.test(indexSource);
+    // 2026-12-19 模块 1：目标完成后冻结 2 个 turn（T=3→6、T=4→8、T=5→8）+ 已完成分支逐字新文案。
+    const freezeWiring = await runGoalCreateFreezeWiring();
+    const ok = textOk && turnOk && dueOk && stateOk && toggleOk && systemPromptOk && legacyCodeGone && freezeWiring.ok;
     return {
         ok,
-        reading: `逐字文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点）`
-            + `｜交付证据：正例 ${positiveHits}/${positiveCases.length}、反例不触发 ${negativeHits}/${negativeCases.length}`
-            + `（正：write 工作区 / pwsh 非只读 / plugin_manager；反：read / 只读命令 / cua_run_code / 临时目录写 / 临时脚本 / goal_lifecycle）`
-            + `｜turn 键：有 turn=${String(turnPresent)}、缺 turn=${String(turnMissing)}、都无=${String(turnNone)}`
-            + `｜每新 turn 一次：首次=${String(firstDue)}、同 turn=${String(sameTurn)}、新 turn 无新证据=${String(nextTurn)}、已有目标=${String(goalExists)}、空 turn=${String(emptyTurn)}、已抑制同 turn=${String(suppressedTurn)}`
-            + `｜状态规整=${String(stateOk)}｜开关末位 goal-create-reminder + 默认开=${String(toggleOk)}`
+        reading: `逐字新文案=${String(textOk)}（${Array.from(GOAL_CREATE_REMINDER_TEXT).length} 码点，条件式+小活例外）`
+            + `｜turn 键只认正整数字 turn=${String(turnOk)}（有 turn / 缺 turn / 非整数/0/空 → 空串）`
+            + `｜到期（advancingGoalExists=false=没有正在推进的目标）+正偶数轮+本 turn 未处理：首次(2)=${String(firstDue)}、奇数(1)=${String(oddTurn)}、同 turn=${String(sameTurn)}、下个偶数(4)=${String(nextEven)}、有正在推进的目标（advancingGoalExists=true）→ 不注入=${String(!advancingGoal)}、空 turn=${String(emptyTurn)}、已抑制=${String(suppressedTurn)}、无需交付证据=${String(noEvidenceNeeded)}`
+            + `｜状态 3 键（丢弃旧 deliverySeen/evidenceAt）=${String(stateOk)}｜开关 15 类且 goal-create-reminder 默认开=${String(toggleOk)}`
+            + `｜旧交付证据代码零残留=${String(legacyCodeGone)}`
             + `｜系统提示段残留 ${systemPromptResidual} 处（扫 ${SNAPSHOT.length} 个 src 文件；旧导出已删=${String(sectionExportsGone)}）`
-            + `｜四条工具描述保留=${String(descriptionsKept)}`,
+            + `｜四条工具描述保留=${String(descriptionsKept)}`
+            + `｜完成冻结/已完成分支：${freezeWiring.detail}`,
+    };
+}
+
+/**
+ * `[2.4]` 的运行层实录：目标完成后冻结 2 个 turn + 《目标已完成·后续提醒》逐字。
+ * 在临时目录用真 apply + 真账本 + 内存 agents 表逐轮驱动 pre-step（不碰用户数据）。
+ */
+async function runGoalCreateFreezeWiring() {
+    const COMPLETED_TEXT = '【目标已完成·后续提醒】这个目标已经完成。请先看用户想做什么：如果用户要继续原来的目标，用 goal_lifecycle(action:"restart") 恢复；如果用户要给这个目标新增里程碑，用 goal_milestone(action:"add")；如果用户要改目标或验收，先用 goal_ask 跟用户确认，再用 goal_lifecycle(action:"amend") 修改。已经有目标契约时，不要再调 goal_lifecycle(action:"declare") 当作新建目标；没有要继续的事，就忽略本条。';
+    const originalLog = console.log;
+    const originalWarn = console.warn;
+    console.log = () => {};
+    console.warn = () => {};
+    const outcomes = [];
+    try {
+        for (const [completeTurn, expectedTurn] of [[3, 6], [4, 8], [5, 8]]) {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ev-gcr-'));
+            try {
+                const quiet = { info() {}, warn() {}, debug() {}, error() {}, log() {} };
+                const handlers = new Map();
+                const rootId = 'ev-gcr-root';
+                const table = new Map([[rootId, {
+                    id: rootId,
+                    session: { header: { id: rootId, version: 4, createdAt: 0, isSeeded: false, delegationDepth: 0 } },
+                }]]);
+                const agentsService = { get: (id) => table.get(id) };
+                const ctx = {
+                    logger: quiet,
+                    provide: () => {},
+                    reflect: { get: (name) => (name === 'agents' ? agentsService : undefined) },
+                    inject: (_deps, cb) => cb({ tools: { register: () => () => {}, guard: () => () => {} }, effect: () => {} }),
+                    on: (event, handler) => { handlers.set(event, handler); return () => {}; },
+                };
+                const service = apply(ctx, { stateDir: dir });
+                const contract = {
+                    objective: '完成冻结与已完成分支验证',
+                    allow: [], deny: [],
+                    milestones: [{ id: 'm1', title: '完成冻结', trigger: '', acceptance: [] }],
+                };
+                await service.ledger.append({
+                    goalId: rootId, revision: 1, at: 1000, kind: 'declare', from: null,
+                    to: contract, reason: '首次声明目标契约', by: 'model',
+                });
+                await service.ledger.append({
+                    goalId: rootId, at: 2000, kind: 'complete', state: 'complete', reason: '目标完成', by: 'model',
+                });
+                const step = async (turn) => {
+                    const decision = await handlers.get('agent/pre-step')(
+                        { agent: { session: { id: rootId } }, turn },
+                        async () => ({
+                            messages: [{
+                                role: 'user', id: `u-${turn}`, source: { kind: 'user' },
+                                content: [{ type: 'text', text: '继续' }],
+                            }],
+                        }),
+                    );
+                    const texts = (Array.isArray(decision?.messages) ? decision.messages : [])
+                        .filter((message) => message?.source?.kind === 'system')
+                        .map((message) => (Array.isArray(message?.content)
+                            ? message.content.map((part) => String(part?.text ?? '')).join('')
+                            : String(message?.content ?? '')));
+                    return {
+                        completed: texts.filter((one) => one === COMPLETED_TEXT),
+                        oldCreate: texts.filter((one) => one.startsWith('【目标创建提醒】')),
+                    };
+                };
+                let ok = true;
+                const hitTurns = [];
+                for (let turn = completeTurn; turn <= expectedTurn; turn += 1) {
+                    const result = await step(turn);
+                    const expectedHit = turn === expectedTurn ? 1 : 0;
+                    if (result.completed.length !== expectedHit || result.oldCreate.length !== 0) ok = false;
+                    if (result.completed.length > 0) hitTurns.push(turn);
+                    if (expectedHit === 1 && !result.completed[0]?.includes('goal_lifecycle(action:"restart")')) ok = false;
+                    if (expectedHit === 1 && !result.completed[0]?.includes('goal_milestone(action:"add")')) ok = false;
+                    if (expectedHit === 1 && !result.completed[0]?.includes('goal_lifecycle(action:"amend")')) ok = false;
+                }
+                const state = JSON.parse(fs.readFileSync(path.join(dir, 'goal-create-reminder.json'), 'utf8'));
+                const entry = state?.sessions?.[rootId] ?? {};
+                const stateOk = entry.completedFreezeStartTurn === completeTurn && entry.completedAt === 2000
+                    && entry.lastInjectedTurnKey === `turn:${expectedTurn}`;
+                outcomes.push({
+                    completeTurn, expectedTurn, ok: ok && stateOk, hitTurns: hitTurns.join('/'),
+                });
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
+        }
+    } catch (error) {
+        return { ok: false, detail: `完成冻结运行层跑崩了：${String(error?.message ?? error)}` };
+    } finally {
+        console.log = originalLog;
+        console.warn = originalWarn;
+    }
+    const ok = outcomes.length === 3 && outcomes.every((one) => one.ok);
+    return {
+        ok,
+        detail: outcomes.map((one) => `T=${one.completeTurn}→第${one.expectedTurn}回合命中=${one.hitTurns}`).join('、')
+            + '（T 回合余下步与 T+1/T+2 静默、逐字《目标已完成·后续提醒》、不出现旧创建文案）',
+    };
+}
+
+/**
+ * 2.5 待用户决定提醒（`goal-ask-followup`，2026-12-19 模块 4）：
+ *   · 常量逐字（127 码点）、状态文件 / 版本 / 12 步 / 尾部 500 码点；
+ *   · 独立类追加在 `INJECTION_TOGGLE_CLASSES` 第 15 位、默认开、不重复；
+ *   · 中文 + 英文代表性正反例（词边界、大小写不敏感、回执与进度汇报不命中）；
+ *   · 只认最终回复末尾 500 码点窗口；
+ *   · 计时：下一 turn 结束先到 ⇒ 下一模型步到期且只到期一次；累计第 12 个模型步先到同样到期；用户先回复清除不注入。
+ */
+async function checkGoalAskFollowup() {
+    const EXPECTED_TEXT = '【待用户决定提醒】用户还没回复刚才需要他决定的事项，可能暂时不在电脑前。请用 goal_ask(action:"ask") 把刚才的问题挂起；挂起后正文不用再重复完整问题，只提示用户在输入框右上方的铃铛查看。没有其他事可做就停手等回复，别把目标标成完成。';
+    const textOk = GOAL_ASK_FOLLOWUP_TEXT === EXPECTED_TEXT
+        && Array.from(GOAL_ASK_FOLLOWUP_TEXT).length === 127;
+    const constOk = GOAL_ASK_FOLLOWUP_CLASS === 'goal-ask-followup'
+        && GOAL_ASK_FOLLOWUP_STATE_FILE === 'goal-ask-followup.json'
+        && GOAL_ASK_FOLLOWUP_STATE_VERSION === 1
+        && GOAL_ASK_FOLLOWUP_MAX_STEPS === 12
+        && GOAL_ASK_FOLLOWUP_TAIL_CHARS === 500
+        && typeof GOAL_ASK_FOLLOWUP_AUDIT_REASON === 'string'
+        && GOAL_ASK_FOLLOWUP_AUDIT_REASON !== '';
+    const toggleOk = INJECTION_TOGGLE_CLASSES.length === 15
+        && new Set(INJECTION_TOGGLE_CLASSES).size === 15
+        && INJECTION_TOGGLE_CLASSES[INJECTION_TOGGLE_CLASSES.length - 1] === 'goal-ask-followup'
+        && INJECTION_TOGGLE_DEFAULTS['goal-ask-followup'] === true;
+    const zhPos = goalAskFollowupMatches('请选 A 还是 B？')
+        && goalAskFollowupMatches('你只需要点一下确认即可。');
+    const zhNeg = goalAskFollowupMatches('已收到你的批准，团队已开始第一轮实现。') === false
+        && goalAskFollowupMatches('进展更新：独立的入职数据层已完成，其余模块仍在进行中。') === false;
+    const enPos = goalAskFollowupMatches('Please confirm whether the migration window works for you.')
+        && goalAskFollowupMatches('Could you approve the budget increase?')
+        && goalAskFollowupMatches('I have finished the draft. Let me know which option you prefer.');
+    const enNeg = goalAskFollowupMatches('Your approval was received; no action needed.') === false
+        && goalAskFollowupMatches('The test results tell me the fix worked.') === false
+        && goalAskFollowupMatches('For your information, the release was approved yesterday.') === false;
+    const tailOk = goalAskFollowupMatches(`${'x'.repeat(600)} 请选 A 还是 B？`) === true
+        && goalAskFollowupMatches(`请选 A 还是 B？ ${'x'.repeat(600)}`) === false
+        && goalAskFollowupTailOf('x'.repeat(600)) === 'x'.repeat(500);
+
+    const base = normalizeGoalAskFollowupState(null);
+    const asked = recordGoalAskFollowupAsk(base, { sessionId: 'ev-gaf', turn: 5, step: 100, at: 1000 });
+    const pendingAfterAsk = goalAskFollowupPendingOf(asked, 'ev-gaf');
+    const endTurn = advanceGoalAskFollowupTurnEnd(asked, { sessionId: 'ev-gaf', turn: 6 });
+    const dueNext = advanceGoalAskFollowupStep(endTurn.state, { sessionId: 'ev-gaf', step: 101, turn: 6, at: 2000 });
+    const onceMore = advanceGoalAskFollowupStep(dueNext.state, { sessionId: 'ev-gaf', step: 102, turn: 6, at: 2000 });
+    const turnOk = pendingAfterAsk !== null
+        && endTurn.due === false && endTurn.state?.sessions?.['ev-gaf']?.pending?.dueNextStep === true
+        && dueNext.due === true && dueNext.text === GOAL_ASK_FOLLOWUP_TEXT
+        && onceMore.due === false && goalAskFollowupPendingOf(dueNext.state, 'ev-gaf') === null;
+
+    const s12 = recordGoalAskFollowupAsk(base, { sessionId: 'ev-gaf', turn: 5, step: 100, at: 1000 });
+    const step11 = advanceGoalAskFollowupStep(s12, { sessionId: 'ev-gaf', step: 111, turn: 5, at: 2000 });
+    const step12 = advanceGoalAskFollowupStep(step11.state, { sessionId: 'ev-gaf', step: 112, turn: 5, at: 2000 });
+    const stepsOk = step11.due === false && step12.due === true && step12.text === GOAL_ASK_FOLLOWUP_TEXT;
+
+    const replied = advanceGoalAskFollowupStep(endTurn.state, {
+        sessionId: 'ev-gaf', step: 101, turn: 6, userReplied: true, at: 2000,
+    });
+    const clearOk = replied.due === false && replied.cleared === 'user-replied'
+        && goalAskFollowupPendingOf(replied.state, 'ev-gaf') === null;
+
+    const ok = textOk && constOk && toggleOk && zhPos && zhNeg && enPos && enNeg && tailOk && turnOk && stepsOk && clearOk;
+    return {
+        ok,
+        reading: `文案逐字=${String(textOk)}（${Array.from(GOAL_ASK_FOLLOWUP_TEXT).length} 码点）`
+            + `｜独立类 ${GOAL_ASK_FOLLOWUP_CLASS} 第 ${INJECTION_TOGGLE_CLASSES.length} 位默认开=${String(toggleOk)}`
+            + `｜状态文件 ${GOAL_ASK_FOLLOWUP_STATE_FILE} v${GOAL_ASK_FOLLOWUP_STATE_VERSION}、上限 ${GOAL_ASK_FOLLOWUP_MAX_STEPS} 步、尾部 ${GOAL_ASK_FOLLOWUP_TAIL_CHARS} 码点=${String(constOk)}`
+            + `｜中文正/反例=${String(zhPos)}/${String(zhNeg)}｜英文正/反例=${String(enPos)}/${String(enNeg)}`
+            + `｜尾部窗口=${String(tailOk)}｜下一 turn 结束先到且只到期一次=${String(turnOk)}`
+            + `｜累计第 12 步先到=${String(stepsOk)}｜用户先回复清除不注入=${String(clearOk)}`,
     };
 }
 
@@ -738,18 +1270,19 @@ async function checkGuards() {
 }
 
 /**
- * 15 条检查（5 个验收项 × 子里程碑 —— 序号与目标契约一致）。
+ * 16 条检查（5 个验收项 × 子里程碑 + 2026-12-19 第二轮新增 [2.5] 待用户决定提醒）。
  *
  * @type {Array<{id: string, title: string, run: Function}>}
  */
 const CHECKS = [
     { id: '1.1', title: '验收结构：里程碑为父、验收条目为子（逐条 diff 为空）', run: checkParentChild },
-    { id: '1.2', title: '机器判据优先 + rubric 冻结 + 连续失败升级', run: checkMachineJudge },
+    { id: '1.2', title: '机器判据优先 + rubric 冻结 + 连续失败升级 + judge 三档说明 + human 被挡回要求挂确认卡', run: checkMachineJudge },
     { id: '1.3', title: '命令重跑（文件变了才允许）+ 目录 allow 覆盖子文件', run: checkRerunAndDirScope },
     { id: '2.1', title: '执行方案整套移除（写侧拒旧字段 + 运行时契约无方案键 + 源码零残留）', run: checkPlanRemoved },
     { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
-    { id: '2.3', title: '里程碑更新提醒（完成句+未勾项线索匹配 + 24 步/4 turn 双冷却）', run: checkMilestoneReminder },
-    { id: '2.4', title: '目标创建提醒（逐字文案 + 通用交付证据 + 每新 turn 一次直到建目标）+ Goals and milestones 系统提示段已移除', run: checkGoalCreateReminder },
+    { id: '2.3', title: '里程碑更新提醒 / 未过提醒（软提醒文案 B 逐字不点名 + 命中不排序不截断 + 24 步/4 turn 双冷却、命中丢弃不补发 + 中文验收通过/未验收通过 + 英文完成句正反例 + 状态 v2 无 pendingReminder/v1 兼容 + 未过提醒一次性）', run: checkMilestoneReminder },
+    { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 没有正在推进的目标的正偶数轮才注入 + 完成后冻结 2 turn 与《目标已完成·后续提醒》逐字 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除 + 15 类开关顺序', run: checkGoalCreateReminder },
+    { id: '2.5', title: '待用户决定提醒（独立类 goal-ask-followup + 第 15 类开关默认开 + 逐字文案 127 码点 + 中英关键词正反例 + 尾部 500 码点 + 12 模型步或下一 turn 结束先到且只到期一次）', run: checkGoalAskFollowup },
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
     { id: '3.2', title: '未完结事项可召回 + state.notes 全量归约', run: checkNoteRecall },
     { id: '3.3', title: '收尾闸：有未结 note 不许完成', run: checkCloseGate },

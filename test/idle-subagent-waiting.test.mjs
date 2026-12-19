@@ -200,14 +200,10 @@ function readIdleAudit(stateDir) {
 
 
 // ════════════════════════════════════════════════════════════════════════════
-// ★★ t13（G-A）：等待态**不许**注入/消耗那句固定 ask 卡提示
+// ★★ 等待态：不判空转、不提示、不拦截（goal_ask 卡提示已移出空转，2026-12-19 方案模块 3.3）
 // ════════════════════════════════════════════════════════════════════════════
-//
-// ★ 病根（t12 复审）：等待态（t28 起唯一来源 = 宿主运行态「还有子代理在跑」）自己的语义是
-//   「不判空转、**不提示、不拦截**」，但那条固定 ask 卡提示照样被算出来并注入，
-//   还把「本段给过了」的额度**白白吃掉** ⇒ 等真正空转起来时额度已经没了 ⇒ 那句永远送不出去。
 
-test('★ t13（G-A）：等待态 ⇒ 不注入那句 ask 卡提示、不置「给过了」、不占 hintsUsed', async () => {
+test('★ t13（G-A）：等待态 ⇒ 不注入任何空转提示、不耗策略状态、不产出旧 ask 卡字段', async () => {
     const { createDetectRuntime } = await import('../src/detect-runtime.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-wait-nocard-'));
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -222,8 +218,8 @@ test('★ t13（G-A）：等待态 ⇒ 不注入那句 ask 卡提示、不置「
         const rows = [];
         for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            // ★ 这一回合**整回合都没推进**（4 次失败的工具调用 + 没有正文）
-            //   ⇒ 「连续没推进回合数」会 ≥ 2 ⇒ 旧代码在等待态也会把那句算出来并注入。
+            // ★ 这一回合**整回合都没推进**（4 次失败的工具调用 + 没有正文）⇒ 即使燃烧率高，
+            //   等待态也由层1 豁免。
             for (let i = 0; i < 4; i += 1) {
                 runtime.onToolCall(
                     { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
@@ -238,13 +234,13 @@ test('★ t13（G-A）：等待态 ⇒ 不注入那句 ask 卡提示、不置「
             rows.push({
                 verdict: String(decision?.idle?.verdict?.verdict ?? ''),
                 text: String(decision?.text ?? ''),
-                askCard: String(decision?.idle?.askCardText ?? ''),
+                hasAskCard: Object.prototype.hasOwnProperty.call(decision?.idle ?? {}, 'askCardText'),
                 action: String(decision?.idle?.action ?? ''),
             });
         }
         for (const row of rows) {
             assert.equal(row.verdict, 'waiting', '★ 这一回合是等待态：' + row.verdict);
-            assert.equal(row.askCard, '', '★ 等待态不产那句固定提示');
+            assert.equal(row.hasAskCard, false, '★ 不再有旧 ask 卡提示字段');
             assert.equal(row.text, '', '★ 等待态不注入任何东西（不提示、不拦截）');
             assert.equal(row.action, 'continue', '★ 等待态不提示、不拦截');
         }
@@ -253,7 +249,7 @@ test('★ t13（G-A）：等待态 ⇒ 不注入那句 ask 卡提示、不置「
     }
 });
 
-test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空转 ⇒ 第2次空转那回合的提示里带 ask 卡原文', async () => {
+test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空转 ⇒ 等待期不耗空转提示额度，提示按 detectFrom 从第3次判空转才给', async () => {
     const { createDetectRuntime } = await import('../src/detect-runtime.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-wait-then-idle-'));
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -266,9 +262,8 @@ test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空�
     });
     try {
         const rows = [];
-        // ① 前 3 回合：**等待态**（子代理在跑）⇒ 那句固定提示既不送、也不吃额度。
-        //    ★ 这一段用**整回合都没推进**的形态（失败的工具调用）⇒ 旧代码在等待期就会送出去
-        //      （正是 t12 复审 G-A 抓到的那个洞）⇒ 这条用例能判别。
+        // ① 前 3 回合：**等待态**（子代理在跑）⇒ 不提示、不拦截、不消耗空转提示额度。
+        //    ★ 这一段用**整回合都没推进**的形态（失败的工具调用）⇒ 等待期也积攒无推进轮。
         for (let turnNo = 1; turnNo <= 3; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
             for (let i = 0; i < 4; i += 1) {
@@ -284,35 +279,42 @@ test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空�
             rows.push({
                 turnNo,
                 verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                action: String(decision?.idle?.action ?? ''),
                 text: String(decision?.text ?? ''),
             });
         }
         for (const row of rows) {
             assert.equal(row.verdict, 'waiting', '★ 前 3 回合是等待态');
-            assert.ok(!row.text.includes('goal_ask(action:"ask")'), '★ 等待期不许送那句：' + row.text);
+            assert.equal(row.action, 'continue', '★ 等待态不提示、不拦截');
+            assert.equal(row.text, '', '★ 等待期不注入任何东西：' + row.text);
         }
-        // ② 之后：子代理跑完了 ⇒ 真正空转（层3：同一动作→同一观察 4 次）⇒ 第1次提示、第2次提示。
-        for (let turnNo = 4; turnNo <= 5; turnNo += 1) {
+        // ② 之后：子代理跑完了 ⇒ 层4 多窗口燃烧率为 1 ⇒ 真正空转；
+        //    默认档 detectFrom=3 ⇒ 第 1、2 次判空转只 continue，第 3 次提示①、第 4 次提示②、第 5 次 stop。
+        for (let turnNo = 4; turnNo <= 8; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
             for (let i = 0; i < 4; i += 1) {
                 runtime.onToolCall(
-                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
-                    { content: '文件内容：42 行' },
+                    { sessionId: 's1', name: 'ops_grep', args: { pattern: 'x' } },
+                    { content: '同样的报错', isError: true },
                 );
             }
             const decision = runtime.onTurnEnd({ sessionId: 's1', turn: { id: String(turnNo) } });
             rows.push({
                 turnNo,
                 verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                layer: Number(decision?.idle?.verdict?.layer ?? -1),
+                action: String(decision?.idle?.action ?? ''),
                 text: String(decision?.text ?? ''),
+                stop: decision?.idle?.stop === true,
             });
         }
-        assert.equal(rows[3].verdict, 'idle', '★ 第4回合是真空转：' + rows[3].verdict);
-        assert.ok(!rows[3].text.includes('goal_ask(action:"ask")'), '★ 第1次提示还不带它');
-        assert.ok(
-            rows[4].text.includes('goal_ask(action:"ask")'),
-            '★★ 等待结束后的真正空转段，第2次提示那条里带上了 ask 卡原文：' + rows[4].text,
-        );
+        assert.deepEqual(rows.slice(3).map((r) => r.verdict), ['idle', 'idle', 'idle', 'idle', 'idle'], '★ 第4..8回合是真空转（层4）');
+        assert.deepEqual(rows.slice(3).map((r) => r.layer), [4, 4, 4, 4, 4], '★★ 真空转由层4 判出（旧层3 已删）');
+        assert.deepEqual(rows.slice(3).map((r) => r.action), ['continue', 'continue', 'hint', 'hint', 'stop'], '★★ detectFrom=3：第1/2次判空转 continue、第3/4次提示、第5次 stop');
+        assert.equal(rows[5].text.startsWith('【空转提醒】') && !rows[5].text.includes('·第二次'), true, '★ 第3次判空转是第一次提示：' + rows[5].text);
+        assert.equal(rows[6].text.startsWith('【空转提醒·第二次】'), true, '★ 第4次判空转是第二次提示：' + rows[6].text);
+        assert.equal(rows[7].stop, true, '★ 第5次判空转 stop');
+        assert.ok(rows.every((r) => !r.text.includes('goal_ask')), '★★ 任何一轮都不再注入 goal_ask 卡提示');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -387,17 +389,19 @@ test('★ t16（H，判别力）：非根会话（自己 + 兄弟都在跑）⇒
     });
     try {
         const rows = [];
-        for (let turnNo = 1; turnNo <= 2; turnNo += 1) {
+        // ★ 2026-12-19：旧层3 已删，改用「每回合 4 次失败调用」攒无推进轮 ⇒ 第 2 回合长窗 8 轮填满、
+        //   由层4 判空转；默认档 detectFrom=3 ⇒ 第 4 回合（第 3 次连续判空转）给第一次提示。
+        for (let turnNo = 1; turnNo <= 4; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 'member-1', turn: turnNo, decision: { messages: [] } });
             for (let i = 0; i < 4; i += 1) {
                 runtime.onToolCall(
-                    { sessionId: 'member-1', name: 'ops_read', args: { path: 'a.txt' } },
-                    { content: '文件内容：42 行' },
+                    { sessionId: 'member-1', name: 'ops_grep', args: { pattern: 'x' } },
+                    { content: '同样的报错', isError: true },
                 );
             }
             // ★ 这一回合**成员会话自己 + 兄弟**都在跑 ⇒ 真机上这里会判 waiting（把空转判定整个压掉）。
             //   ★ 这个数**经 readRunningSubagents 算**（不写死）⇒ 走的就是「仅树根才采用」那道门：
-            //   修好之后非根会话拿到 null ⇒ 照原样走层3 ⇒ 正常判 idle、照常给提示；
+            //   修好之后非根会话拿到 null ⇒ 照原样走层4 ⇒ 正常判 idle、照常给提示；
             //   旧代码（没有那道门）这里会拿到 2 ⇒ 判 waiting ⇒ 这条用例必红。
             const memberCtx = fakeCtx({
                 rootId: 'root-1',
@@ -415,13 +419,16 @@ test('★ t16（H，判别力）：非根会话（自己 + 兄弟都在跑）⇒
             );
             rows.push({
                 verdict: String(decision?.idle?.verdict?.verdict ?? ''),
+                layer: Number(decision?.idle?.verdict?.layer ?? -1),
                 action: String(decision?.idle?.action ?? ''),
                 text: String(decision?.text ?? ''),
             });
         }
-        assert.equal(rows[0].verdict, 'idle', '★ 成员会话照常判空转：' + rows[0].verdict);
-        assert.equal(rows[0].action, 'hint', '★ 成员会话照常给第 1 次提示');
-        assert.ok(rows[0].text.startsWith('【空转提醒】'), '★ 提示照常送出：' + rows[0].text);
+        assert.ok(rows.every((r) => r.verdict !== 'waiting'), '★★ 成员会话不被自己/兄弟的 running 压成 waiting：' + JSON.stringify(rows));
+        assert.equal(rows[3].verdict, 'idle', '★ 成员会话照常判空转：' + rows[3].verdict);
+        assert.equal(rows[3].layer, 4, '★ 由层4 判出（旧层3 已删）');
+        assert.equal(rows[3].action, 'hint', '★ 成员会话照常给第 1 次提示（第3次连续判空转）');
+        assert.ok(rows[3].text.startsWith('【空转提醒】'), '★ 提示照常送出：' + rows[3].text);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -520,12 +527,14 @@ test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但
                 { sessionId: 's1', name: 'agent_teams_create_task', args: { title: '派活' } },
                 { content: '已创建任务 t1' },
             );
-            // ★ 同时有真实重复的非派活动作（同名同参同结果读同一文件）⇒ 层3「同一动作→同一观察 4 次」命中。
-            //   （F3：派活类工具本身不进层3 证据，所以这里靠非派活动作触发空转。）
-            runtime.onToolCall(
-                { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
-                { content: '文件内容：42 行' },
-            );
+            // ★ 同时有 4 次失败的同一非派活动作（无推进轮）⇒ 攒够长窗 8 轮后由层4 多窗口燃烧率判空转。
+            //   （旧层3 的同错/同观察证据已删除，这里只靠层4。）
+            for (let i = 0; i < 4; i += 1) {
+                runtime.onToolCall(
+                    { sessionId: 's1', name: 'ops_read', args: { path: 'a.txt' } },
+                    { content: '同样的报错', isError: true },
+                );
+            }
             const decision = runtime.onTurnEnd(
                 { sessionId: 's1', turn: { id: String(turnNo) } },
                 { runningSubagents: 0 },
@@ -540,23 +549,24 @@ test('★★ t28 判别力（运行层）：这轮刚调了派活类工具，但
         }
         const last = rows[rows.length - 1];
         assert.equal(last.verdict, 'idle', '★★ 派活后没有子代理在跑 ⇒ 不 waiting，当轮即可判空转：' + JSON.stringify(rows));
-        assert.equal(last.layer, 3, '★★ 走的是层3（证据式重复），不是等待态层1');
-        assert.notEqual(last.action, 'continue', '★★ 不再空等：按档位给出提示');
-        assert.ok(last.text.length > 0, '★★ 这一轮就该有提示文案，不是白等一轮');
+        assert.equal(last.layer, 4, '★★ 走的是层4（多窗口燃烧率），不是等待态层1 / 旧层3');
+        assert.equal(last.action, 'hint', '★★ 不再空等：连续第3次判空转按档位给出第 1 次提示');
+        assert.ok(last.text.startsWith('【空转提醒】'), '★★ 这一轮就该有提示文案，不是白等一轮：' + last.text);
         assert.ok(rows.every((r) => r.verdict !== 'waiting' && r.layer !== 1), '★★ 四轮里没有一轮是等待态');
         // ★★ t32 / F2（t30 复审）：审计是**异步**落盘的 —— 必须先 flush，再断言真的读到了审计行且不含旧措辞。
         await runtime.flushAudit();
         const idleLines = readIdleAudit(dir).filter((line) => line.kind === 'idle');
         assert.ok(idleLines.length >= 4, '★★ 审计必须真的读得到（先 flush 再断言，避免空断言）：' + idleLines.length);
         const raw = JSON.stringify(idleLines);
-        assert.ok(raw.includes('同一动作→同一观察'), '★★ 审计里确实有层3 的证据（证明读到的是这一次判定的行）');
+        assert.ok(raw.includes('燃烧率'), '★★ 审计里确实有层4 的证据（证明读到的是这一次判定的行）');
+        assert.ok(!raw.includes('同一动作→同一观察'), '★★ 审计 evidence 不许再出现旧层3 证据');
         assert.ok(!raw.includes('派活类调用'), '★★ 审计 evidence 不许再出现「最近 N 分钟内有团队派活类调用」');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('★★ t32 / F3（t30 复审）：反复用同一个派活类工具（同名同参同结果）⇒ 不进层3 空转证据，不判空转（只提示/拦截方向也不许误报）', async () => {
+test('★★ t32 / F3（t30 复审；2026-12-19 更新）：反复用同一个派活类工具（同名同参同结果）⇒ 每轮都算推进、不判空转（不许误报）', async () => {
     const { createDetectRuntime } = await import('../src/detect-runtime.js');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-t32-f3-'));
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -571,7 +581,7 @@ test('★★ t32 / F3（t30 复审）：反复用同一个派活类工具（同�
         const rows = [];
         for (let turnNo = 1; turnNo <= 5; turnNo += 1) {
             runtime.onUserMessage({ sessionId: 's1', turn: turnNo, decision: { messages: [] } });
-            // ★ 只有派活类工具：同名同参同结果，每轮都调（旧层3 不看推进标记 ⇒ 第 4 轮会判 idle/hint）。
+            // ★ 只有派活类工具：同名同参同结果，每轮都调（派活 = 推进 ⇒ 燃烧率 0 ⇒ 不判空转）。
             runtime.onToolCall(
                 { sessionId: 's1', name: 'agent_teams_create_task', args: { title: '派活' } },
                 { content: '已创建任务 t1' },
@@ -583,12 +593,14 @@ test('★★ t32 / F3（t30 复审）：反复用同一个派活类工具（同�
             rows.push({
                 verdict: String(decision?.idle?.verdict?.verdict ?? ''),
                 layer: Number(decision?.idle?.verdict?.layer ?? 0),
+                burnRate: Number(decision?.idle?.verdict?.burnRate ?? 0),
                 text: String(decision?.text ?? ''),
             });
         }
         for (const row of rows) {
             assert.notEqual(row.verdict, 'waiting', '★ 没人 running ⇒ 不等待');
-            assert.notEqual(row.verdict, 'idle', '★★ F3：重复派活不许被层3 判成空转：' + JSON.stringify(rows));
+            assert.notEqual(row.verdict, 'idle', '★★ 重复派活每轮都算推进 ⇒ 不判空转：' + JSON.stringify(rows));
+            assert.equal(row.burnRate, 0, '★ 燃烧率 0（派活算推进）');
             assert.equal(row.text, '', '★ 也不许产出任何空转提示');
         }
     } finally {

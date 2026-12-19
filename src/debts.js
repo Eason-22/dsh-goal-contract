@@ -447,7 +447,7 @@ export const AUTO_CHECK_LABELS = Object.freeze({
     // ★ 2026-11-28：文本重复被拦下的那条（专属 check id，见 TEXT_REPEAT_ANOMALY_CHECK_ID）。
     'text-repeat-interrupted': '文本重复被拦截（已截断本轮）',
     // ★ 2026-12-02：另两种强制打断（工具连续失败 / 循环检测）被拦下的那两条。
-    'tool-fail-interrupted': '工具连续失败被拦截',
+    'tool-fail-interrupted': '同一个工具连续报同一个错被拦截',
     // ★ 2026-12-07：空转拦截（已停下）被拦下的那一条。
     'idle-interrupted': '空转被拦截（已停下）',
     'loop-interrupted': '循环检测被拦截（原地打转）',
@@ -3711,10 +3711,19 @@ export function toolFailureText(result) {
             return value.map((item) => pick(item, depth + 1)).filter((part) => part !== '').join(' ').trim();
         }
         if (value && typeof value === 'object') {
+            let sawKnownField = false;
             for (const key of ['message', 'error', 'reason', 'text', 'detail', 'details', 'content']) {
+                if (Object.prototype.hasOwnProperty.call(value, key)) sawKnownField = true;
                 const found = pick(value[key], depth + 1);
                 if (found !== '') return found;
             }
+            // ★ 空白结构化块（如 `{type:'text', text:'   '}` / `{type:'text', text:''}`）：
+            //   已知文本字段全为空，或内容块带 type 却没有可用文本 ⇒ 可见正文是空串。
+            //   绝不再退 JSON.stringify 把块结构壳（`{"type":"text","text":"   "}`）伪造成报错正文
+            //   —— 否则 6 次无正文失败会得到同一个伪签名并被误拦。
+            if (sawKnownField) return '';
+            if (typeof value.type === 'string') return '';
+            if (Object.keys(value).length === 0) return '';
             try {
                 return JSON.stringify(value);
             } catch {

@@ -89,6 +89,11 @@
 - **另一条同功能的接线（挂在漂移守卫那边）**：`src/index.js:8338-8350`（`failInterruptDenial`）+
   `src/index.js:12133-12181`（计数器，阈值 `FAIL_INTERRUPT_THRESHOLD = 6`，`src/index.js:12086`），
   文案 `src/index.js:12201-12210`（`formatFailInterruptDenial`，首行 `【连续失败拦截】`）。
+  > **口径更新（2026-12-19）：旧独立失败计数器已于 2026-12-19 整体退场** ——
+  > `failInterruptDenial` / `createFailCounter` / `FAIL_INTERRUPT_THRESHOLD` / `formatFailInterruptDenial`
+  > 与 `【连续失败拦截】` 文案均已删除。现行口径见 0.5.5 与 README：工具连续失败只剩
+  > `tools/pre-execute` 的 toolFail 检测器（同一个工具连续 N 次报同一个归一化错，受同一个
+  > `interrupt.toolFail` 开关管理），拒绝文案见 `interruptDenyText`。上面这三行是当时的历史记录。
 
 ### ③ 漂移守卫（路径 / 命令被禁）—— 硬拒
 
@@ -351,6 +356,10 @@ probe-allowed
    这是仓里自己的说明（`src/index.js:8271-8274`）。本次实测里两道都拦住了，但**"pre-execute 是硬边界"这件事本身在本宿主版本上没有独立验证**——
    `tools/pre-execute` 返回 `{kind:'deny'}` 在本宿主上确实被认了（否则第 4 次读、第 7 次写不会失败），可「别的监听器能不能把它翻回来」没测。
 2. **`【连续失败拦截】` 那条计数器是插件实例级、跨会话共享的**（`src/index.js:5364` `const failCounter = createFailCounter();` 建在 `apply` 作用域，不按会话分）。
+   > **口径更新（2026-12-19）：旧独立失败计数器已于 2026-12-19 整体退场**（`failCounter` / `createFailCounter` /
+   > `【连续失败拦截】` 均已删除）—— 现行口径见 0.5.5 与 README：工具连续失败只由 `tools/pre-execute` 的
+   > toolFail 检测器按「同一个工具连续 N 次报同一个归一化错」判定，计数按会话隔离并受 `interrupt.toolFail` 开关管理。
+   > 下面两句是当时对旧计数器行为的实测记录，保留作历史对照。
    本次它是在本会话第 5 次调用时报「已连续失败 6 次」——因为前面几轮实测（`r05`）也失败了 2 次，跨会话累加到了 6。
    ⇒ **它报的次数不等于「本会话失败了几次」**；按会话算的那一条是 `tools/pre-execute` 那条（第 7 次调用报 `原因：同一工具连续失败 6 次`，与本会话 f1–f6 的失败数吻合）。
 
