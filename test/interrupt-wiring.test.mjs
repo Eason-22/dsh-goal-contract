@@ -100,8 +100,11 @@ async function before(handlers, execution) {
     return handler(execution, async () => undefined);
 }
 
-/** 失败结果（宿主形状：{content, isError, error}）。 */
-const failed = (message) => ({
+/** 同一个错（新口径：同一工具连续同一个归一化报错才累计）。 */
+const SAME_FAIL = 'EACCES: permission denied, open "C:/data/out.txt"';
+
+/** 失败结果（宿主形状：{content, isError, error}）。不传 message ⇒ 用同一个错。 */
+const failed = (message = SAME_FAIL) => ({
     content: [{ type: 'text', text: `Error: ${message}` }],
     isError: true,
     error: { message },
@@ -123,7 +126,7 @@ function interruptedBy(result) {
 // ★★★ t150：占用看板整套已删除 —— 原来这里每例前后清一次隐式占用表
 //   （那个清空入口随机制一起删了）。本文件测的是失败计数 → 拦截，与占用表无关。
 
-test('★★★ 接线 ①：同一工具连续失败 6 次 → pre-execute 真返回 deny（勾了就会拦）', async () => {
+test('★★★ 接线 ①：同一工具连续 6 次同一个错 → pre-execute 真返回 deny（勾了就会拦）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-6-'));
     try {
         const handlers = makeHarness(dir);
@@ -131,12 +134,12 @@ test('★★★ 接线 ①：同一工具连续失败 6 次 → pre-execute 真�
         // ★ 参数每次都不同 → 只有 toolFail 判据可能命中（「6 次拦 / 5 次不拦」测的是它本身）。
         for (let i = 1; i <= 6; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }));
-        assert.equal(result?.kind, 'deny', '连续失败 6 次之后必须被拦（否则「勾了强制打断」是摆设）');
+        assert.equal(result?.kind, 'deny', '同一个错连续 6 次之后必须被拦（否则「勾了强制打断」是摆设）');
         assert.ok(interruptedBy(result), '拒绝理由必须带「轮次控制已拦截」');
-        assert.ok(String(result.reason).includes('同一工具连续失败 6 次'), '理由必须写清是「连续失败」触发的');
+        assert.ok(String(result.reason).includes('同一工具连续 6 次报同一个错'), '理由必须写清是「同一个错连续 6 次」触发的');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -149,7 +152,7 @@ test('★★★ 对照组 ①：只失败 5 次 → **不拦**（差一次就不
         const session = 'sess-interrupt-5';
         for (let i = 1; i <= 5; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f6.txt') }));
         assert.equal(interruptedBy(result), false, `不该拦（实际返回：${JSON.stringify(result)}）`);
@@ -158,14 +161,14 @@ test('★★★ 对照组 ①：只失败 5 次 → **不拦**（差一次就不
     }
 });
 
-test('★★★ 对照组 ②：interrupt.toolFail.enabled=false → 连失败 6 次也**不拦**（开关真的管用）', async () => {
+test('★★★ 对照组 ②：interrupt.toolFail.enabled=false → 同一个错连 6 次也**不拦**（开关真的管用）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-off-'));
     try {
         const handlers = makeHarness(dir, { stuck: { interrupt: { toolFail: { enabled: false } } } });
         const session = 'sess-interrupt-off';
         for (let i = 1; i <= 6; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }));
         assert.equal(interruptedBy(result), false, `检测器关了就不该拦（实际返回：${JSON.stringify(result)}）`);
@@ -182,7 +185,7 @@ test('★★★ 对照组 ③：只读工具（read）连失败 10 次 → **不
         // ★ 每次参数不同 → loop 也不会命中，这里隔离的就是 toolFail 的白名单。
         for (let i = 1; i <= 10; i += 1) {
             const execution = call(session, 'read', { file_path: path.join(dir, `missing-${i}.txt`) });
-            await after(handlers, execution, failed(`读不到 ${i}`));
+            await after(handlers, execution, failed('ENOENT: no such file or directory'));
         }
         const result = await before(handlers, call(session, 'read', { file_path: path.join(dir, 'missing-11.txt') }));
         assert.equal(interruptedBy(result), false, `只读工具不该被 toolFail 拦（实际返回：${JSON.stringify(result)}）`);
@@ -232,7 +235,7 @@ test('★★★ 决定 ②：turn 边界**不许**清空追踪器（跨轮次的
         const session = 'sess-interrupt-turn';
         const execution = call(session, 'write', { file_path: path.join(dir, 'a.txt') });
         for (let i = 1; i <= 6; i += 1) {
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         // 模拟一个回合结束（宿主发 agent/turn-stopping）。
         const stop = handlers.get('agent/turn-stopping');
@@ -257,7 +260,7 @@ test('★★★ 决定 ②：turn 边界**不许**清空追踪器（跨轮次的
 // ★ 现在命中会调宿主的 `agent.cancel`（cause 与 options **两段式**）把这一轮真的停掉。
 // ★ 这几条只验「停轮」这一件事；deny 的形状由上面那几条守着。
 
-test('★★★ 修 A2：连续失败命中 → agent.cancel 真被调一次（真停轮）+ 仍然 deny', async () => {
+test('★★★ 修 A2：同一个错连续 6 次命中 → agent.cancel 真被调一次（真停轮）+ 仍然 deny', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gc-interrupt-stop-'));
     try {
         const handlers = makeHarness(dir);
@@ -266,7 +269,7 @@ test('★★★ 修 A2：连续失败命中 → agent.cancel 真被调一次（�
         const agent = { session: { id: session }, cancel: (...args) => { calls.push(args); } };
         for (let i = 1; i <= 6; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) }, agent);
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }, agent));
         assert.equal(result?.kind, 'deny', '这次危险调用仍然必须被拒（不许改成放行）');
@@ -309,7 +312,7 @@ test('★★★ 修 A2：拿不到可取消的 agent → 只拒这一次调用�
         // agent 上**没有** cancel（退化形状）⇒ 停轮跳过，但 deny 照旧返回、闸不许崩。
         for (let i = 1; i <= 6; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }));
         assert.equal(result?.kind, 'deny', '拿不到 agent 也必须照常拒（不许放行这次危险调用）');
@@ -328,7 +331,7 @@ test('★★★ 修 A2 对照组：没命中 → **不许**调 agent.cancel（�
         const agent = { session: { id: session }, cancel: (...args) => { calls.push(args); } };
         for (let i = 1; i <= 5; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) }, agent);
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         const result = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f6.txt') }, agent));
         assert.equal(interruptedBy(result), false, `不该拦（实际返回：${JSON.stringify(result)}）`);
@@ -346,7 +349,7 @@ test('★★★ 文案逐字：interruptDenyText 的两种原因行 + 三条出�
     //   ★ 这份文案会落在会话的 tool/result 里 ⇒ **下一轮的模型看得见** ⇒ 必须说真话。
     assert.equal(toolFail, [
         '【轮次控制 · 已拦截这一步】',
-        '原因：同一工具连续失败 6 次',
+        '原因：同一工具连续 6 次报同一个错',
         '',
         '★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。',
         '  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。',
@@ -503,7 +506,7 @@ test('★★★ 修 D ①（端到端）：循环命中 → 工具失败的累�
         // ① 先把「工具连续失败」攒到 5/6（参数每次都不同 → 不会顺带命中 loop）。
         for (let i = 1; i <= 5; i += 1) {
             const execution = call(session, 'write', { file_path: path.join(dir, `f${i}.txt`) });
-            await after(handlers, execution, failed(`第 ${i} 次失败`));
+            await after(handlers, execution, failed());
         }
         // ② 再用「同一参数 + 同一结果」的 read 连着来 3 次 → 把 loop 的窗口喂满。
         //   （read 是只读工具 → toolFail 白名单排除它，这里隔离出来的就是 loop。）
@@ -520,10 +523,10 @@ test('★★★ 修 D ①（端到端）：循环命中 → 工具失败的累�
         const sixth = call(session, 'write', { file_path: path.join(dir, 'f6.txt') });
         const stillAllowed = await before(handlers, sixth);
         assert.equal(interruptedBy(stillAllowed), false, `还差一次（5/6）就不该拦（实际：${JSON.stringify(stillAllowed)}）`);
-        await after(handlers, sixth, failed('第 6 次失败'));
+        await after(handlers, sixth, failed());
         const toolFailVerdict = await before(handlers, call(session, 'write', { file_path: path.join(dir, 'f7.txt') }));
         assert.ok(interruptedBy(toolFailVerdict), '循环命中后，工具失败的累计必须还在（5/6 + 这次 = 6/6 ⇒ 该命中）');
-        assert.ok(String(toolFailVerdict?.reason ?? '').includes('同一工具连续失败'), '必须是 toolFail 命中（循环的账不许被清掉）');
+        assert.ok(String(toolFailVerdict?.reason ?? '').includes('同一工具连续 6 次报同一个错'), '必须是 toolFail 命中（循环的账不许被清掉）');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -533,7 +536,7 @@ test('★★★ 修 D ②：工具失败命中 → 循环的窗口**不许被清
     const { fail, loop, recordBoth } = makeTrackerPair();
     // ① 工具失败攒到 6/6（fail 实例的 failStreak 到 6）。
     for (let i = 1; i <= 6; i += 1) {
-        recordBoth({ toolName: 'write', args: { file_path: `f${i}.txt` }, isError: true, resultText: `失败 ${i}` });
+        recordBoth({ toolName: 'write', args: { file_path: `f${i}.txt` }, isError: true, errorText: SAME_FAIL, resultText: '失败输出' });
     }
     // ② loop 的尺子：最近 3 次「参数 + 结果」完全一样（loop 实例的 history）。
     for (let i = 0; i < 3; i += 1) {
@@ -559,7 +562,7 @@ test('★★★ 修 D ③（反向）：循环命中 → 工具失败的连续�
     const { fail, loop, recordBoth } = makeTrackerPair();
     // ① 工具失败攒到 5/6（差一次就命中）。
     for (let i = 1; i <= 5; i += 1) {
-        recordBoth({ toolName: 'write', args: { file_path: `f${i}.txt` }, isError: true, resultText: `失败 ${i}` });
+        recordBoth({ toolName: 'write', args: { file_path: `f${i}.txt` }, isError: true, errorText: SAME_FAIL, resultText: '失败输出' });
     }
     // ② loop 的窗口喂满（最近 3 次一样）。
     for (let i = 0; i < 3; i += 1) {
@@ -572,7 +575,7 @@ test('★★★ 修 D ③（反向）：循环命中 → 工具失败的连续�
     assert.equal(cleared, 'loop', '只许清 loop 那一个');
 
     // ★★ 关键断言：工具失败那 5/6 **没被清** ⇒ 再失败 1 次就命中。
-    fail.record({ toolName: 'write', args: { file_path: 'f6.txt' }, isError: true, resultText: '失败 6' });
+    fail.record({ toolName: 'write', args: { file_path: 'f6.txt' }, isError: true, errorText: SAME_FAIL, resultText: '失败输出' });
     const toolFailVerdict = fail.judge({ toolName: 'write', args: { file_path: 'f7.txt' } });
     assert.equal(toolFailVerdict?.kind, 'toolFail', '循环命中不许把工具失败的累计抹掉（5/6 + 这次 = 6/6 ⇒ 该命中）');
 

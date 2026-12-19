@@ -329,6 +329,8 @@ import './lane-b-detectors.test.mjs';
 import './interrupt.test.mjs';
 // ★ 强制打断**接进运行时**（post-execute 记录 → pre-execute 拦截 → 文案）—— 8 条端到端用例（含 5 组对照组）。
 import './interrupt-wiring.test.mjs';
+// ★★ 2026-12-19 失败判定扩大修复：报错正文/签名归一化、空正文未知、拒绝回执身份、写落地口径、设置行/横幅/dist 文案守卫。
+import './round-control-fail-fix.test.mjs';
 // ★ 强制打断第三个检测器「文本重复」：纯函数判据 + 真打断接线（session/event → agent.cancel）—— 16 条用例。
 import './text-repeat.test.mjs';
 // ★ lane-ui2：「修改目标 / 修改里程碑」编辑区**只许内联**的源码守卫（浮层 / portal / 会话容器全禁）。
@@ -364,9 +366,11 @@ import './queue-done-hints.test.mjs';
 import './reviewer-budget.test.mjs';
 // ★ #98 同步按钮按「目标生命周期」显示（已完成 / 已暂停 / 推进中）。
 import './sync-goal-lifecycle.test.mjs';
-// ★ 失败计数器（纯内存零件，本单只建函数不接线）：阈值 6 + 只读白名单 + 按工具分别计数。
+// ★ 2026-12-19 迁移：旧独立失败计数器已退场；lane-fail-counter 改为测唯一还活着的 toolFail 计数器
+//   （旧导出零残留 + 只读白名单 + 阈值 3/6/10 + 会话/工具隔离 + 按 kind 清零 + 同错连续口径）。
 import './lane-fail-counter.test.mjs';
-// ★ 失败计数器**接线**：建实例 + 复用 tools/result 钩子计数 + 现有 guard 里的连续失败拦截（含对照组）。
+// ★ 2026-12-19 迁移：lane-fail-wire 改为走真实 apply 钩子的 toolFail 接线对照
+//   （同错 6 次拦 / 异错不拦 / 拒绝回执不喂计数 / 退出码非 0 不触发 / 只读白名单 / 开关关掉无旧文案拦截）。
 import './lane-fail-wire.test.mjs';
 
 // ★ lane-milestone-count：面板上的「勾」与底下那个数字必须是同一个数（2026-11-26 用户报障）—— 6 条用例。
@@ -517,10 +521,10 @@ import './panel-onboarding-dock.test.mjs';
 //   （标题正文逐字 / 三步逐字 + 有序列表 / 界面名加粗 / 只剩一个按钮 / 源码里搜不到旧按钮与跳转逻辑）。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './onboarding-final-copy.test.mjs';
-// ★★ task-180：「工具连续失败」判据认得出**命令退出码非 0** —— 11 条用例
-//   （宿主真实形状退出码 0 ⇒ 成功 / 退出码 1 ⇒ 失败 / 三个来源各自认得出 /
-//     畸形输入不抛错 / 不许误伤 goal_* 的拒绝载荷 /
-//     反证：退出码非 0 连 6 次 ⇒ 第 7 次被拦）。
+// ★★ 2026-12-19 改写（替换旧 task-180「退出码非 0 算失败」断言）：工具失败的唯一判定口径 ——
+//   isError:true / 有效 error 才算失败；退出码非 0、正文 `[exit code: 1]`、空 error 都不算；
+//   退出码 1 的正常命令连 6 次不触发 toolFail；真正宿主失败同错 6 次仍被拦；文案真实计数；
+//   并含新工具失败追踪器入口的对照。
 //   垫片自检要求目录里每份 *.test.mjs 都必须在这里引用，否则验收命令跑不到它（假绿灯）。
 import './interrupt-exit-code.test.mjs';
 // ─────────────────────────────────────────────────────────────────────────────
@@ -598,6 +602,11 @@ import './system-prompt-section-removed.test.mjs';
 //   （子代理还在跑 ⇒ 一直算等待、不判空转）+ 读取层的失败兜底。
 //   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
 import './idle-subagent-waiting.test.mjs';
+// ★★ 2026-12-19（t18 / t17）：等待态覆盖「被打断补记」路径 —— 真实 apply 的 agent/pre-step
+//   补记时也读取运行中子代理数（同一来源/超时/树根限制）+ 对照（running=0/读取失败仍判空转、
+//   正常收尾等待保持、非树根不采用、未处理消息提醒不被吞、懒读取对照、旧调用形状兼容）。
+//   垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则验收命令跑不到它（假绿灯）。
+import './idle-backfill-running-subagent.test.mjs';
 
 // ── 2026-12-17 简化目标契约 + 里程碑更新提醒（t2 / t3 / t4）新增用例登记 ─────
 //   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，

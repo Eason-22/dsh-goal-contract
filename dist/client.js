@@ -1,4 +1,4 @@
-/* source-sha256: c1cd797c16d7bc1c */
+/* source-sha256: 6e463d65fb1bbde3 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -2372,7 +2372,7 @@ window.__ModuleLoader__.load({
     // ★ 用户拍板（2026-12-02，原话）：「用方案B」= **常驻红色状态条，不自动消失，
     //   点「知道了」才关**；「强制打断不能跟轮次控制一样用注入来提示，注入我一般看不到」。
     // ★ 三种强制打断的 check id（服务端 src/debts.js 写进账本的那三条）：
-    //   'text-repeat-interrupted'（文本重复）/ 'tool-fail-interrupted'（工具连续失败）/
+    //   'text-repeat-interrupted'（文本重复）/ 'tool-fail-interrupted'（工具连续报同一个错）/
     //   'loop-interrupted'（原地打转）。
     // ★ 这份实现是**前端副本**：客户端产物是**单文件普通脚本**（构建段会把 import 全剥掉，
     //   带 import 直接构建失败）—— 与 DEBT_KINDS 同一个套路。**改一处就要改另一处**。
@@ -2395,7 +2395,7 @@ window.__ModuleLoader__.load({
      */
     const INTERRUPT_TITLES = Object.freeze({
         'text-repeat-interrupted': '⚠️ 已强制打断：输出连续重复',
-        'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续失败',
+        'tool-fail-interrupted': '⚠️ 已强制打断：同一个工具连续报同一个错',
         'loop-interrupted': '⚠️ 已强制打断：原地打转',
         // ★★ task-176：空转拦截的打断记录（与服务端那条单的 check id 一一对应）。
         'idle-interrupted': '⚠️ 已强制打断：连续空转没有进展',
@@ -11249,7 +11249,7 @@ window.__ModuleLoader__.load({
      *   `desc` = 那一行下面的小字说明（设计稿 :310 / :314 / :318）。
      *
      * ★ 口径与 src/stuck.js 的 `INTERRUPT_KINDS` **完全一致**（同一把尺子：
-     *   工具连续失败 → 循环检测 → 文本重复；默认 6 / 3 / 6 —— 2026-11-26 用户拍板「A：三检测器全开」）。
+     *   工具连续报同一个错 → 循环检测 → 文本重复；默认 6 / 3 / 6 —— 2026-11-26 用户拍板「A：三检测器全开」）。
      *
      * ★ 为什么这里**再写一份**而不是直接 import：
      *   客户端产物是**普通脚本**（宿主用 `window.__ModuleLoader__.load(...)` 加载），
@@ -11288,8 +11288,8 @@ window.__ModuleLoader__.load({
     const STUCK_INTERRUPT_KINDS = Object.freeze([
         Object.freeze({
             kind: 'toolFail',
-            label: '工具连续失败',
-            desc: '同一个工具原地报错，连续出现这么多次',
+            label: '工具连续报同一个错',
+            desc: '同一个工具连续报同一个错，出现这么多次',
             min: 3,
             limit: 10,
             max: 6,
@@ -11318,7 +11318,7 @@ window.__ModuleLoader__.load({
             //     真实生效值既显示不出、也选不成。**别再照设计稿改回 3~10。**
             //   ★ `options`（离散档位）与 `min/limit`（连续区间）是两套表达：
             //     有 `options` 时下拉/夹取一律用它；没有的检测器仍走旧的 min..limit
-            //     （工具连续失败 3~10 / 循环检测 1~6 —— **不许动**）。
+            //     （工具连续报同一个错 3~10 / 循环检测 1~6 —— **不许动**）。
             options: [15, 30, 50, 75, 100],
             // ★ 默认值必须是 options 里的一档（服务端 DEFAULT_STUCK_CONFIG.interrupt.textRepeat.max 同为 30）。
             max: 30,
@@ -11330,7 +11330,7 @@ window.__ModuleLoader__.load({
      *
      * ★ 两套表达（2026-11-28 引入 `options` 之后）：
      *   · 有 `options`（离散档位，如文本重复 15/30/50/75/100）→ **直接用它**；
-     *   · 没有 `options`（工具连续失败 / 循环检测）→ 走旧的连续区间 `min..limit`。
+     *   · 没有 `options`（工具连续报同一个错 / 循环检测）→ 走旧的连续区间 `min..limit`。
      *
      * ★ 为什么不把另外两个也改成 options：用户只指定了「文本重复」这一档
      *   （禁令：toolFail / loop 的范围与默认值不许动）。
@@ -11375,7 +11375,7 @@ window.__ModuleLoader__.load({
      * ★★ 2026-11-27（按设计稿收敛 · A 方案纵向堆叠）：本卡现在是**两个 zone** ——
      *   zone 1「软提示」= 只加一句提醒（**不拦**任何动作）；
      *   zone 2「强制打断」= 命中后这一轮直接停下（**会停**）——
-     *     三个检测器（工具连续失败 / 循环检测 / 文本重复），
+     *     三个检测器（工具连续报同一个错 / 循环检测 / 文本重复），
      *     行是**遍历** STUCK_INTERRUPT_KINDS 生成的（加一种只改那张表）。
      *   ★ 原来那张**独立的**「强制打断」卡与「安全闸」卡**整张删掉**了（设计稿里没有）。
      *
@@ -11393,7 +11393,7 @@ window.__ModuleLoader__.load({
         /**
          * 「强制打断」里**一行**的统一渲染（勾选框 + 名称 + 一行说明 + 右侧下拉框）。
          *
-         * ★ 三个检测器（工具连续失败 / 循环检测 / 文本重复）与「空转拦截」**共用这一套**：
+         * ★ 三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）与「空转拦截」**共用这一套**：
          *   各写各的 ⇒ 格式必然走样（用户 2026-12-06 原话：「怎么格式跟别的完全不一样啊，要一样才行」）。
          * ★ 行里**没有**边框卡片、没有徽章、没有多余的标题行 —— 与那三项逐字一致。
          *
@@ -11478,7 +11478,7 @@ window.__ModuleLoader__.load({
             // ★★ 2026-11-27（按设计稿收敛）：本卡现在有**两个 zone** ——
             //   zone 1「软提示」（上面那行，只提醒不拦）
             //   zone 2「强制打断」（**会停**：命中后这一轮直接停下）
-            //   强制打断的三个检测器（工具连续失败 / 循环检测 / 文本重复）各管各的
+            //   强制打断的三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）各管各的
             //   「开不开 + 几次算命中」，行是**遍历** STUCK_INTERRUPT_KINDS 生成的。
             //   ★ zone 总开关（interruptEnabled）是**这一块的开关**：
             //   关掉时三个检测器一律按「关」落盘（服务端只有 per-kind 的 enabled，
@@ -11802,7 +11802,7 @@ window.__ModuleLoader__.load({
                 // ── zone 2 · 强制打断（**会停**：命中后这一轮直接停下）────────────────
                 //   ★ 2026-11-27（按设计稿 :307-320）：这一块**原来是一张独立的卡**
                 //     （已删），现在收进「轮次控制」卡里当第二个 zone。
-                //   ★ 三个检测器（工具连续失败 / 循环检测 / 文本重复）的行是**遍历**
+                //   ★ 三个检测器（工具连续报同一个错 / 循环检测 / 文本重复）的行是**遍历**
                 //     STUCK_INTERRUPT_KINDS 生成的 —— 以后加第四种检测器只改那张表。
                 //     三个检测器的标识分别是：
                 //       stuck-interrupt-toolFail-enabled / -max

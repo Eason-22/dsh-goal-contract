@@ -30,6 +30,7 @@ import {
     latestUserTextOf,
     resultTextOf,
     sessionIdOfPayload,
+    stableErrorSignature,
     stripPunctuation,
     toolArgsOf,
     toolNameOf,
@@ -290,25 +291,62 @@ test('★★★ t101 反证：**不同的失败**仍要给出不同的稳定指�
     );
 });
 
-test('★★★ t102：非零退出码但 isError=false ⇒ 采集层**计为失败**（与老打断层同一把尺）', () => {
-    // ★ 真机症状（t87 attempt 4）：dsh-ops 的契约是「退出码非 0 照样算调用成功，
-    //   只把退出码报告出来」（isError:false，内容里有 [exit code: 9]）
-    //   ⇒ 以前采集层判成成功 ⇒ failed=false、errorSignature 空
-    //   ⇒ 判定内核**看不到报错** ⇒ 层3「同一动作→同一报错」永远凑不齐。
+test('★★★ 新口径（替换旧 t102）：非零退出码但 isError=false ⇒ 采集层不算失败（ok=true、errorSignature 空、算推进）', () => {
+    // ★ 2026-12-19 扩大修复：dsh-ops 的契约是「退出码非 0 照样算调用成功，只把退出码报告出来」
+    //   （isError:false，内容里有 [exit code: 9]）⇒ 退出码是命令结果，不是工具失败。
+    //   旧 t102 曾把这里判成失败 / 算无推进，已按新契约改写。
     const turn = createTurnActivity({ sessionId: 's1', turnId: '1', at: 1 });
+    const result = { content: '[exit code: 9]\n命令失败', isError: false };
     applyToolResult(turn, {
         tool: 'ops_bash',
         args: { command: 'node -e "process.exit(9)"' },
         isError: false,
-        result: { content: '[exit code: 9]\n命令失败', isError: false },
+        result,
         at: 2,
     });
-    assert.equal(turn.tools[0].ok, false, '★ 非零退出码 ⇒ 算失败');
-    assert.ok(turn.tools[0].errorSignature, '★ 失败必须有报错签名（否则内核看不到报错）');
-    assert.equal(turn.tools[0].errorSignature.startsWith('e-'), true, '报错签名用 e- 前缀');
+    assert.equal(isErrorResult(result), false, '★ 唯一失败定义：isError=false 不算失败');
+    assert.equal(turn.tools[0].ok, true, '★ 非零退出码 ⇒ 仍算成功（不算失败）');
+    assert.equal(turn.tools[0].errorSignature, '', '★ 成功没有报错签名');
+    // 算推进：这个回放轮带一个 ok=true 的工具调用 ⇒ 有进展（判定内核据此不把该轮算无进展）。
+
+    // 命令类真实宿主形状：退出码 1 且有正常输出，isError:false。
+    const command = createTurnActivity({ sessionId: 's1', turnId: '2', at: 1 });
+    const hostResult = {
+        isError: false,
+        content: [{ type: 'text', text: 'boom\n[exit code: 1]\n' }],
+        value: { stdout: { text: 'boom\n', truncated: false }, stderr: { text: '', truncated: false }, exitCode: 1 },
+        meta: { opsShell: { exitCode: 1 } },
+    };
+    applyToolResult(command, {
+        tool: 'pwsh',
+        args: { command: 'Write-Output boom; exit 1' },
+        isError: false,
+        result: hostResult,
+        at: 2,
+    });
+    assert.equal(command.tools[0].ok, true, '★ 退出码 1 的正常命令 ⇒ ok=true');
+    assert.equal(command.tools[0].errorSignature, '', '★ 退出码 1 的正常命令 ⇒ 无报错签名');
 });
 
-test('★★★ t102：退出码 0 / 没有退出码 ⇒ **不**误判失败（成功命令不能被当成失败）', () => {
+test('★★★ 新口径：非命令工具结果 isError=false 但正文有 `[exit code: 1]` 行 ⇒ 不算失败（只读日志场景）', () => {
+    const turn = createTurnActivity({ sessionId: 's1', turnId: '1', at: 1 });
+    const result = {
+        isError: false,
+        content: [{ type: 'text', text: 'build.log 第 12 行：\n[exit code: 1] npm test failed\n第 13 行：done' }],
+    };
+    applyToolResult(turn, {
+        tool: 'read',
+        args: { file_path: 'build.log' },
+        isError: false,
+        result,
+        at: 2,
+    });
+    assert.equal(isErrorResult(result), false, '只读日志里的 [exit code: 1] 行不是这次调用失败');
+    assert.equal(turn.tools[0].ok, true, '只读日志场景 ok=true');
+    assert.equal(turn.tools[0].errorSignature, '', '只读日志场景没有报错签名');
+});
+
+test('★★★ 新口径：退出码 0 / 没有退出码 / 结构化退出码非 0 都按宿主报告走（isError:false ⇒ 成功）', () => {
     const ok = createTurnActivity({ sessionId: 's1', turnId: '1', at: 1 });
     applyToolResult(ok, {
         tool: 'ops_bash',
@@ -328,13 +366,11 @@ test('★★★ t102：退出码 0 / 没有退出码 ⇒ **不**误判失败（�
         result: { content: '命中 3 处', isError: false },
         at: 2,
     });
-    assert.equal(plain.tools[0].ok, true, '★ 没有退出码 ⇒ 仍按老口径算成功');
+    assert.equal(plain.tools[0].ok, true, '★ 没有退出码 ⇒ 仍算成功');
     assert.equal(plain.tools[0].errorSignature, '', '★ 成功没有报错签名');
-});
 
-test('★★★ t102：结构化退出码也算数（meta.opsShell.exitCode）', () => {
-    const turn = createTurnActivity({ sessionId: 's1', turnId: '1', at: 1 });
-    applyToolResult(turn, {
+    const structured = createTurnActivity({ sessionId: 's1', turnId: '3', at: 1 });
+    applyToolResult(structured, {
         tool: 'ops_bash',
         args: { command: 'boom' },
         isError: false,
@@ -342,11 +378,59 @@ test('★★★ t102：结构化退出码也算数（meta.opsShell.exitCode）',
             content: '命令输出里没有任何退出码标记',
             isError: false,
             meta: { opsShell: { exitCode: 3 } },
+            value: { stdout: { text: 'boom', truncated: false }, stderr: { text: '', truncated: false }, exitCode: 3 },
         },
         at: 2,
     });
-    assert.equal(turn.tools[0].ok, false, '★ meta.opsShell.exitCode 非 0 ⇒ 算失败');
-    assert.ok(turn.tools[0].errorSignature, '★ 失败必须有报错签名');
+    assert.equal(structured.tools[0].ok, true, '★ meta.opsShell.exitCode / value.exitCode 非 0 也不算失败');
+    assert.equal(structured.tools[0].errorSignature, '', '★ 结构化退出码非 0 不产生报错签名');
+});
+
+test('★★★ 新口径对照：真正宿主失败（isError:true 或有有效 error）仍算失败、ok=false、有归一化报错签名', () => {
+    const turn = createTurnActivity({ sessionId: 's1', turnId: '1', at: 1 });
+    const result = {
+        isError: true,
+        content: [{ type: 'text', text: 'Error: write failed at 2026-12-19T01:02:03Z, took 45ms, tmp /tmp/tmpA1B2/x.txt' }],
+    };
+    applyToolResult(turn, {
+        tool: 'write',
+        args: { file_path: 'x.txt' },
+        isError: true,
+        result,
+        at: 2,
+    });
+    assert.equal(turn.tools[0].ok, false, 'isError:true ⇒ ok=false');
+    assert.ok(turn.tools[0].errorSignature, '失败必须有报错签名');
+    assert.equal(turn.tools[0].errorSignature.startsWith('e-'), true, '报错签名用 e- 前缀');
+
+    // 归一化：同一个错的时间 / 临时路径 / 耗时不同 ⇒ 仍得到同一个 e- 签名；不同错 ⇒ 不同签名。
+    const sigA = stableErrorSignature('Error: write failed at 2026-12-19T01:02:03Z, took 45ms, tmp /tmp/tmpA1B2/x.txt');
+    const sigB = stableErrorSignature('Error: write failed at 2026-12-19T09:55:10Z, took 987ms, tmp /tmp/tmpC3D4/x.txt');
+    const sigC = stableErrorSignature('EACCES: permission denied, open "C:/secret.txt"');
+    assert.equal(sigA, sigB, '易变信息不同的同一个错 ⇒ 同一个稳定报错签名');
+    assert.notEqual(sigA, sigC, '不同的错 ⇒ 不同签名（别归一化过头）');
+
+    // 兼容形状：isError 缺失但 error 是非空有效对象 ⇒ 仍算失败。
+    const legacy = createTurnActivity({ sessionId: 's1', turnId: '2', at: 1 });
+    applyToolResult(legacy, {
+        tool: 'pwsh',
+        args: { command: 'x' },
+        isError: false,
+        result: { error: { message: 'EACCES: permission denied' } },
+        at: 2,
+    });
+    assert.equal(legacy.tools[0].ok, false, 'isError 缺失 + 有效 error 对象 ⇒ 仍算失败');
+    assert.equal(legacy.tools[0].errorSignature.startsWith('e-'), true);
+
+    // 反证：空 / 无效 error 字段（空串、空白、false、0、空对象）不算失败。
+    for (const empty of ['', '   ', false, 0, {}, { message: '' }, null, undefined]) {
+        const t = createTurnActivity({ sessionId: 's1', turnId: 'e', at: 1 });
+        const r = { error: empty };
+        applyToolResult(t, { tool: 'pwsh', args: { command: 'x' }, isError: false, result: r, at: 2 });
+        assert.equal(isErrorResult(r), false, `空 / 无效 error 不算失败：${JSON.stringify(empty)}`);
+        assert.equal(t.tools[0].ok, true, `空 / 无效 error 仍算成功：${JSON.stringify(empty)}`);
+        assert.equal(t.tools[0].errorSignature, '', `空 / 无效 error 没有报错签名：${JSON.stringify(empty)}`);
+    }
 });
 
 test('★★★ t102：args 指纹**键序无关** —— 同内容不同键序算同一个动作', () => {

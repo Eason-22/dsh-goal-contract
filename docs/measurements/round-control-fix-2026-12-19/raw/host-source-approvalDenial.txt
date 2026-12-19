@@ -1,0 +1,66 @@
+﻿(candidate: T): T {
+  const detached = snapshotJsonValue(candidate)
+  if (detached === undefined) {
+    throw new TypeError('tool result must be losslessly JSON-serializable')
+  }
+  return deepFreeze(detached)
+}
+
+/** Structured `{ name, code }` for a thrown HarnessError, else undefined. */
+function errorInfo(error: unknown): ToolErrorInfo | undefined {
+  try {
+    return error instanceof HarnessError ? { name: error.name, code: error.code } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Materialize a non-granting approval outcome as a denial with routable `ApprovalError` identity. */
+function approvalDenial(reason: string, code: ApprovalErrorCode): Extract<PreToolDecision, { kind: 'deny' }> {
+  return { kind: 'deny', reason, info: { name: APPROVAL_ERROR_NAME, code } }
+}
+
+/** Whether a value thrown after cancellation is that cancellation and carries no identity of its own. */
+function isUnclassifiedCancellation(error: unknown, signal: AbortSignal): boolean {
+  if (errorInfo(err
+
+----- toolErrorResult -----
+    name,
+      signal,
+      ...agent !== undefined ? { agent } : {},
+      ...exec.toolStep !== undefined ? { toolStep: exec.toolStep } : {},
+      ...visible !== undefined ? { definition: visible } : {},
+      ...parent !== undefined ? { parent } : {},
+      ...exec.schema !== undefined ? { schema: exec.schema } : {},
+      ...host !== undefined ? { host } : {},
+      deferContext(context: UserMessage): void {
+        deferredContexts.push(context)
+      },
+      concludeTurn(this: ToolExecution): void {
+        concludingExecutions.add(this)
+      },
+    }
+    if ('error' in args) {
+      const execution: MutableToolRunContext = { ...base, arguments: undefined }
+      this.contentFinalizers.set(execution, capturedFinalizer)
+      return { kind: 'final-result', exec: execution, result: toolErrorResult(args.error) }
+    }
+    const execution: MutableToolRunContext = { ...base, arguments: args.value }
+    this.deferredContexts.set(execution, deferredContexts)
+    this.contentFinalizers.set(execution, capturedFinalizer)
+    this.cancellationStates.set(execution, {
+      callerSignal: signal,
+      bodyInvoked: false,
+    })
+    if (refusal !== undefined) {
+      const result = signal.aborted ? toolAbortedBeforeDispatchResult() : toolErrorResult(refusal.error)
+      return { kind: 'final-result', exec: execution, result }
+    }
+    this.contentProjectors.set(execution, capturedProjector)
+    return { kind: 'ready', exec: execution }
+  }
+
+  /**
+   * The target one call runs on: none for an `'explicit'` or `'independent'`
+   * tool; otherwise a program call inherits the target its enclosing execution
+   * was prepared with, and a root call asks its definition. The definition

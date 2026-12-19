@@ -155,6 +155,10 @@
  *
  * ctx.on('agent/pre-step', async (payload, next) => {
  *     const decision = await next();
+ *     // ★★ t17：若 runtime.willBackfillInterruptedTurn({ ...payload, decision }) === true，
+ *     //   接线层先用与正常收尾同一个 readRunningSubagents 口径/超时/根限制读取，再
+ *     //   await runtime.onUserMessage({ ...payload, decision }, { runningSubagents })；
+ *     //   普通 pre-step 不预读（onUserMessage 本身仍同步返回补记判定或 null）。
  *     runtime.onUserMessage({ ...payload, decision });  // ← 用户消息 + 开回合
  *     // 别的来源要注入 ⇒ **先问门**，返回 false 就不许注入
  *     if (otherText !== '' && runtime.noteInjection(sessionId, 'waiting-human')) {
@@ -991,10 +995,17 @@ export function createDetectRuntime({
      *   ★ 补记时**账本增量取空**：那一轮的增量从来没算过（增量是按回合结算时算的），
      *     拿上一轮的增量来判就是**拿别的回合的证据判这一轮** ⇒ 宁可少一条证据。
      *
+     * ★★ t17：补记回合与正常收尾回合使**同一份**「正在运行的子代理数」——
+     *   接线层在确实要补记时（先问 `api.willBackfillInterruptedTurn`）用与正常收尾
+     *   同一个 `readRunningSubagents` 口径/超时/树根限制读取，再通过 `context.runningSubagents`
+     *   传进来；本函数原样转交给 `api.onTurnEnd` 的 `interrupted: true` 上下文。
+     *   不传 / 读不到 / 超时 ⇒ `undefined`/`null` ⇒ 由 onTurnEnd 归 0（不冒充等待；旧行为不变）。
+     *
      * @param {any} payload 宿主事件负载（pre-step）。
+     * @param {{runningSubagents?: number|null}} [context] 补记回合的上下文（可选）。
      * @returns {object|null} 补记的判定结果（没补记给 null）。
      */
-    function backfillInterruptedTurn(payload) {
+    function backfillInterruptedTurn(payload, context = {}) {
         try {
             const sessionId = sessionIdOfPayload(payload);
             if (sessionId === '') return null;
@@ -1003,7 +1014,12 @@ export function createDetectRuntime({
             if (!willStartNewTurn(payload, sessionId, pending)) return null;
             pendingTurns.delete(sessionId);
             // ★ 按回合结束的口径补判那一轮（`turnId` 指名要补哪一轮）。
-            return api.onTurnEnd({ sessionId, turnId: pending.turnId }, { interrupted: true });
+            // ★★ t17：runningSubagents 随 context 传给 onTurnEnd 的空转判定（层1 等待态唯一来源）；
+            //   缺省 undefined ⇒ 与旧行为一致（按 0 处理、不冒充等待）。
+            return api.onTurnEnd({ sessionId, turnId: pending.turnId }, {
+                interrupted: true,
+                runningSubagents: context?.runningSubagents,
+            });
         } catch (err) {
      // degrade: 读不到 ⇒ 这一格退成空值（降级）
             warn('打断补记失败（忽略，不影响这一轮）：' + String(err?.message ?? err));
@@ -1049,18 +1065,49 @@ export function createDetectRuntime({
         // ── 事件入口（接线层按宿主事件调）──────────────────────────────
 
         /**
+         * ★★ t17：这次 `onUserMessage(payload)` 会不会补记上一轮（被打断的那一轮）？
+         *
+         * 接线层在 pre-step 里**先问这一句**：只有返回 true 才按需读取运行中子代理数
+         * （见 {@link readRunningSubagents} 的同一口径/超时），普通 pre-step 不做无谓查询。
+         * 纯只读：不改 pendingTurns、不开新回合、不消费任何状态。
+         *
+         * @param {any} payload 宿主事件负载（pre-step）。
+         * @returns {boolean} true = 这一次 onUserMessage 会触发补记。
+         */
+        willBackfillInterruptedTurn(payload) {
+            try {
+                const sessionId = sessionIdOfPayload(payload);
+                if (sessionId === '') return false;
+                const pending = pendingTurns.get(sessionId);
+                if (!pending) return false;
+                return willStartNewTurn(payload, sessionId, pending);
+            } catch {
+     // degrade: 读不到 ⇒ 这一格退成 false（降级）
+                return false;
+            }
+        },
+
+        /**
          * 用户消息进来（`agent/pre-step` 之后）。
          *
          * ★ t84 F3：**先补记上一轮**（被打断的那一轮），再开新回合 ——
          *   顺序不能反：补记要拿上一轮的用户原话（采集层在开新回合时会把原话清掉）。
+         * ★★ t17：可选第二参数 `context` 只在**确实补记**时转交给 `onTurnEnd`：
+         *   `{ runningSubagents?: number|null }` —— 接线层（src/index.js 的 pre-step）先用
+         *   {@link api.willBackfillInterruptedTurn} 判断会不会补记，会补记才用与正常收尾
+         *   **同一个** `readRunningSubagents` 口径/超时/树根限制读取，再把 running 数传进来，
+         *   使补记回合同样命中空转层1 等待态（子代理活跃时不判空转、不提示、不拦截）。
+         *   不传 context 的旧调用（测试 / 回放 / 脚本）完全向后兼容：runningSubagents 缺失
+         *   ⇒ onTurnEnd 按 0 处理（不冒充等待）。本方法仍**同步**返回补记判定结果或 null。
          *
          * @param {any} payload 宿主事件负载。
+         * @param {{runningSubagents?: number|null}} [context] 补记上下文（可选）。
          * @returns {object|null} 补记的判定结果（这一轮没补记就给 null）。
          */
-        onUserMessage(payload) {
+        onUserMessage(payload, context = {}) {
             let backfilled = null;
             try {
-                backfilled = backfillInterruptedTurn(payload);
+                backfilled = backfillInterruptedTurn(payload, context);
             } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 warn('打断补记失败（忽略）：' + String(error?.message ?? error));
@@ -1120,7 +1167,9 @@ export function createDetectRuntime({
          *   用户把模型打断了，宿主没发 turn-stopping ⇒ 下一回合开始前补判）。
          *
          * @param {any} payload 宿主事件负载。
-         * @param {{pendingQuestions?: any, pendingTasks?: any, interrupted?: boolean}} [context] 本回合的上下文。
+         * @param {{pendingQuestions?: any, pendingTasks?: any, interrupted?: boolean, runningSubagents?: number|null}} [context] 本回合的上下文
+         *   （`runningSubagents` = 接线层用 `readRunningSubagents` 读到的运行中子代理数；
+         *   正常收尾与 t17 的打断补记都经这里传入，是空转层1 等待态唯一来源）。
          * @returns {object} 判定结果（形状见文件头）。
          */
         onTurnEnd(payload, context = {}) {

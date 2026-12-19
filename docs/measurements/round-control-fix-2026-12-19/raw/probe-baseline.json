@@ -1,0 +1,394 @@
+﻿{
+  "root": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\plugins\\dsh-goal-contract",
+  "cases": [
+    {
+      "name": "raw-real-payloads",
+      "realFailText": "Error: cannot edit \"C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\.verify-t8\\scratch\\missing.txt\": file changed since it was read — re-read the file, then retry",
+      "realDenyText": "Error: 【轮次控制 · 已拦截这一步】\n原因：同一工具连续 6 次报同一个错\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里",
+      "realExit1Texts": [
+        "c1\r\n[exit code: 1]",
+        "c2\r\n[exit code: 1]",
+        "c3\r\n[exit code: 1]",
+        "c4\r\n[exit code: 1]",
+        "c5\r\n[exit code: 1]",
+        "c6\r\n[exit code: 1]",
+        "c7\r\n[exit code: 1]",
+        "c8\r\n[exit code: 1]"
+      ],
+      "realStderrExit1Text": "stdout-line\r\n[stderr]\n[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [System.Text.UTF8Encoding]::new(\r\n$false); Write-Output 'stdout-line'; Write-Error 'stderr-",
+      "realLoopText": "same-output-t8\r\n"
+    },
+    {
+      "name": "D1-同工具6次不同错不拦",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成"
+    },
+    {
+      "name": "D2-同工具6次同一错第7次拦",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。\n下一轮请只做这三件事之一：\n  ① 向用户汇报：试过哪几种、各自结果、你现在",
+      "realPayload": "Error: cannot edit \"C:\\Users\\Administrator\\Documents\\deepseek-harness\\default-workspace\\.verify-t8\\scratch\\missing.txt\":"
+    },
+    {
+      "name": "D3-交替不累计",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 8 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成"
+    },
+    {
+      "name": "D4-成功清零",
+      "denied": false,
+      "reason": ""
+    },
+    {
+      "name": "D5-未知失败不累计",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成"
+    },
+    {
+      "name": "D6-跨工具不合并",
+      "denied": false,
+      "reason": ""
+    },
+    {
+      "name": "D7-只读白名单不拦",
+      "denied": false,
+      "reason": ""
+    },
+    {
+      "name": "D8-阈值3",
+      "expectDenyAtCall": 4,
+      "deniedAtCall": 4
+    },
+    {
+      "name": "D8-阈值10",
+      "expectDenyAtCall": 11,
+      "deniedAtCall": 11
+    },
+    {
+      "name": "D8-阈值非法(回落6)",
+      "expectDenyAtCall": 7,
+      "deniedAtCall": 7
+    },
+    {
+      "name": "E1-第7次命中",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成"
+    },
+    {
+      "name": "E1-拦截回执不充数",
+      "deniedAfter6Receipts": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成"
+    },
+    {
+      "name": "E1-重新5次仍不拦",
+      "denied": false,
+      "reason": ""
+    },
+    {
+      "name": "E1-重新攒满6次才拦",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成。\n下一轮请只做这三件事之一：\n  ① 向用户汇报：试过哪几种、各自结果、你现在"
+    },
+    {
+      "name": "E2-审批拒绝不喂计数",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 8 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。\n\n不允许「换参数再试一次」——同一个思路做 N 次没成，第 N+1 次也不会成"
+    },
+    {
+      "name": "E3-开关关闭旧计数器退场",
+      "denied": false,
+      "reason": "",
+      "hasOldText": false,
+      "guardText": ""
+    },
+    {
+      "name": "C1-8次不同exit1命令",
+      "tools": [
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        },
+        {
+          "ok": false,
+          "e": "e-ruq12c-100"
+        }
+      ],
+      "advances": [
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "verdict": {
+        "verdict": "idle",
+        "layer": 4,
+        "idle": true,
+        "evidence": [
+          "长窗 8 轮燃烧率 1（无推进 8 轮）",
+          "短窗最近 1 轮仍无推进"
+        ],
+        "reason": "层4 多窗口：长窗 8 轮燃烧率 1（阈值 0.6）且短窗仍无推进 ⇒ 提示。",
+        "burnRate": 1,
+        "windows": {
+          "full": true,
+          "long": {
+            "rounds": 8,
+            "noAdvance": 8,
+            "rate": 1
+          },
+          "short": {
+            "rounds": 1,
+            "noAdvance": 1,
+            "rate": 1
+          }
+        },
+        "confirmed": true,
+        "hasEvidence": true,
+        "confirmation": "structural",
+        "codeEvidence": {
+          "hasEvidence": true,
+          "signals": [
+            "长窗 8 轮燃烧率 1（无推进 8 轮）",
+            "短窗最近 1 轮仍无推进"
+          ]
+        },
+        "state": {
+          "burn": {
+            "active": true
+          },
+          "policy": {
+            "consecutive": 0,
+            "hintsUsed": 0,
+            "lastHintAt": -1,
+            "lastEscalateAt": -1
+          }
+        }
+      }
+    },
+    {
+      "name": "C2-3次相同exit1命令",
+      "tools": [
+        {
+          "ok": false,
+          "e": "e-ahw5b0-72"
+        },
+        {
+          "ok": false,
+          "e": "e-ahw5b0-72"
+        },
+        {
+          "ok": false,
+          "e": "e-ahw5b0-72"
+        }
+      ],
+      "verdict": {
+        "verdict": "idle",
+        "layer": 3,
+        "idle": true,
+        "evidence": [
+          "同一动作→同一报错反复 3 次：pwsh:dtbteheqcfcaeicbbtbzcd ⇒ dxbtdteaepcbdubwbtcdby"
+        ],
+        "reason": "层3 证据式重复：同一动作→同一报错反复 3 次：pwsh:dtbteheqcfcaeicbbtbzcd ⇒ dxbtdteaepcbdubwbtcdby",
+        "burnRate": 1,
+        "windows": {
+          "full": false,
+          "long": {
+            "rounds": 3,
+            "noAdvance": 3,
+            "rate": 1
+          },
+          "short": {
+            "rounds": 1,
+            "noAdvance": 1,
+            "rate": 1
+          }
+        },
+        "confirmed": true,
+        "hasEvidence": true,
+        "confirmation": "structural",
+        "codeEvidence": {
+          "hasEvidence": true,
+          "signals": [
+            "同一动作→同一报错反复 3 次：pwsh:dtbteheqcfcaeicbbtbzcd ⇒ dxbtdteaepcbdubwbtcdby"
+          ]
+        },
+        "state": {
+          "burn": {
+            "active": false
+          },
+          "policy": {
+            "consecutive": 0,
+            "hintsUsed": 0,
+            "lastHintAt": -1,
+            "lastEscalateAt": -1
+          }
+        }
+      }
+    },
+    {
+      "name": "C3-日志含exit code不记失败",
+      "tools": [
+        {
+          "ok": true,
+          "e": ""
+        }
+      ]
+    },
+    {
+      "name": "C4-真失败3次层3仍命中",
+      "verdict": {
+        "verdict": "not-idle",
+        "layer": 0,
+        "idle": false,
+        "evidence": [],
+        "reason": "四层都没命中：没有等待态、没有终态、没有证据式重复，双窗也没到阈值（燃烧率 1，阈值 0.6）。",
+        "burnRate": 1,
+        "windows": {
+          "full": false,
+          "long": {
+            "rounds": 3,
+            "noAdvance": 3,
+            "rate": 1
+          },
+          "short": {
+            "rounds": 1,
+            "noAdvance": 1,
+            "rate": 1
+          }
+        },
+        "confirmed": false,
+        "hasEvidence": false,
+        "confirmation": "none",
+        "codeEvidence": {
+          "hasEvidence": false,
+          "signals": []
+        },
+        "state": {
+          "burn": {
+            "active": false
+          },
+          "policy": {
+            "consecutive": 0,
+            "hintsUsed": 0,
+            "lastHintAt": -1,
+            "lastEscalateAt": -1
+          }
+        }
+      }
+    },
+    {
+      "name": "C4b-长窗内真失败3次",
+      "tools": [
+        {
+          "ok": true,
+          "e": ""
+        },
+        {
+          "ok": true,
+          "e": ""
+        },
+        {
+          "ok": true,
+          "e": ""
+        },
+        {
+          "ok": true,
+          "e": ""
+        },
+        {
+          "ok": true,
+          "e": ""
+        },
+        {
+          "ok": false,
+          "e": "e-hvdwpc-100"
+        },
+        {
+          "ok": false,
+          "e": "e-hvdwpc-100"
+        },
+        {
+          "ok": false,
+          "e": "e-hvdwpc-100"
+        }
+      ],
+      "verdict": {
+        "verdict": "not-idle",
+        "layer": 0,
+        "idle": false,
+        "evidence": [],
+        "reason": "四层都没命中：没有等待态、没有终态、没有证据式重复，双窗也没到阈值（燃烧率 0.375，阈值 0.6）。",
+        "burnRate": 0.375,
+        "windows": {
+          "full": true,
+          "long": {
+            "rounds": 8,
+            "noAdvance": 3,
+            "rate": 0.375
+          },
+          "short": {
+            "rounds": 1,
+            "noAdvance": 1,
+            "rate": 1
+          }
+        },
+        "confirmed": false,
+        "hasEvidence": false,
+        "confirmation": "none",
+        "codeEvidence": {
+          "hasEvidence": false,
+          "signals": []
+        },
+        "state": {
+          "burn": {
+            "active": false
+          },
+          "policy": {
+            "consecutive": 0,
+            "hintsUsed": 0,
+            "lastHintAt": -1,
+            "lastEscalateAt": -1
+          }
+        }
+      }
+    },
+    {
+      "name": "D9-仅数字不同按同一个错",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。"
+    },
+    {
+      "name": "D10-易变内容归一化后同错",
+      "denied": true,
+      "reason": "【轮次控制 · 已拦截这一步】\n原因：同一工具连续失败 6 次\n\n★ 请注意：**这一轮已经停了**（不只是这一次调用被拒）——工具体没有执行。\n  这条拦截是「轮次控制」的强制打断出的（这一项在设置页的「轮次控制」卡里，由用户本人管理）。"
+    }
+  ]
+}

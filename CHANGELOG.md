@@ -4,6 +4,50 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.5 — 工具失败判定与空转识别收口（2026-12-19）
+
+这一版修的是「明明正常跑的命令，却被当成工具连续失败拦掉或被判成空转」的误报，并把轮次控制里的失败计数收成唯一一套。
+
+### 修了什么（用户视角）
+
+- **退出码非 0 不再算工具失败**：命令退出码非 0 只是命令结果；宿主报告调用成功（`isError:false`）时，即使输出里有 `[exit code: N]` 或结构化退出码字段，也不算失败、不产生报错签名、不算没进展。只读日志 / 普通工具输出里出现 `[exit code: 1]` 行同样不算失败。只有宿主明确报告的真实失败（`isError:true`，或旧格式里非空有效的 `error` 字段）才算工具失败；空白字符串 / `false` / `0` / 空对象这类空 `error` 字段不算。
+- **被拒绝 / 被拦下的回执不算失败**：用户拒绝审批、各道闸与轮次控制自己拦下的调用，工具体没有执行 ⇒ 不喂失败计数、不打断已有链；命中清零后再出现的拒绝回执也不会把计数重新加回来。
+- **工具连续失败只按「同一个会话 + 同一个工具 + 连续同一个归一化报错」累计**：时间、临时路径、耗时、编号等易变内容不同仍算同一个错；换一个错旧链断掉、新错从 1 起算；成功一次清零；取不到报错正文的未知失败不延续、不累计；不同工具各数各的。默认阈值仍为 6，设置页可调范围仍为 3 到 10；循环检测与文本重复的判据、阈值不变。
+- **旧失败计数器退场**：删除了另一套「任意失败累计到阈值就用旧『【连续失败拦截】』文案拦下、且不受同一个开关管理」的独立计数器；工具连续失败只剩轮次控制这一个检测器，受同一套开关管理。旧计数器相关导出与实现一并删除。
+- **空转识别对齐同一把尺**：退出码非 0 但宿主报成功的命令不再让采集层判 `ok=false` / 无进展 / 有报错签名；同一用户回合里多条这种正常命令不再被判层4燃烧率，重复执行也不再判层3同报错；真正的宿主失败重复仍会被层3 看见，同一参数同一结果的循环仍由轮次控制拦下。四层阈值、等待态、终态与提示节奏不变。
+- **补修（被打断补记路径也看运行中子代理）**：上一轮被用户打断、在下一用户消息到来前补记时，此前没有带上「正在运行的子代理数」⇒ 子代理在跑时补记回合仍可能被当成空转并给出空转提醒。现在补记与正常回合收尾共用同一份来源（宿主子代理树的实时 running 状态）与同一套判定：只要名下有子代理正在运行，补记回合同样命中第 1 层等待态——不提示、不判空转、不停目标；「未处理的消息」等其它合法提醒不受影响。读取失败 / 超时仍不会冒充等待；普通无需补记的 pre-step 不做额外查询。证据将落在 `docs/measurements/idle-backfill-fix-2026-12-19.md`（由后续集成关卡产出，本条目不写未产生的读数）。
+- **文案说真话**：轮次控制拦截原因写明「同一工具连续 N 次报同一个错」，跟踪器理由写明「工具「…」已连续 N 次报同一个错（阈值 X）」，异常提醒标题为「同一个工具连续报同一个错被拦截：连续 N 次（工具「…」）」，证据仍为「同一个工具连续 N 次报同一个错（配置阈值）」；N 与 X 都是真实判定值。设置页该行标题 / 说明与界面标题同步为同一个错的语义，键名、操作与阈值范围不变。
+
+### 为什么
+
+旧实现一边把命令退出码非 0 算成工具失败，一边用另一套独立的失败计数器按「任意失败次数」拦截；同时空转识别会按退出码或正文标记猜失败。真实使用里，正常的非零退出命令、只读日志和审批拒绝因此被误判成失败，甚至被拦停。这次统一为宿主明确报告的真实失败，并要求同一个错连续出现才累计，避免把不同的错和拒绝回执混进连续失败。
+
+### 验证与证据
+
+自动测试已按新口径改写旧 t102（退出码算失败）断言并新增正反对照；中英 README 与设置页说明同步。最终全量自动回归结果与真实宿主对照实测记录，以本仓 `docs/measurements/round-control-fix-2026-12-19/` 下留档的实测记录为准（本版不在此处重复抄写未定稿数字）；其中「被打断补记路径也看运行中子代理」的补充修复证据以 `docs/measurements/idle-backfill-fix-2026-12-19.md` 为准（由后续集成关卡产出）。
+
+## 0.5.5 — Unified failure definition and idle-guard alignment (2026-12-19, English)
+
+This release fixes false alarms where a command that ran normally was treated as a consecutive tool failure and blocked, or judged as idling, and collapses failure counting into the single round-control implementation.
+
+### What changed for users
+
+- **A non-zero exit code is no longer a tool failure**: a command's non-zero exit code is only a command result. When the host reports the call as successful (`isError:false`), even if the output contains `[exit code: N]` or structured exit-code fields, the call is not a failure, gets no error signature, and still counts as progress. A read-only log or ordinary tool output that merely contains an `[exit code: 1]` line is not a failure either. Only a real failure explicitly reported by the host (`isError:true`, or a non-empty, meaningful legacy `error` field) counts as a tool failure; empty `error` fields such as blank strings, `false`, `0` or an empty object do not.
+- **Rejected / blocked receipts are not failures**: when the user rejects an approval, or a gate or round control itself blocks a call, the tool body did not run ⇒ the receipt never feeds failure counting and never breaks an existing chain; after a hit resets the count, later rejection receipts cannot add the count back.
+- **Consecutive tool failures only accumulate for "same session + same tool + the same normalized error in a row"**: different timestamps, temp paths, durations or request numbers still count as the same error; a different error breaks the chain and starts again at 1; one success resets the count; an unknown failure with no error text neither continues nor accumulates; different tools are counted separately. The default threshold stays 6, the settings-page range stays 3 to 10, and loop detection / repeated-text criteria and thresholds are unchanged.
+- **The legacy failure counter is retired**: the separate counter that blocked on any failures reaching a threshold with the old 「【连续失败拦截】」 wording and was not governed by the same switch is removed. Consecutive tool failures now exist only in the round-control detector, governed by the same switch. The old counter's exports and implementation are deleted.
+- **The idle guard uses the same failure definition**: a command with a non-zero exit code that the host reports as successful no longer makes the collector mark `ok=false`, count the round as no progress, or produce an error signature; several such normal commands in one user turn no longer trigger layer-4 burn rate, and repeating them no longer triggers layer-3 same-error repetition. Truly repeated host failures are still seen by layer 3, and loops with the same arguments and the same result are still blocked by round control. The four layers' thresholds, waiting and terminal states, and hint rhythm are unchanged.
+- **Follow-up fix (the interrupted-turn backfill path also reads running subagents)**: when a turn was interrupted by the user and gets backfilled just before the next user message, the old wiring did not pass "how many subagents are currently running" ⇒ with a subagent still running, the backfilled turn could still be judged idle and receive an idle reminder. The backfill path now shares the same source (the host subagent tree's live running status) and the same verdict as a normal turn end: while a subagent is running, the backfilled turn also lands in layer-1 waiting — no idle hint, no idleness verdict, no stopping the goal; other legitimate reminders such as the unhandled-message reminder are unaffected. Failed / timed-out reads still never fake waiting, and an ordinary pre-step with nothing to backfill makes no extra query. Evidence will be recorded in `docs/measurements/idle-backfill-fix-2026-12-19.md` (produced by the later integration gate; this entry contains no unproduced readings).
+- **User-facing wording matches the behavior**: the round-control block reason states "the same tool reported the same error N times in a row"; the tracker reason says the tool 「…」 has reported the same error N times in a row (threshold X); the anomaly notice title is 「同一个工具连续报同一个错被拦截：连续 N 次（工具「…」）」 and its evidence remains 「同一个工具连续 N 次报同一个错（配置阈值）」 — N and X are the real verdict values. The settings row title / description and the UI title follow the same-error semantics, while keys, interactions and threshold range are unchanged.
+
+### Why
+
+The old implementation treated non-zero command exit codes as tool failures while a second, independent failure counter blocked on arbitrary failure counts; the idle guard also guessed failure from exit codes or body markers. In real use, normal non-zero-exit commands, read-only logs and rejected approvals were therefore misread as failures or even stopped. This release unifies failure on what the host explicitly reports as a real failure and requires the same error to repeat consecutively, so different errors and rejection receipts no longer feed the streak.
+
+### Verification and evidence
+
+Automated tests have been rewritten from the old t102 exit-code-as-failure assertions to the new definition with positive and negative controls; the Chinese and English READMEs and settings copy are in sync. The final full automated regression results and real-host comparison measurements are recorded under `docs/measurements/round-control-fix-2026-12-19/` in this repository (this entry does not duplicate provisional numbers); evidence for the follow-up fix that the interrupted-turn backfill path also reads running subagents is recorded in `docs/measurements/idle-backfill-fix-2026-12-19.md` (produced by the later integration gate).
+
 ## 0.5.4 — 简化目标契约，上线两类提醒
 
 这一版有三块用户能看到的变化：**目标契约瘦身**（去掉执行方案 / 执行文档那一套）、**新增里程碑更新提醒**、**新增目标创建提醒**；同时把重复挂在系统提示里的「Goals and milestones」静态段去掉。
@@ -111,7 +155,7 @@ This release brings three user-visible changes: a **leaner goal contract** (the 
 - **等待态只看宿主子代理的运行状态**：主会话名下还有子代理正在跑（宿主实时的「正在运行」状态）⇒ 一直算等待（不判空转、不提示、不拦截）——**没有时间窗、也没有轮数/时长预算**：有 running 就一直等，没有 running（含读不到 / 出错）当轮即回到正常判定，不空等。只看实时运行状态、不看任务状态；只对主会话生效（团队成员自己的会话照常判空转）；读不到就当不算等待。以前那条「最近一段时间内有派活类调用 ⇒ 等待」的猜法已整条删除 —— 工具调用记录、团队任务状态都不再是等待判据。
 - **设置页「空转拦截」第一档改名**：由「第2/3轮提示，第4轮拦截」改为「**第3轮提示，第4轮拦截**」（老用户存过的选择读回来还是这一档，不会被悄悄换成默认档）；那一行说明末尾追加「第二轮会固定有一个发 ask 卡的提示。」。
 - **给模型看的使用说明换成英文确认稿**：四条主工具的说明重写为英文自然表述（是什么、何时用、边界），每条不超过 1100 码点；另加一段每轮都在场的系统提示「Goals and milestones」——什么时候该立目标、及时勾里程碑、完成要你确认、恢复不用你点头。
-- **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。
+- **失败计数按会话隔离**：连续失败的计数改成按「会话 + 工具」分别算（以前插件级一份，主会话和子代理的失败会互相累加，把还在正常干活的子代理误拦）；只读工具永不计数。（**【0.5.5 纠正】** 这套独立失败计数器已在 0.5.5 整体退场：工具连续失败统一到轮次控制的 toolFail 检测器，仍按会话 + 工具隔离，但只数同一个工具连续同一个归一化报错；历史描述保留，现行口径以 0.5.5 与 README 为准。）
 - **冻结判据的模型复核能看到证据原文**：评审员现在拿到「这次提交的证据原文」和「同一验收条目最近几轮的评审记录」，并要求前后一致（上次判过、没有新证据不得无故改判不过；上次判不过、新证据直接回应了应改判过）。
 - **修复：恢复（restart）的回执被宿主判「invalid output」**（真机实测抓到的）：恢复时原生目标重同步成功，回执里「原生目标那边的状态」给的是 `resynced`（原生目标已重新激活），而工具的输出契约里合法值只写了三个（completed / skipped / degraded），漏了它 ⇒ 真机上账本里恢复其实写成功了，回执却被宿主判废、模型拿不到。现在把 `resynced` 补进合法值，并让实现与声明同源（同一份取值清单出 schema 与返回值）；顺手把 `goal_lifecycle` 所有输出路径的枚举值都过了一遍输出契约（30 个场景、85 个返回值逐个实测对照输出校验表，没有别的同型洞），补了会红的守卫用例。
 - **修复：恢复（restart）之后，进度条左侧的同步按钮还挂着绿色「已完成」**（真机实测抓到的）：账本里 restart 已经写成「进行中」、13/13 勾选一条没丢，可按钮仍显示「✓ 已完成」。根因是按钮的「已完成」除了看账本，还看「验收全勾完了」和「原生目标收尾了」——勾选不随 restart 清空，所以前者一直是真。现在**按钮状态以账本权威状态为唯一来源**：已完成只认账本归约出的「已完成」；恢复后显示「已同步 · 推进中」（原生目标刚重建还没跑起来时是「已同步 · 待启动」）；申请完成、等你确认显示「等你确认完成」；用户拒绝后回到「进行中」类文案（「已同步 · 推进中」/「已同步 · 待启动」），不再是「已完成」；「等你拍板」的暂停显示「同步已暂停」；原生目标已收尾而账本还说进行中（两边错位）显示「同步丢了」，不再冒称完成。面板上的同步徽标与按钮走同一个判定器、同一份账本条目；刷新后从账本重放结论一致。
@@ -153,7 +197,7 @@ The main theme of this release: **closing a goal needs your confirmation; restar
 - **The waiting state looks only at the host's live sub-agent running status**: if the main session still has sub-agents running (the host's live "running" status), the guard stays in the waiting state (no idle verdict, no hint, no stop) — **with no time window and no round/time budget**: it waits as long as something is running, and when nothing is running (including when the status cannot be read or errors out) it goes back to the normal judgement in the same round instead of idling for a while. Only the live running status counts, not task status; only the main session is affected (team members' own sessions still judge idle normally); if the status cannot be read, it does not count as waiting. The old guess based on a recent team-dispatch tool call has been removed entirely — tool-call records and team task state are no longer waiting criteria.
 - **The first "idle intercept" level in settings is renamed**: from "第2/3轮提示，第4轮拦截" to "**第3轮提示，第4轮拦截**" (an existing stored choice still maps to this level, never silently switched to the default); its description now ends with "第二轮会固定有一个发 ask 卡的提示。".
 - **The instructions the model sees are rewritten in English**: the four main tool descriptions are rewritten as plain English (what it is, when to use it, limits), each within 1100 codepoints; a system-prompt section "Goals and milestones" is added, present every turn — when to declare a goal, to tick milestones right away, that closing needs your confirmation and restarting does not.
-- **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted.
+- **Failure counts are isolated per session**: consecutive failures are counted per "session + tool" (previously one plugin-wide counter, where failures from the main session and from sub-agents added up and could wrongly stop a healthy sub-agent); read-only tools are never counted. (**Corrected in 0.5.5:** that independent failure counter was retired as a whole; consecutive tool failures now live only in round control's toolFail detector, still isolated per session + tool, but counting only the same tool's consecutive same normalized error. The historical note is kept; the current behavior is defined by 0.5.5 and the README.)
 - **Model review of frozen criteria can see the submitted evidence**: the reviewer now receives the evidence text you submitted and the review records of recent rounds for the same acceptance item, and is asked to stay consistent (a criterion that passed is not flipped without new evidence; one that failed should flip when the new evidence answers it directly).
 - **Fix: the restart receipt was rejected by the host as "invalid output"** (caught on a real host): when restarting re-synced the native goal successfully, the receipt's native-goal status came back as `resynced` (native goal reactivated), while the tool's output contract listed only three legal values (completed / skipped / degraded) and missed it — on a real host the ledger did record the restart, but the receipt was rejected by the host and the model never saw it. `resynced` is now a declared legal value, and implementation and declaration share one source (one list of values feeds both the schema and what is returned); every enum value of every `goal_lifecycle` output path has been checked against the output contract (85 return values across 30 scenarios, each checked one by one in a live audit; no other hole of the same kind), and guard tests that go red if it regresses were added.
 - **Fix: after a restart, the sync button left of the progress bar still showed a green "已完成" (Completed)** (caught on a real host): the ledger already said the goal was active again and all 13/13 ticks were kept, yet the button still read "✓ 已完成". The button's "completed" looked not only at the ledger but also at "all acceptance items ticked" and "the native goal finished" — ticks survive a restart, so the first was always true. The button state now trusts only the ledger's authoritative state: "completed" means only the ledger's reduced state is complete; after a restart it reads "已同步 · 推进中" ("已同步 · 待启动" while a freshly re-created native goal has not started running yet); a completion request waiting for you reads "等你确认完成"; after you decline it returns to an in-progress wording ("已同步 · 推进中" / "已同步 · 待启动"), never "已完成"; a pause waiting for your decision reads "同步已暂停"; a native goal that has finished while the ledger still says in progress (the two out of step) reads "同步丢了" instead of claiming completion. The panel's sync badge and the button share one judge and the same ledger entries; after a page refresh the replay from the ledger gives the same answer.
@@ -742,6 +786,7 @@ Verified: full suite 2514 → 2528 passing, 0 failing; code-graph check reported
   输出末尾那行 `[exit code: N]`）。真机对照：同一批退出码非 0 的调用，修复前连发 12 次一次都没被拦；
   修复后第 6 次失败之后那一次被拦下，提示写明「同一工具连续失败 6 次」，台账也记了一条。
   阈值一个都没动（还是 6 次），改的只是「怎么算失败」。
+  **【0.5.5 纠正】** 上面的「退出码非 0 算失败」口径已在 0.5.5 废止：退出码非 0 只是命令结果，宿主报告调用成功时不再算工具失败；工具连续失败也不再按任意失败次数拦截，只数同一个工具连续同一个归一化报错。旧条目保留作历史记录，现行口径见 0.5.5 与 README。
 - **三个洞里的机制改动（洞一未证）**：空转哨兵新增两条结构判定（里程碑全部完成、或只剩待你拍板的事项时，连续多轮无进展即判空转）；
   并把「什么时候该用 `goal_ask`」做成每回合注入一次的短唤起 —— 短唤起本身已上线，但真机实测**没有**观察到模型因此改用 `goal_ask`
   （读数见 `docs/measurements/2026-12-06-three-holes-real-readings.md`）。
@@ -923,6 +968,7 @@ ledger gains **nothing**.
   sending 12 in a row triggered nothing before the fix; after the fix the call following the sixth failure was blocked,
   with the message stating "the same tool failed 6 times in a row" and a record written to the ledger. No threshold was
   touched (still 6); only the definition of "failure" changed.
+  **Corrected in 0.5.5:** the "non-zero exit code means failure" rule above is retired. A non-zero exit code is only a command result and is not a tool failure when the host reports the call as successful; consecutive tool failures no longer block on arbitrary failure counts and only count the same tool's consecutive same normalized error. The old entry is kept for history; the current behavior is defined by 0.5.5 and the README.
 - **The mechanisms behind the three holes (hole 1 not yet proven on a real host)**: the idle sentinel gained two
   structural verdicts (all milestones done, or only items waiting on your decision, plus no new progress for
   several rounds ⇒ judged idle); and "when to use `goal_ask`" is now injected as a short reminder on every turn —

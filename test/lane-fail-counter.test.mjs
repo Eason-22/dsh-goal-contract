@@ -1,208 +1,189 @@
 /**
- * 失败计数器（纯内存零件）的用例 —— ★★★ t32：**按会话 + 工具名隔离**。
+ * 工具连续失败（唯一计数器）的用例。
  *
- * 测这几件事：
- *   ① 阈值：同一会话同一工具连续失败 5 次不拦，第 6 次才拦（阈值常量 = 6）；
- *   ② reset：某会话某工具成功后归零（只清它自己）；
- *   ③ 同一会话里不同工具互不影响；
- *   ④ 只读工具连续失败 10 次 → shouldInterrupt 恒 false（白名单）；
- *   ⑤ countUp 返回值就是「该会话该工具」当前连续失败数（1, 2, 3…）；
- *   ⑥ ★ A/B 两个会话各失败 3 次互不影响（都不拦）—— t25 跨会话误拦回归；
- *   ⑦ ★ 同一会话连续失败 6 次必拦（且不影响另一个会话）；
- *   ⑧ ★ 失败 5 次 + 成功 1 次（reset）+ 失败 1 次 ⇒ 不拦；
- *   ⑨ ★ 取不到会话 id（''）落固定兜底桶，不污染正常会话（反之亦然）；
- *   ⑩ ★ 会话桶过期（TTL）⇒ 计数归零（等价清理，防 Map 无限涨）；clearSession 按会话清。
+ * ★ 历史：这里原来测的是已删除的独立失败计数器 `createFailCounter`（任意 isError 失败 6 次就拦、
+ *   按会话 + 工具计数、TTL / 兜底桶 / clearSession）。2026-12-19 扩大修复后旧计数器整套退场，
+ *   本文件按仓库规则迁移到**唯一还活着的计数器** —— 轮次控制的 toolFail 检测器
+ *   （src/interrupt.js 的 createInterruptTracker，由 tools/pre-execute 统一判定与拦截）。
+ *
+ * 这里钉住：
+ *   ① 旧计数器的导出 / 名称 / 调用点在 src 中零残留（不再存在第二套「任意失败累计」通道）；
+ *   ② 只读工具白名单内容不变（goal_* 写账本工具不许进白名单）；
+ *   ③ 默认阈值 6（DEFAULT_TOOL_FAIL_MAX），配置为 3 / 10 时按配置值生效，非法值回落默认；
+ *   ④ 计数器按「会话实例 + 工具」隔离：两个会话实例、两个工具互不污染；
+ *   ⑤ resetHitInterruptCounters 只清命中的那一个实例、其他实例与未知 kind 不动；
+ *   ⑥ fail 链只用同工具同一个归一化报错累计（不同错断链从 1 起算）。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
-  FAIL_COUNTER_FALLBACK_SESSION,
-  FAIL_COUNTER_SESSION_TTL_MS,
-  FAIL_INTERRUPT_THRESHOLD,
-  READONLY_TOOL_NAMES,
-  createFailCounter,
+    READONLY_TOOL_NAMES,
+    resetHitInterruptCounters,
 } from '../src/index.js';
+import {
+    DEFAULT_LOOP_MAX,
+    DEFAULT_TOOL_FAIL_MAX,
+    createInterruptTracker,
+} from '../src/interrupt.js';
 
-test('① 阈值：同一会话同一工具连续失败 5 次不拦，第 6 次才拦（阈值常量 = 6）', () => {
-  assert.equal(FAIL_INTERRUPT_THRESHOLD, 6, '阈值常量必须是 6，不许散落魔法数字');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const readSrc = (name) => fs.readFileSync(path.join(HERE, '..', 'src', name), 'utf8');
 
-  const counter = createFailCounter();
+const SAME_ERROR = 'EACCES: permission denied, open "C:/data/report.txt"';
 
-  // 前 5 次：还没到阈值，一次都不该拦。
-  for (let i = 1; i <= 5; i += 1) {
-    counter.countUp('s1', 'ops_bash');
-    assert.equal(
-      counter.shouldInterrupt('s1', 'ops_bash'),
-      false,
-      `第 ${i} 次失败还没到阈值，不该拦`,
-    );
-  }
-
-  // 第 6 次：达到阈值 → 该拦了。
-  counter.countUp('s1', 'ops_bash');
-  assert.equal(counter.shouldInterrupt('s1', 'ops_bash'), true, '第 6 次失败必须达到阈值');
+/** 一次失败登记（参数每次不同 ⇒ 不喂循环检测）。 */
+const failedCall = (toolName, n, errorText = SAME_ERROR) => ({
+    toolName,
+    args: { n },
+    isError: true,
+    errorText,
+    resultText: `失败输出 #${n}`,
 });
 
-test('② reset：失败 5 次 → reset → 再失败 1 次 → 归零且不拦', () => {
-  const counter = createFailCounter();
-
-  for (let i = 0; i < 5; i += 1) counter.countUp('s1', 'write');
-  assert.equal(counter.current('s1', 'write'), 5, 'reset 之前连续失败数应是 5');
-  assert.equal(counter.shouldInterrupt('s1', 'write'), false, '5 次还没到阈值');
-
-  counter.reset('s1', 'write');
-  assert.equal(counter.current('s1', 'write'), 0, 'reset 之后连续失败数必须归零');
-
-  counter.countUp('s1', 'write');
-  assert.equal(counter.current('s1', 'write'), 1, 'reset 之后重新计数应从 1 开始');
-  assert.equal(counter.shouldInterrupt('s1', 'write'), false, 'reset 之后再失败 1 次不该拦');
-});
-
-test('③ 同一会话里不同工具互不影响：A 失败不动 B 的计数', () => {
-  const counter = createFailCounter();
-
-  for (let i = 0; i < 5; i += 1) counter.countUp('s1', 'ops_bash');
-
-  assert.equal(counter.current('s1', 'ops_bash'), 5, 'A 工具的连续失败数应是 5');
-  assert.equal(counter.current('s1', 'edit'), 0, 'B 工具没失败过，计数必须是 0');
-  assert.equal(counter.shouldInterrupt('s1', 'edit'), false, 'B 工具不该被 A 的失败带上');
-
-  // B 自己失败一次，仍然只跟 B 有关。
-  counter.countUp('s1', 'edit');
-  assert.equal(counter.current('s1', 'edit'), 1, 'B 工具的计数只跟 B 有关');
-  assert.equal(counter.current('s1', 'ops_bash'), 5, 'A 工具的计数不被 B 影响');
-
-  // 只 reset B，A 保持不变。
-  counter.reset('s1', 'edit');
-  assert.equal(counter.current('s1', 'edit'), 0, 'B 被 reset 后归零');
-  assert.equal(counter.current('s1', 'ops_bash'), 5, 'reset B 不能动 A 的计数');
-});
-
-test('④ 只读工具连续失败 10 次 → shouldInterrupt 恒 false（白名单）', () => {
-  const required = [
-    'read',
-    'grep',
-    'glob',
-    'ops_grep',
-    'ops_inspect_local_file',
-    'ops_glob',
-    'list_agents',
-    'list_windows',
-    'list_apps',
-  ];
-  for (const name of required) {
-    assert.ok(
-      READONLY_TOOL_NAMES.includes(name),
-      `只读工具白名单里必须有 ${name}`,
-    );
-  }
-  for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']) {
-    assert.equal(
-      READONLY_TOOL_NAMES.includes(name),
-      false,
-      `★ ${name} 会写账本，不许进只读白名单（老 goal_query 是纯只读，已随老工具下线）`,
-    );
-  }
-
-  const counter = createFailCounter();
-
-  for (const name of READONLY_TOOL_NAMES) {
-    for (let i = 1; i <= 10; i += 1) {
-      counter.countUp('s1', name);
-      assert.equal(
-        counter.shouldInterrupt('s1', name),
-        false,
-        `只读工具 ${name} 第 ${i} 次失败不该拦（只读失败没有破坏性）`,
-      );
+test('① 旧计数器整套退场：src 里旧导出 / 旧实现名字零残留', () => {
+    const sources = ['index.js', 'interrupt.js', 'activity.js', 'idle-v2.js'].map((name) => [name, readSrc(name)]);
+    const forbidden = [
+        'createFailCounter',
+        'FAIL_INTERRUPT_THRESHOLD',
+        'FAIL_COUNTER_SESSION_TTL_MS',
+        'FAIL_COUNTER_FALLBACK_SESSION',
+        'formatFailInterruptDenial',
+        'failCounter',
+        'failInterruptDenial',
+        'resultExitCodeOf',
+        'resultValueIsCommand',
+        'resultTextExitCodeOf',
+    ];
+    for (const [name, source] of sources) {
+        for (const token of forbidden) {
+            assert.equal(
+                source.includes(token),
+                false,
+                `旧计数器 / 旧退出码猜失败的名字「${token}」不许再出现在 src/${name}（AGENTS.md §14：删机制连名字一起删）`,
+            );
+        }
     }
-    // 计数照记（只是不据此拦截）——这样「失败多少次」仍然可查。
-    assert.equal(counter.current('s1', name), 10, `只读工具 ${name} 的失败次数仍应被记录`);
-  }
+    // 旧拦截文案：旧计数器在漂移守卫里返回的旧标题不许再被生产（只允许作为「识别旧拒绝回执」的匹配模式留在 interrupt.js）。
+    assert.equal(readSrc('index.js').includes('【连续失败拦截】'), false, 'src/index.js 不许再产生旧「【连续失败拦截】」文案');
+    const interruptSource = readSrc('interrupt.js');
+    const oldCopyLines = interruptSource.split(/\r?\n/).filter((line) => line.includes('【连续失败拦截】'));
+    assert.equal(oldCopyLines.length, 1, '旧文案只能在 interrupt.js 的拒绝回执识别名单里出现一次（用于识别历史回执）');
+    assert.match(oldCopyLines[0], /^\s*\/\^【连续失败拦截】\/,?\s*$/, '它必须只是 DENIAL_RECEIPT_PATTERNS 的匹配模式，不是产出文案');
 });
 
-test('⑤ countUp 返回值就是该会话该工具当前连续失败数（1, 2, 3…）', () => {
-  const counter = createFailCounter();
-
-  assert.equal(counter.countUp('s1', 'ops_bash'), 1, '第 1 次失败应返回 1');
-  assert.equal(counter.countUp('s1', 'ops_bash'), 2, '第 2 次失败应返回 2');
-  assert.equal(counter.countUp('s1', 'ops_bash'), 3, '第 3 次失败应返回 3');
-  assert.equal(counter.current('s1', 'ops_bash'), 3, 'current 应与最后一次 countUp 一致');
+test('② 只读工具白名单不变：只读工具在名单里，会写账本的 goal_* 工具不在名单里', () => {
+    const required = [
+        'read',
+        'grep',
+        'glob',
+        'ops_grep',
+        'ops_inspect_local_file',
+        'ops_glob',
+        'list_agents',
+        'list_windows',
+        'list_apps',
+    ];
+    for (const name of required) {
+        assert.ok(READONLY_TOOL_NAMES.includes(name), `只读工具白名单里必须有 ${name}`);
+    }
+    for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask', 'write', 'edit', 'pwsh', 'ops_bash']) {
+        assert.equal(
+            READONLY_TOOL_NAMES.includes(name),
+            false,
+            `${name} 会改状态 / 不是只读工具，不许进只读白名单`,
+        );
+    }
+    assert.equal(Object.isFrozen(READONLY_TOOL_NAMES), true, '白名单是冻结常量，运行时不许被改写');
 });
 
-test('⑥ t32 回归：A/B 两个会话各失败 3 次互不影响 ⇒ 都不被拦（修 t25 跨会话误拦）', () => {
-  const counter = createFailCounter();
-  for (let i = 0; i < 3; i += 1) counter.countUp('sess-A', 'pwsh');
-  for (let i = 0; i < 3; i += 1) counter.countUp('sess-B', 'pwsh');
+test('③ 阈值：默认 toolFail=6 / loop=3；配置 3 或 10 按配置值生效；非法值回落默认', () => {
+    assert.equal(DEFAULT_TOOL_FAIL_MAX, 6, '默认阈值必须是 6');
+    assert.equal(DEFAULT_LOOP_MAX, 3, '循环默认阈值必须是 3');
 
-  assert.equal(counter.current('sess-A', 'pwsh'), 3, 'A 会话自己的计数是 3');
-  assert.equal(counter.current('sess-B', 'pwsh'), 3, 'B 会话自己的计数是 3');
-  assert.equal(counter.shouldInterrupt('sess-A', 'pwsh'), false, 'A 会话只有 3 次失败 ⇒ 不拦');
-  assert.equal(counter.shouldInterrupt('sess-B', 'pwsh'), false, 'B 会话只有 3 次失败 ⇒ 不拦（合计 6 不等于任何一方连续 6 次）');
+    const low = createInterruptTracker({ toolFail: { max: 3 }, loop: { max: 3 } });
+    for (let i = 1; i <= 3; i += 1) low.record(failedCall('write', i));
+    const lowBlocked = low.judge({ toolName: 'write', args: { n: 90 } });
+    assert.equal(lowBlocked?.kind, 'toolFail');
+    assert.equal(lowBlocked?.count, 3, '配置 3 ⇒ 3 次同一个错之后拦，次数报 3');
 
-  // 对照：再给 A 补 3 次（A 到自己 6 次）⇒ A 被拦，B 仍是 3 次不被拦。
-  for (let i = 0; i < 3; i += 1) counter.countUp('sess-A', 'pwsh');
-  assert.equal(counter.shouldInterrupt('sess-A', 'pwsh'), true, 'A 会话自己连续失败 6 次 ⇒ 必须拦');
-  assert.equal(counter.current('sess-B', 'pwsh'), 3, 'B 的计数不被 A 影响');
-  assert.equal(counter.shouldInterrupt('sess-B', 'pwsh'), false, 'B 会话仍不被拦');
+    const high = createInterruptTracker({ toolFail: { max: 10 } });
+    for (let i = 1; i <= 10; i += 1) high.record(failedCall('write', i));
+    const highBlocked = high.judge({ toolName: 'write', args: { n: 91 } });
+    assert.equal(highBlocked?.kind, 'toolFail');
+    assert.equal(highBlocked?.count, 10, '配置 10 ⇒ 10 次同一个错之后拦，次数报 10');
+
+    // 非法值（0 / 负数 / 非数字）回落默认 6，不拦在 5 次、也不永久不拦。
+    for (const bad of [0, -2, 'abc', null]) {
+        const fallback = createInterruptTracker({ toolFail: { max: bad } });
+        for (let i = 1; i <= 5; i += 1) fallback.record(failedCall('write', i));
+        assert.equal(fallback.judge({ toolName: 'write', args: { n: 1 } }), null, `max=${JSON.stringify(bad)} 回落默认 6：5 次不该拦`);
+        fallback.record(failedCall('write', 6));
+        assert.equal(fallback.judge({ toolName: 'write', args: { n: 2 } })?.kind, 'toolFail', `max=${JSON.stringify(bad)} 回落默认 6：第 6 次之后拦`);
+    }
 });
 
-test('⑦ t32：同一会话连续失败 6 次必拦；同会话 reset 不影响别的会话', () => {
-  const counter = createFailCounter();
-  for (let i = 0; i < 6; i += 1) counter.countUp('sess-A', 'write');
-  for (let i = 0; i < 3; i += 1) counter.countUp('sess-B', 'write');
-  assert.equal(counter.shouldInterrupt('sess-A', 'write'), true, 'A 会话连续 6 次 ⇒ 必拦');
-  counter.reset('sess-A', 'write');
-  assert.equal(counter.current('sess-A', 'write'), 0, 'A reset 后归零');
-  assert.equal(counter.current('sess-B', 'write'), 3, 'reset A 不动 B 的计数');
-  assert.equal(counter.shouldInterrupt('sess-B', 'write'), false, 'B 仍不被拦');
+test('④ 会话隔离：两个会话各一份 tracker，同一工具同一个错分别累计、互不带走', () => {
+    const sessionA = createInterruptTracker({});
+    const sessionB = createInterruptTracker({});
+    for (let i = 1; i <= 6; i += 1) sessionA.record(failedCall('pwsh', i));
+    for (let i = 1; i <= 3; i += 1) sessionB.record(failedCall('pwsh', i));
+
+    assert.equal(sessionA.judge({ toolName: 'pwsh', args: { n: 100 } })?.kind, 'toolFail', 'A 会话自己连续 6 次同一个错 ⇒ 拦 A');
+    assert.equal(sessionA.judge({ toolName: 'pwsh', args: { n: 100 } })?.count, 6, 'A 的次数是真实的 6');
+    assert.equal(sessionB.judge({ toolName: 'pwsh', args: { n: 100 } }), null, 'B 会话只有自己的 3 次 ⇒ 不被 A 的失败带上');
+    // B 自己再失败 3 次 → 到 6 才拦 B；A 仍是 6。
+    for (let i = 4; i <= 6; i += 1) sessionB.record(failedCall('pwsh', i));
+    assert.equal(sessionB.judge({ toolName: 'pwsh', args: { n: 101 } })?.count, 6, 'B 会话自己攒到 6 次才拦');
+    assert.equal(sessionA.judge({ toolName: 'pwsh', args: { n: 101 } })?.count, 6, 'B 的失败不改变 A 的计数');
 });
 
-test('⑧ t32：失败 5 次 + 成功 1 次（reset）+ 失败 1 次 ⇒ 不被拦', () => {
-  const counter = createFailCounter();
-  for (let i = 0; i < 5; i += 1) counter.countUp('sess-A', 'write');
-  counter.reset('sess-A', 'write'); // 成功一次
-  counter.countUp('sess-A', 'write'); // 再失败一次
-  assert.equal(counter.current('sess-A', 'write'), 1, '成功后重计从 1 起');
-  assert.equal(counter.shouldInterrupt('sess-A', 'write'), false, '5 失败 + 1 成功 + 1 失败 ⇒ 不拦');
-  // 再攒到 6 次仍然要拦 —— 清零不许把闸整个废掉
-  for (let i = 0; i < 5; i += 1) counter.countUp('sess-A', 'write');
-  assert.equal(counter.shouldInterrupt('sess-A', 'write'), true, '再攒够 6 次必须重新拦');
+test('⑤ resetHitInterruptCounters 只清命中的那一个实例：清 fail 不动 loop，清 loop 不动 fail，未知 kind / null 不清任何东西', () => {
+    const config = { toolFail: { max: 6 }, loop: { max: 3 } };
+    const fail = createInterruptTracker(config);
+    const loop = createInterruptTracker(config);
+    const recordBoth = (entry) => { fail.record(entry); loop.record(entry); };
+
+    // 两个实例都喂出会命中的状态：toolFail 同一个错 6 次；loop 同一动作同结果 3 次。
+    for (let i = 1; i <= 6; i += 1) recordBoth(failedCall('write', i));
+    for (let i = 0; i < 3; i += 1) recordBoth({ toolName: 'read', args: { file_path: 'same.txt' }, isError: false, resultText: '同样的内容' });
+    assert.equal(fail.judge({ toolName: 'write', args: { n: 999 } })?.kind, 'toolFail', '前提：fail 实例确实到阈值了');
+    assert.equal(loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } })?.kind, 'loop', '前提：loop 实例确实到阈值了');
+
+    // 未知 kind / 空参数：一个都不清。
+    assert.equal(resetHitInterruptCounters({ fail, loop }, 'other'), '', '未知 kind 返回空串');
+    assert.equal(resetHitInterruptCounters({ fail, loop }, ''), '', '空 kind 返回空串');
+    assert.equal(resetHitInterruptCounters(null, 'toolFail'), '', 'null trackers 不抛错、返回空串');
+    assert.equal(fail.judge({ toolName: 'write', args: { n: 999 } })?.kind, 'toolFail', '未知 kind 之后 fail 的累计仍在');
+    assert.equal(loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } })?.kind, 'loop', '未知 kind 之后 loop 的窗口仍在');
+
+    // 清 fail：只清 fail 的链，loop 的窗口原封不动。
+    assert.equal(resetHitInterruptCounters({ fail, loop }, 'toolFail'), 'toolFail');
+    assert.equal(fail.judge({ toolName: 'write', args: { n: 999 } }), null, 'fail 自己的链必须真的被清掉');
+    assert.equal(loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } })?.kind, 'loop', '清 fail 不许把 loop 的窗口也清掉');
+
+    // 清 loop：只清 loop，fail 不受影响（此时 fail 已被上面清过，重新喂满再看）。
+    for (let i = 1; i <= 6; i += 1) fail.record(failedCall('write', 500 + i));
+    assert.equal(resetHitInterruptCounters({ fail, loop }, 'loop'), 'loop');
+    assert.equal(loop.judge({ toolName: 'read', args: { file_path: 'same.txt' } }), null, 'loop 自己的窗口必须真的被清掉');
+    assert.equal(fail.judge({ toolName: 'write', args: { n: 999 } })?.kind, 'toolFail', '清 loop 不许把 fail 的累计也清掉');
 });
 
-test('⑨ t32：取不到会话 id（空串）落固定兜底桶，与正常会话互不污染', () => {
-  const counter = createFailCounter();
-  for (let i = 0; i < 6; i += 1) counter.countUp('', 'pwsh');
-  assert.equal(counter.shouldInterrupt('', 'pwsh'), true, '兜底桶自己到 6 次 ⇒ 拦（不是不拦，只是不牵连别人）');
-  assert.equal(counter.current('sess-normal', 'pwsh'), 0, '兜底桶的失败次数不算到正常会话头上');
-  assert.equal(counter.shouldInterrupt('sess-normal', 'pwsh'), false, '正常会话不被兜底桶污染');
-
-  // 反向：正常会话失败 6 次，不动兜底桶。
-  const counter2 = createFailCounter();
-  for (let i = 0; i < 6; i += 1) counter2.countUp('sess-normal', 'pwsh');
-  assert.equal(counter2.shouldInterrupt('sess-normal', 'pwsh'), true, '正常会话自己到 6 次 ⇒ 拦');
-  assert.equal(counter2.current('', 'pwsh'), 0, '正常会话的失败次数不算到兜底桶头上');
-  assert.equal(counter2.shouldInterrupt('', 'pwsh'), false, '兜底桶不被正常会话污染');
-  assert.equal(typeof FAIL_COUNTER_FALLBACK_SESSION, 'string', '兜底桶常量存在（不是空串，也不会撞 session id）');
-  assert.notEqual(FAIL_COUNTER_FALLBACK_SESSION, '');
-});
-
-test('⑩ t32：会话桶 TTL 过期 ⇒ 计数归零（等价清理，防 Map 无限涨）；clearSession 按会话清', () => {
-  let clock = 1_000_000;
-  const counter = createFailCounter({ now: () => clock });
-  assert.equal(FAIL_COUNTER_SESSION_TTL_MS, 30 * 60 * 1000, 'TTL 默认 30 分钟');
-  for (let i = 0; i < 5; i += 1) counter.countUp('sess-A', 'pwsh');
-  for (let i = 0; i < 5; i += 1) counter.countUp('sess-B', 'pwsh');
-  clock += 10 * 60 * 1000; // 10 分钟后 B 又失败一次 ⇒ B 的桶刷新，A 的桶还是旧时刻
-  counter.countUp('sess-B', 'pwsh');
-  clock += 25 * 60 * 1000; // 距 A 最后一次失败 35 分钟（> TTL）；距 B 最后一次 25 分钟（< TTL）
-  assert.equal(counter.current('sess-A', 'pwsh'), 0, '超过 TTL 没再失败的会话桶 ⇒ 视为 0（已清理）');
-  assert.equal(counter.shouldInterrupt('sess-A', 'pwsh'), false, '过期的计数不再触发拦截');
-  assert.equal(counter.current('sess-B', 'pwsh'), 6, 'TTL 内仍有活动（最后一次失败 25 分钟前）的会话桶保留');
-  assert.equal(counter.shouldInterrupt('sess-B', 'pwsh'), true, 'B 的 6 次失败仍有效');
-
-  // clearSession：只清指定会话。
-  counter.clearSession('sess-B');
-  assert.equal(counter.current('sess-B', 'pwsh'), 0, 'clearSession 清掉该会话全部工具计数');
-  // 再失败一次从 1 开始（不是从之前的 6 接着涨）
-  assert.equal(counter.countUp('sess-B', 'pwsh'), 1, '清掉后重新从 1 计数');
+test('⑥ 唯一计数口径：同工具同一个归一化报错累计；不同错断链从 1 起算', () => {
+    const tracker = createInterruptTracker({});
+    const errorA = 'EACCES: permission denied, open "C:/data/a.txt"';
+    const errorB = 'ENOENT: no such file or directory, open "C:/data/b.txt"';
+    // 5 次 A → 差一次；换成 B ⇒ A 的链断，B 只算 1。
+    for (let i = 1; i <= 5; i += 1) tracker.record(failedCall('write', i, errorA));
+    assert.equal(tracker.judge({ toolName: 'write', args: { n: 1000 } }), null, 'A 只有 5 次，不该拦');
+    tracker.record(failedCall('write', 6, errorB));
+    assert.equal(tracker.judge({ toolName: 'write', args: { n: 1001 } }), null, '换错之后旧链断掉、新错只有 1 次，不该拦');
+    // 再连续 5 次 B（共 6 个 B）→ 才拦。
+    for (let i = 2; i <= 6; i += 1) tracker.record(failedCall('write', 6 + i, errorB));
+    const blocked = tracker.judge({ toolName: 'write', args: { n: 1002 } });
+    assert.equal(blocked?.kind, 'toolFail', '同一个错 B 连续攒到 6 次才拦');
+    assert.equal(blocked?.count, 6, '次数只算当前连续的 B，不把前面的 A 算进来');
 });

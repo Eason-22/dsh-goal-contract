@@ -133,7 +133,7 @@ import { buildCaptureSample, captureKindsOf, shouldCaptureSample } from './rules
 //   现在轮次控制只剩 detectStuck 一条判据（工具连续失败）。
 //   detectRepetition 保留导入仅为留档兼容（不再驱动拦截）。
 import { INTERRUPT_KINDS, detectRepetition, detectStuck, normalizeStuckConfig, stuckFingerprint, stuckInstruction } from './stuck.js';
-// ★★ 强制打断的**判定内核**（2026-11-26 交接文档 2.3）：纯逻辑、零依赖、不碰宿主。
+// ★★ 强制打断的**判定内核**（2026-11-26 交接文档 2.3）：纯逻辑、不碰宿主（只复用 activity.js 的报错签名归一化）。
 //   ★ 这一层**只判「该不该拦」**；真正的接线（记录 / 拦截 / 文案）在本文件里做。
 //   ★ 默认阈值也从这儿取 —— 判定内核与接线用**同一份**默认值，不各写一套。
 //   ★★ 「文本重复」的判定函数**在这里**（src/interrupt.js），**不在 stuck.js**：
@@ -148,6 +148,7 @@ import {
     DEFAULT_TOOL_FAIL_MAX,
     createInterruptTracker,
     detectTextRepeat as detectAssistantTextRepeat,
+    isInterruptDenialText,
 } from './interrupt.js';
 import {
     DECISION_NATIVE_GOAL_DEGRADED,
@@ -3193,7 +3194,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.4';
+export const PLUGIN_VERSION = '0.5.5';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -5772,7 +5773,7 @@ export function buildTextRepeatSoftWarningNote(detail) {
 }
 
 /**
- * 造「工具连续失败被拦下」那条**异常提醒**的载荷（纯函数，零依赖）。
+ * 造「同一个工具连续报同一个错被拦下」那条**异常提醒**的载荷（纯函数，不碰宿主）。
  *
  * ★ 为什么要补这条（2026-12-02，用户原话「强制打断是完全没有提示的」）：
  *   三种强制打断里，textRepeat 早就在写异常提醒，toolFail / loop 却只返回
@@ -5780,6 +5781,7 @@ export function buildTextRepeatSoftWarningNote(detail) {
  *   看不到自己被拦了 ⇒ 对用户是静默的。写进账本（type=anomaly）之后，它落在
  *   面板「异常提醒（纯提醒，不用处理）」那一组，前端的常驻状态条读得到。
  *
+ * ★ count 是真实的连续同错次数（来自检测器判定结果，不写死）。
  * ★ detail 的字段**可能缺**（`toolName` / `count` 都可能没有）——
  *   一律容错，绝不因为字段缺失抛错（抛错会连累流内截断）。
  *
@@ -5793,12 +5795,12 @@ export function buildToolFailInterruptRecord(detail) {
         : '?';
     const rawTool = typeof detail?.toolName === 'string' ? detail.toolName : '';
     const toolText = rawTool.trim() === '' ? '' : rawTool.trim().slice(0, 60);
-    const content = `工具连续失败被拦截：同一个工具连续失败 ${countText} 次`
+    const content = `同一个工具连续报同一个错被拦截：连续 ${countText} 次`
         + (toolText !== '' ? `（工具「${toolText}」）` : '')
         + '。'
         + '可能是参数传错了，也可能是环境没准备好——先别急着让它重试。'
         + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。';
-    const evidence = `tools/pre-execute（工具连续失败检测）：同一个工具连续失败已达 ${countText} 次（配置阈值）`
+    const evidence = `tools/pre-execute（工具连续失败检测）：同一个工具连续 ${countText} 次报同一个错（配置阈值）`
         + (toolText !== '' ? `，工具「${toolText}」` : '');
     return {
         type: ANOMALY_KIND,
@@ -7558,6 +7560,35 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason));
     };
 
+    /**
+     * ★★ t17：空转判定的「正在运行的子代理数」——**唯一读取入口**（正常收尾 + 打断补记共用）。
+     *
+     * 口径完全沿用 `readRunningSubagents`：宿主子代理树 + 实时 running 状态；只有树根会话采用、
+     * 非根成员返回 null；读不到 / 超时（`SENTINEL_SUBAGENT_READ_TIMEOUT_MS`）/ 抛错 ⇒ null
+     * （不冒充等待，归 0 走其它层）。两处调用必须走这同一个函数，避免正常回合与补记回合漂移。
+     *
+     * @param {any} payload 宿主事件负载（要有 `agent`）。
+     * @param {string} sessionId 会话 id。
+     * @returns {Promise<number|null>} running 子代理数；读不到 / 非根 / 超时 ⇒ null。
+     */
+    const readRunningSubagentsForSentinel = async (payload, sessionId) => {
+      let runningSubagents = null;
+      try {
+        const info = await withSentinelTimeout(
+          readRunningSubagents({ ctx, agent: payload?.agent ?? null, sessionId }),
+          SENTINEL_SUBAGENT_READ_TIMEOUT_MS,
+          null,
+        );
+        runningSubagents = info?.running ?? null;
+        if (info?.reason) logger.debug?.('[空转哨兵] 子代理状态：' + info.reason);
+      } catch (error) {
+        // degrade: 子代理状态读不出来 ⇒ 按「不算等待」处理（不冒充等待），并写一条 debug 日志
+        runningSubagents = null;
+        logger.debug?.('[空转哨兵] 子代理状态读不出来（按不算等待处理）：' + String(error?.message ?? error));
+      }
+      return runningSubagents;
+    };
+
     const runSentinelTurnEnd = async (payload, sessionId) => {
       try {
         const runtime = getSentinelRuntime();
@@ -7586,23 +7617,9 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
           pendingQuestions = null;
         }
         // ★★ t10（用户拍板）：这个会话名下**还有几个子代理正在跑**？
-        //   · 口径 = 宿主子代理树 + 每个成员的**实时 running 状态**（不认任何生态名）。
-        //   · **异步**（子代理树异步列出来）⇒ 这里 await；带**超时兜底**（不拖住回合收尾）。
-        //   · 读不到 / 超时 / 抛错 ⇒ null ⇒ **不冒充等待**（按其它层判），并写一条日志说明原因。
-        let runningSubagents = null;
-        try {
-          const info = await withSentinelTimeout(
-            readRunningSubagents({ ctx, agent: payload?.agent ?? null, sessionId }),
-            SENTINEL_SUBAGENT_READ_TIMEOUT_MS,
-            null,
-          );
-          runningSubagents = info?.running ?? null;
-          if (info?.reason) logger.debug?.('[空转哨兵] 子代理状态：' + info.reason);
-        } catch (error) {
-          // degrade: 子代理状态读不出来 ⇒ 按「不算等待」处理（不冒充等待），并写一条 debug 日志
-          runningSubagents = null;
-          logger.debug?.('[空转哨兵] 子代理状态读不出来（按不算等待处理）：' + String(error?.message ?? error));
-        }
+        //   ★★ t17：改走**唯一读取入口** `readRunningSubagentsForSentinel` —— 口径/超时/
+        //   树根限制/降级与打断补记路径（pre-step 里按需读取）**同一份实现**，不再各写一遍。
+        const runningSubagents = await readRunningSubagentsForSentinel(payload, sessionId);
         // ③ 判定（运行层自己写审计；这里只关心「要不要注入」）。
         const decision = runtime.onTurnEnd(payload, {
           pendingQuestions,
@@ -7693,12 +7710,6 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     //   → 「一次一条、同轮不重复」；
     //   没有路由被结算 → **不置位**（不能变成每轮必响的噪音）。
     const turnEndTips = new Map();
-    // ★★ 失败计数器（纯内存，**每个插件实例一份**）。
-    //   · 计数由 tools/result 钩子喂（成功清零 / 失败 +1）——见下面「本会话失败的工具调用」那段；
-    //   · 拦截由漂移守卫（ctx.tools.guard）读——见下面 guard 注册里的 failInterruptDenial。
-    //   ★ 为什么只建这一份：计数由钩子写、拦截由守卫读，两边必须共用**同一份**计数，
-    //     建两份就会各数各的，守卫看到的数跟钩子记的数对不上。
-    const failCounter = createFailCounter();
     /**
      * ★★ task-3：捕获提醒的小仓库（**每个插件实例一份** —— 见 createCaptureReminderStore）。
      *   兜底时登记「模型没处理用户这句话」，下一轮注入四条判据的提醒；
@@ -9143,7 +9154,7 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     //   turn 边界清空 → loop 的「最近 N 次」窗口被切碎 → **跨轮次的原地打转抓不到**，
     //   而「每轮都跑同一条命令」正是最典型的卡死。
     //   ⇒ **不在 agent/turn-stopping 里 reset**。
-    //     · toolFail 靠「成功一次即清零」自己收敛（与现有 failCounter 同一口径）；
+    //     · toolFail 靠「成功一次即清零 / 换一个错旧链断掉」自己收敛；
     //     · loop 靠定长窗口自动老化。
     //   reset() 留作会话销毁 / 插件卸载时的兜底清理；**找不到合适钩子就不接**
     //   （方法留着不用也比接错好）。
@@ -10209,7 +10220,7 @@ const stuckFiredIn = new Map();
 
     // ── ★★ 强制打断 · 记录与判定（接线层）────────────────────────────────────
     //
-    // ★ 判定内核在 src/interrupt.js（纯逻辑、零依赖）；这里只做**接线**：
+    // ★ 判定内核在 src/interrupt.js（纯逻辑、不碰宿主）；这里只做**接线**与宿主结果形状的读取：
     //   记录（post-execute）→ 判定（pre-execute）→ 拒绝文案。
     // ★ 判「这次工具调用是不是失败了」的**纯函数**搬到**模块级**导出了
     //   （`interruptResultIsError`，见文件末尾「强制打断」那一段）——
@@ -10246,8 +10257,11 @@ const stuckFiredIn = new Map();
     /**
      * 记一次工具调用（tools/post-execute 里调一次）。
      *
-     * ★ 两个 tracker **都记同一份数据**：只读工具的 toolFail 判定是在**判的时候**
-     *   排除的（计数照记、只是不据此拦截 —— 与现有 failCounter.shouldInterrupt 同一口径）。
+     * ★ 两个 tracker **都记同一份数据**（循环指纹照记所有调用，不靠 isError 判断拦不拦）；
+     *   只读工具的 toolFail 判定是在**判的时候**排除的（计数照记、只是不据此拦截）。
+     * ★ 被拒绝 / 拦下的调用（用户拒绝审批、各道闸的拒绝回执、插件自己的强制打断回执）：
+     *   工具体没有执行 ⇒ **不算工具失败**，以 `rejected: true` 告诉失败追踪器整格跳过——
+     *   既不累计，也不在命中清零后把计数重新加成 1。
      *
      * @param {any} execution 这次调用的执行对象。
      * @param {any} result 这次调用的结果。
@@ -10260,10 +10274,14 @@ const stuckFiredIn = new Map();
         if (toolName === '') return;
         const trackers = interruptTrackerOf(sessionId);
         if (!trackers) return;
+        const isError = interruptResultIsError(result);
+        const rejected = isError && interruptResultIsRejection(result);
         const entry = {
             toolName,
             args: argsOfExecution(execution),
-            isError: interruptResultIsError(result),
+            isError,
+            rejected,
+            errorText: (isError && !rejected) ? interruptResultErrorText(result) : '',
             resultText: interruptResultText(result),
         };
         trackers.fail.record(entry);
@@ -10274,8 +10292,7 @@ const stuckFiredIn = new Map();
      * 判这一次调用**该不该被拦**（tools/pre-execute 里调）。
      *
      * ★ ① 工具连续失败（toolFail）：**只读工具排除**（白名单 READONLY_TOOL_NAMES）——
-     *   与现有 shouldInterrupt 同一把尺子：读文件失败只说明「这次没找到」，
-     *   没有把任何状态改坏，不该拦。
+     *   读文件失败只说明「这次没找到」，没有把任何状态改坏，不该拦。
      * ★ ② 循环检测（loop）：**不受白名单限制** ——
      *   read 同一个不存在的文件 3 次、结果都一样，那就是真在原地打转，该拦。
      *
@@ -11090,36 +11107,9 @@ const rememberAction = (sessionId, execution) => {
             //   这一行仍然留在原位置（源码级守卫按它定位后续判定逻辑）。
             function guardImpl(execution) {
               const toolName = String(execution?.name ?? execution?.tool ?? '');
-              // ★★ 连续失败拦截（失败计数器接线）：同一个工具连续失败到阈值 → 先拦一下。
-              //   ★ 位置铁律：只在**现有危险拦截之后、放行之前**判（下面两个放行点各调一次）——
-              //     越界 / 无契约 / 目标变更那几道闸的拒绝文案更具体，不许被这条抢走或顶掉。
-              //   ★ 只读工具由 shouldInterrupt 恒 false（白名单）→ 排查动作永不被拦。
-              //   ★ 拒绝之后**清零**：只靠「成功」清零的话，被拦的工具永远等不到那次成功
-              //     （拦下来就没执行 → 不可能成功）→ 那等于把这个工具永久废掉。
-              //     清零后它是「每 6 次失败提醒一次」的节流，不是死锁。
-              const failInterruptDenial = () => {
-                  try {
-                      const key = toolName.trim();
-                      // ★★★ t32：**按会话隔离** —— 用现成的 sessionIdOf(execution)（与其它闸同一取法）；
-                      //   不会退化成全班共用一份计数（t25 跨会话误拦）。
-                      // ★★★ t35（口径与实现对齐，纯注释）：**接线层取不到会话 id 的调用不计数、直接放行（fail-open，不误伤）** ——
-                      //   tools/result 钩子计数前就有 `if (sessionId === '' || tool === '') return;` 早退
-                      //   （sessionIdOf 对「没有 agent / session.id 空 / 只有空白 / id 为 null」都返回 ''）
-                      //   ⇒ 这里的 failSessionId 为 '' 时计数器里根本没有该会话桶 ⇒ shouldInterrupt=false ⇒ 放行。
-                      //   兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION} 只在**零件层直接调用 createFailCounter** 时有用
-                      //   （lane-fail-counter 的用例覆盖那一层），在接线层不可达。
-                      const failSessionId = sessionIdOf(execution);
-                      if (key === '' || !failCounter.shouldInterrupt(failSessionId, key)) return null;
-                      const denial = formatFailInterruptDenial(key, failCounter.current(failSessionId, key));
-                      failCounter.reset(failSessionId, key);
-                      return denial;
-                  } catch (error) {
-     // degrade: 计数器自己坏了不许把工具全拒掉（fail-open：闸坏 ≠ 动作危险）。
-                      // 计数器自己坏了不许把工具全拒掉（fail-open：闸坏 ≠ 动作危险）。
-                      logger.debug?.(`[${name}] 失败计数器判定出错（放行）: ${error?.message ?? error}`);
-                      return null;
-                  }
-              };
+              // ★ 工具连续失败（toolFail）的拦截**只在 tools/pre-execute 的同一个检测器里做**
+              //   （judgeInterruptCall → interruptDenyText），受「轮次控制」同一套配置开关管理；
+              //   这里不再有第二套失败计数器 —— guard 只负责越界 / 无契约等漂移守卫自身的闸。
               // ★★ 目标变更硬闸挂**这里**，不挂 `tools/pre-execute`。
               //   依据就是本文件第 1996 行自己写的注释：guard 是**单调**的（谁拒了就是拒了），
               //   而 `tools/pre-execute` 是可被别的监听器翻回来的 waterfall，**不适合当硬边界**。
@@ -11208,10 +11198,6 @@ const rememberAction = (sessionId, execution) => {
                     }, { logger });
                   }
                 }
-                // ★★ 连续失败拦截（放行点①：无契约这条路径）——
-                //   ★ 必须在上面那道「无契约硬闸」判完之后才判：硬闸的拒绝更具体，不许被它顶掉。
-                const failDenyNoContract = failInterruptDenial();
-                if (failDenyNoContract) return failDenyNoContract;
                 return undefined;
               }
               // ② 有契约 → 按 allow / deny 判越界。
@@ -11261,10 +11247,6 @@ const rememberAction = (sessionId, execution) => {
                 // ★★ t35：带上当前会话 id（严格校验的 provider 需要它）。
                 void runCritic(signal, contract, sessionIdOf(execution));
               }
-              // ★★ 连续失败拦截（放行点②：有契约这条路径）——
-              //   ★ 必须在上面那道「漂移规则硬闸」判完之后才判：越界的拒绝更具体，不许被它顶掉。
-              const failDenyContract = failInterruptDenial();
-              if (failDenyContract) return failDenyContract;
               return undefined;
             }
             service.guardInstalled = true;
@@ -11573,7 +11555,23 @@ const rememberAction = (sessionId, execution) => {
                         //   宿主没发 turn-stopping ⇒ 那一轮没进审计/消息状态）。
                         //   补记判出来的提醒**在这一轮就注入**（别等下一轮 ——
                         //   用户打断模型的那一刻，最该被提醒的就是模型一声不吭的那一轮）。
-                        const backfilled = runtimeForStep.onUserMessage(payloadForSentinel);
+                        // ★★ t17：补记回合与正常收尾用**同一份**「正在运行的子代理数」——
+                        //   先只读地问运行层「这次会不会补记」，**只有确实要补记时**才按需读取
+                        //   （普通 pre-step 零额外查询）；读取走与正常收尾同一个
+                        //   `readRunningSubagentsForSentinel`（同口径/同超时/同树根限制/同降级），
+                        //   再把 running 数经 context 交给 onUserMessage → onTurnEnd 的空转层1。
+                        //   顺序不变：onUserMessage 内部仍是「先补记上一轮、再开新回合」。
+                        const willBackfill = typeof runtimeForStep.willBackfillInterruptedTurn === 'function'
+                            && runtimeForStep.willBackfillInterruptedTurn(payloadForSentinel) === true;
+                        let runningSubagentsForBackfill = null;
+                        if (willBackfill) {
+                            runningSubagentsForBackfill = await readRunningSubagentsForSentinel(payload, sessionIdOf(payload));
+                        }
+                        const backfilled = willBackfill
+                            ? runtimeForStep.onUserMessage(payloadForSentinel, {
+                                runningSubagents: runningSubagentsForBackfill,
+                            })
+                            : runtimeForStep.onUserMessage(payloadForSentinel);
                         const backfillText = String(backfilled?.text ?? '').trim();
                         if (backfilled?.injected === true && backfillText !== '') {
                             // ★★ t41：kind 一起记（审计要分「未处理消息」与「空转」两类）。
@@ -13845,11 +13843,14 @@ const rememberAction = (sessionId, execution) => {
 
         // ── 本会话失败的工具调用（tools/result） ─────────────────────────────
         //
-        // ★ 签名 `(exec, result)`：result = {content, isError, meta?, value}。
+        // ★ 签名 `(exec, result)`：result = {content, isError, error?, meta?, value}。
         //   这里**只记工具名与时刻**（不留参数原文、不留结果全文）。
         // ★ ★ 失败原因要**取人话**（toolFailureText）：工具返回的 content 常常是对象，
         //   直接 String 会变成 "[object Object]" —— 那样一条都判不出「被拒绝」。
         // ★ 成功的调用也要记：同一个工具失败之后又成功了 → 那次失败**不算欠账**。
+        // ★★ 失败只认**唯一口径** `interruptResultIsError`（宿主明确报告这次调用失败）；
+        //   被拒绝 / 拦下的调用（`interruptResultIsRejection`）工具体没执行 ⇒ 既不算成功也不算失败，
+        //   不进任何失败记录。
         try {
             ctx.on('tools/result', (execution, result) => {
                 // ★★★ t31：新检测器 —— 记「工具调用结果」（成功与否 / 结果指纹 / 报错签名）。
@@ -13865,19 +13866,15 @@ const rememberAction = (sessionId, execution) => {
                 try {
                     const sessionId = sessionIdOf(execution);
                     const tool = String(execution?.name ?? execution?.tool ?? '').trim();
-                    // ★★★ t35（口径与实现对齐，纯注释）：接线层「取不到会话 id 的调用不计数、直接放行（fail-open，不误伤）」——
-                    //   就是这一行早退：'' 的失败不喂给 failCounter（也不 reset），guard 那边查不到桶 ⇒ 放行。
-                    //   ⇒ 零件层的兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION} 在接线层走不到（只在直接调用 createFailCounter 时用）。
+                    // ★★★ t35：取不到会话 id / 工具名的调用不记账、直接放行（fail-open，不误伤）。
                     if (sessionId === '' || tool === '') return;
-                    if (result?.isError !== true) {
+                    // ★★ 被拒绝 / 拦下的调用（审批拒绝、各道闸的拒绝回执）：工具体没执行 ⇒ 不算失败，也不算成功。
+                    if (interruptResultIsRejection(result)) return;
+                    if (!interruptResultIsError(result)) {
                         rememberSuccess(sessionId, tool);
                         // ★★ t41：老判定那套「记这一轮有没有新的写入 / 新的 ask 挂起」的接线
                         //   随老引擎一起删了（它只喂老路径的「连续无进展轮数」）；
                         //   新判定的推进口径在 src/idle-v2.js / src/detect-runtime.js 那一侧。
-                        // ★★ 失败计数器接线（**成功**分支）：成功一次就清零。
-                        //   ★ 这是「不许拦死正常干活」的底线那条：失败 5 次 + 成功 1 次 + 失败 1 次 = 不拦。
-                        // ★★★ t32：按会话隔离 —— 成功清零只清「这个会话的这个工具」（不再清到别的会话头上）。
-                        failCounter.reset(sessionId, tool);
                         // ★★ 2026-11-25：模型**真的动了目标或里程碑** → 下一轮提醒一次「用表格汇报」。
                         //   放在成功分支里：失败调用不算进度，不该触发这条提醒。
                         if (GOAL_UPDATE_TOOLS.includes(tool)) goalUpdateTips.add(sessionId);
@@ -13897,10 +13894,6 @@ const rememberAction = (sessionId, execution) => {
                     }
                     const failureText = toolFailureText(result).slice(0, 200);
                     rememberFailure(sessionId, tool, failureText);
-                    // ★★ 失败计数器接线（**失败**分支）：与上面用的是**同一个**判定（result.isError），
-                    //   不另造一套 result 钩子 —— 两套判定迟早数错（数出来的次数跟模型看到的对不上）。
-                    // ★★★ t32：按会话隔离 —— 失败计数记到「这个会话的这个工具」上（sessionId 已在上面取过）。
-                    failCounter.countUp(sessionId, tool);
                     // ★ 轮次控制（契约第⑩条）：记一条「这个指纹在第几轮失败过」。
                     //   判定不在这里做（这里不知道配置，也不该在工具结果回调里插话），
                     //   只在 pre-step 里算 —— 见下面的 detectStuck 调用。
@@ -13969,7 +13962,8 @@ const rememberAction = (sessionId, execution) => {
                 //   ★ 失败绝不影响工具执行（内部全部 catch）。
                 try {
                     const changedTool = String(exec?.name ?? exec?.tool ?? '');
-                    const okResult = !result || result.isError !== true;
+                    // 目标工具是否成功（用于状态事件发布）；按全插件唯一失败定义取反，不另立一套口径。
+                    const okResult = !interruptResultIsError(result);
                     if (GOAL_DEBUG_ENABLED && GOAL_UPDATE_TOOLS.includes(changedTool)) {
                         console.log(
                             `[task85-probe] post-execute tool=${changedTool} okResult=${okResult}`
@@ -16283,32 +16277,14 @@ export function putGoalGateHandoff(key, role, decision, nowMs = Date.now()) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * 失败计数器（纯内存）
+ * 工具连续失败 · 只读白名单（判定侧：只读工具不据此拦截）
  *
- * ★ 这一块是**独立零件**：计数、阈值判定、清零三个能力与「谁在用」是分开的 ——
- *   零件本身是纯函数（不落盘、不发事件、不知道宿主是谁）。
- *   **接线**在别处，三处（各自位置有注释）：
- *     ① 建实例：apply() 里 `const failCounter = createFailCounter();`
- *     ② 喂计数：tools/result 钩子里（失败 countUp / 成功 reset）—— 复用现成钩子，不另造一个
- *     ③ 拦下来：漂移守卫 ctx.tools.guard 里（放行之前判一次，见 failInterruptDenial）
- *
- * ★ 为什么要有它：
- *   模型在同一个工具上连续失败很多次，通常意味着它陷进了死循环
- *   （参数写错 / 路径不存在 / 反复调同一个命令）。到某个次数就该拦一下，
- *   而不是让它把整轮预算耗光。
- *
- * ★ 三条设计口径：
- *   ① **按「会话 + 工具名」分别计数**（t32 起会话维度是必须的）——
- *      A 工具失败不影响 B 工具的计数；A 会话失败不影响 B 会话的计数
- *      （以前只有工具名维度、插件级一份计数 ⇒ 主会话失败 3 次 + 子代理失败 3 次就把子代理误拦，t25 真机）。
- *      混在一起算的话，读文件失败 5 次会把写文件的失败次数也带上去。
- *   ② **只读工具永不计数** —— 见 {@link READONLY_TOOL_NAMES} 的理由。
- *   ③ **纯内存（Map），不落盘** —— 计数是**当前这一轮**的现象，
- *      不是要跨会话留存的证据；落盘会变成第二份真相，还得多一道清理。
+ * ★ 白名单本身没动：名单里的只读工具失败再多次也没有破坏性，不据此拦；
+ *   名单外的工具由「轮次控制」的 toolFail 检测器按「同一个工具连续 N 次报同一个错」判定
+ *   （见 src/interrupt.js 的 createInterruptTracker 与本文件 judgeInterruptCall）。
+ * ★ 旧的那套「任意失败 6 次就在漂移守卫里用旧文案拦下」的独立计数器已整体删除：
+ *   工具连续失败只剩同一套检测器，受同一个配置开关（interrupt.toolFail）管理。
  * ═══════════════════════════════════════════════════════════════════════════ */
-
-/** 连续失败多少次算「卡死」——达到就由下一张单接上拦截。 */
-export const FAIL_INTERRUPT_THRESHOLD = 6;
 
 /**
  * 只读工具：它们失败再多次也没有破坏性，永不计数。
@@ -16344,192 +16320,20 @@ export const READONLY_TOOL_NAMES = Object.freeze([
 /** 白名单查表用（内部，不导出）。 */
 const READONLY_TOOL_NAME_SET = new Set(READONLY_TOOL_NAMES);
 
-/**
- * ★★★ t32：失败计数器按会话隔离后的清理口径 —— **等价 TTL 清理**（纯内存，惰性清）。
- *
- * ★ 为什么不用「会话结束」钩子：本仓现有 `ctx.on` 里与会话有关的事件只有 `session/event` 与
- *   `workspace/session-activity`（后者是归档前问还有没有在跑的活，不是「会话释放」信号），
- *   没有可复用的 per-session 释放/结束回调。⇒ 用 TTL：**每个会话桶记最后一次失败的时刻**，
- *   每次记失败时顺手 prune 掉超过 TTL 没再失败的会话桶；查/清时过期桶也视为不存在。
- *   TTL = 30 分钟：正在连续重试的会话每次失败都会刷新 at，绝不会被清；
- *   只有「早就不再失败、也再没动过」的会话桶才会被回收，防 Map 无限涨。
- * ★ 另外导出 `clearSession(sessionId)`：将来若接上会话结束/释放信号，直接按会话清即可。
- */
-export const FAIL_COUNTER_SESSION_TTL_MS = 30 * 60 * 1000;
-
-/**
- * **零件层**的固定兜底桶：直接调用 {@link createFailCounter} 时，空 / 空白会话 id 落在这里
- * （用控制字符前缀，不会与真实会话 id 撞车；也不等于「所有人都算在一起」）。
- * ★★★ t35：**只在零件层被直接调用时使用** —— 接线层（apply 的 tools/result 钩子）在计数前就早退
- *   `if (sessionId === '' || tool === '') return;` ⇒ 取不到会话 id 的调用**不计数、guard 直接放行（fail-open，不误伤）**，
- *   兜底桶在接线层不可达（lane-fail-counter 覆盖的是零件层；lane-fail-wire 覆盖接线层的行为）。
- */
-export const FAIL_COUNTER_FALLBACK_SESSION = '\u0000no-session';
-
-/**
- * 建一个失败计数器（**按会话 + 工具名隔离**，纯内存）。
- *
- * ★ 纯内存：计数存在闭包里的 Map 里，**不落盘**、不写台账、不发任何事件。
- * ★ 每次调用 {@link createFailCounter} 得到一份**互不影响**的独立计数。
- * ★★★ t32：会话维度 —— 四个方法都收 `(sessionId, toolName)`：
- *   - 内部结构 = `Map<会话 key, { counts: Map<工具名, 次数>, at: 最后一次失败时刻 }>`；
- *   - `sessionId` 为空（'' / 空白 / null）⇒ 落固定兜底桶 {@link FAIL_COUNTER_FALLBACK_SESSION}，
- *     **不许退化成全班共用**（兜底桶与任何正常会话互不污染）；
- *   - 阈值 {@link FAIL_INTERRUPT_THRESHOLD}=6 与只读白名单 {@link READONLY_TOOL_NAMES} 均未动。
- * ★★★ t35（口径与实现对齐，纯注释）：兜底桶是**零件层**语义 —— 直接调用本函数时空 / 空白会话 id 落固定桶。
- *   **接线层**（apply 的 tools/result 钩子）取不到会话 id 的调用**不计数、直接放行（fail-open，不误伤）**：
- *   钩子在计数前就 `if (sessionId === '' || tool === '') return;` 早退，guard 查不到桶就不拦 —— 兜底桶在接线层不可达。
- *
- * @param {{ ttlMs?: number, now?: () => number }} [options] 仅供测试注入时钟/TTL；不传走默认 30 分钟。
- * @returns {{
- *   countUp: (sessionId: string, toolName: string) => number,
- *   reset: (sessionId: string, toolName: string) => void,
- *   current: (sessionId: string, toolName: string) => number,
- *   shouldInterrupt: (sessionId: string, toolName: string) => boolean,
- *   clearSession: (sessionId: string) => void,
- * }}
- */
-export function createFailCounter(options = {}) {
-  const ttlMs = Number(options?.ttlMs) > 0 ? Number(options.ttlMs) : FAIL_COUNTER_SESSION_TTL_MS;
-  const now = typeof options?.now === 'function' ? options.now : () => Date.now();
-  /** 会话 key → { counts: Map<工具名, 连续失败次数>, at: 最后一次失败时刻 }。 */
-  const sessions = new Map();
-
-  /** 会话 id 归一（零件层）：取不到（空 / 空白）⇒ 固定兜底桶（不是 ''，也不与正常会话共用；接线层不会走到这里）。 */
-  const sessionKeyOf = (sessionId) => {
-    const raw = String(sessionId ?? '').trim();
-    return raw === '' ? FAIL_COUNTER_FALLBACK_SESSION : raw;
-  };
-  /** 工具名统一成字符串（undefined / null 归一成 ''，不会互相撞车）。 */
-  const toolKeyOf = (toolName) => String(toolName ?? '');
-  /** 惰性清理：所有超过 TTL 没再失败的会话桶直接删掉（防 Map 无限涨）。 */
-  const pruneExpired = () => {
-    const currentMs = Number(now());
-    for (const [sessionKey, bucket] of sessions) {
-      if (currentMs - Number(bucket.at ?? 0) > ttlMs) sessions.delete(sessionKey);
-    }
-  };
-  /** 取某会话的活桶（过期的当不存在并顺手删）。 */
-  const liveBucketOf = (sessionId) => {
-    const sessionKey = sessionKeyOf(sessionId);
-    const bucket = sessions.get(sessionKey);
-    if (!bucket) return null;
-    if (Number(now()) - Number(bucket.at ?? 0) > ttlMs) {
-      sessions.delete(sessionKey);
-      return null;
-    }
-    return bucket;
-  };
-
-  /**
-   * 记一次失败，返回该会话里该工具**当前**连续失败数。
-   * @param {string} sessionId
-   * @param {string} toolName
-   * @returns {number} 记完之后的连续失败数（1 起）
-   */
-  const countUp = (sessionId, toolName) => {
-    pruneExpired();
-    const sessionKey = sessionKeyOf(sessionId);
-    let bucket = sessions.get(sessionKey);
-    if (!bucket) {
-      bucket = { counts: new Map(), at: 0 };
-      sessions.set(sessionKey, bucket);
-    }
-    const toolKey = toolKeyOf(toolName);
-    const next = (bucket.counts.get(toolKey) ?? 0) + 1;
-    bucket.counts.set(toolKey, next);
-    bucket.at = Number(now());
-    return next;
-  };
-
-  /**
-   * 某会话里某工具成功 → 清零（只清这条会话的这个工具，不影响别的工具/会话）。
-   * @param {string} sessionId
-   * @param {string} toolName
-   * @returns {void}
-   */
-  const reset = (sessionId, toolName) => {
-    const sessionKey = sessionKeyOf(sessionId);
-    const bucket = liveBucketOf(sessionId);
-    if (!bucket) return;
-    bucket.counts.delete(toolKeyOf(toolName));
-    if (bucket.counts.size === 0) sessions.delete(sessionKey);
-  };
-
-  /**
-   * 查该会话里该工具当前的连续失败数（没有记录 / 会话桶过期 → 0）。
-   * @param {string} sessionId
-   * @param {string} toolName
-   * @returns {number}
-   */
-  const current = (sessionId, toolName) => {
-    const bucket = liveBucketOf(sessionId);
-    if (!bucket) return 0;
-    return bucket.counts.get(toolKeyOf(toolName)) ?? 0;
-  };
-
-  /**
-   * 该会话里该工具是否已经「连续失败到阈值」（≥ {@link FAIL_INTERRUPT_THRESHOLD}）。
-   * ★ 只读工具**恒 false**（白名单，见 {@link READONLY_TOOL_NAMES}；按工具名判，与原来一致）。
-   * @param {string} sessionId
-   * @param {string} toolName
-   * @returns {boolean}
-   */
-  const shouldInterrupt = (sessionId, toolName) => {
-    const toolKey = toolKeyOf(toolName);
-    if (READONLY_TOOL_NAME_SET.has(toolKey)) return false;
-    return current(sessionId, toolName) >= FAIL_INTERRUPT_THRESHOLD;
-  };
-
-  /**
-   * 显式清掉某个会话的全部计数（只动这一个会话桶；**零件层**直接调时，空会话 id 清的是兜底桶
-   * {@link FAIL_COUNTER_FALLBACK_SESSION}；接线层取不到会话 id 的调用本来就不计数，见上）。
-   * @param {string} sessionId
-   * @returns {void}
-   */
-  const clearSession = (sessionId) => {
-    sessions.delete(sessionKeyOf(sessionId));
-  };
-
-  return { countUp, reset, current, shouldInterrupt, clearSession };
-}
-
 /* ══════════════════════════════════════════════════════════════════════════
  * 「强制打断」· 失败判据（纯函数，模块级导出 ⇒ 能被单独被测）
  * ══════════════════════════════════════════════════════════════════════════ */
 
 /**
- * 判「这次工具调用是不是失败了」。
+ * 判「这次工具调用是不是失败了」—— 全插件**唯一**的失败定义。
  *
- * ── 宿主把命令退出码放在哪（**读 dsh-ops 源码 + 真机会话日志核实，不是猜的**）──
- *   ① `result.meta.opsShell.exitCode`
- *      —— dsh-ops 自己的 shell 事实命名空间（`lib/shells/presentation.js` 的
- *      `bashPresentationMeta`：`{ opsShell: { exitCode } }`）；
- *      宿主 pipeline 把 `output.presentationMeta` 的产物放进 `result.meta`。
- *   ② `result.value.exitCode`
- *      —— 工具**规范返回值**的顶层字段（`lib/shells/tool.js` 的 `BASH_OUTPUT_SCHEMA`
- *      与 `lib/shells/host-contract.js` 的 `HOST_BASH_OUTPUT_SCHEMA` 都声明了它）。
- *   ③ 渲染文本里的 `[ exit code: N]` 标记 —— **兜底**（宿主只把退出码拼进输出文本
- *      时的形状；`lib/shells/tool.js` 的 `renderBashResult` 与 `host-contract.js`
- *      的 `renderHostBash` 都拼它，而且都排在输出**最后**）。
- *
- * ── 为什么必须补这一路（这就是本条要修的病）──
- *   宿主对命令类工具的契约是「**退出码非 0 照样算调用成功**，只把退出码报告出来」
- *   （dsh-ops `lib/shells/tool.js` 注释原文：
- *   `A non-zero exit is reported rather than raised; only an infrastructure failure
- *    (a spawn failure) rejects the call.`）
- *   ⇒ 只看 `isError` 的话，**ops_bash 的失败在插件眼里永远是成功**：
- *     failStreak 每次都被清零 ⇒「工具连续失败」检测器对命令类工具**永远不触发**。
- *
- * ── 口径（只**扩大**失败判定；别的检测器一个字都不动）──
- *   · `isError === true` ⇒ 失败（老口径，原样）。
- *   · `isError === false` 且**没有**退出码非 0 的迹象 ⇒ 成功（老口径，原样）。
- *   · 退出码非 0 ⇒ 失败（**新增**这一路）。
- *   · 拿不到退出码 ⇒ 回老口径（`isError` 缺失时看 `error` 字段）。
- *   · **只认「确实是命令结果」的退出码**：本仓 goal_* 工具的**拒绝**载荷里也带一个
- *     顶层 exitCode（那是**证据命令**的退出码，不是这次调用失败 —— 见 tools.js 的
- *     `failure()` / `evidenceOutputOf`），认错了会把「模型按提示换一条证据命令重试」
- *     这种正常流程误判成「工具连续失败」⇒ 那才是真误伤。
+ * ★ 口径（2026-12-19 用户拍板的扩大修复方案）：
+ *   · `result.isError === true` ⇒ 失败（宿主明确报告这次调用本身失败）；
+ *   · `result.isError === false` ⇒ 成功 —— **退出码不决定失败**：命令退出码非 0 但宿主
+ *     报告调用成功（结构化 meta / value 里的退出码，或正文里的退出码标记）都不算失败
+ *     （dsh-ops 契约：非 0 退出码只报告、不抛错）；
+ *   · `isError` 不是布尔（旧形状 / 缺失）⇒ 只有 `error` 是非空有效错误对象或非空字符串才算失败；
+ *     空白字符串、false、0、空对象这类空 error 字段一律不算。
  *
  * @param {any} result 宿主给的工具结果。
  * @returns {boolean} 这次调用是不是失败了。
@@ -16537,125 +16341,140 @@ export function createFailCounter(options = {}) {
 export function interruptResultIsError(result) {
     if (!result || typeof result !== 'object') return false;
     if (result.isError === true) return true;
-    if (typeof result.isError === 'boolean') {
-        // isError === false：宿主层说这次调用成功 —— 但命令的「退出码非 0」
-        // 在宿主层**不算失败**，这一路在这里补上。
-        return interruptResultExitCodeFailed(result);
+    if (typeof result.isError === 'boolean') return false;
+    return hasMeaningfulErrorPayload(result.error);
+}
+
+/**
+ * `error` 字段是不是「非空有效错误对象 / 非空字符串」。
+ * ★ 空白字符串、false、0、null、空对象 / 只含空值的对象 ⇒ 不算（空 error 字段不是失败）。
+ *
+ * @param {any} error result.error 字段。
+ * @param {number} [depth] 递归深度上限（防环）。
+ * @returns {boolean}
+ */
+function hasMeaningfulErrorPayload(error, depth = 0) {
+    if (typeof error === 'string') return error.trim() !== '';
+    if (!error || typeof error !== 'object') return false;
+    if (depth > 3) return false;
+    if (Array.isArray(error)) return error.some((item) => hasMeaningfulErrorPayload(item, depth + 1));
+    if (error instanceof Error) {
+        return String(error.message ?? '').trim() !== '' || String(error.name ?? '').trim() !== '';
     }
-    // isError 缺失：老口径（带 error 字段就算失败）+ 退出码这一路。
-    if (result.error !== undefined && result.error !== null) return true;
-    return interruptResultExitCodeFailed(result);
-}
-
-/**
- * 这个结果里有没有「命令退出码非 0」的迹象。
- *
- * @param {any} result 宿主给的工具结果。
- * @returns {boolean} 有就 true。
- */
-function interruptResultExitCodeFailed(result) {
-    const code = interruptResultExitCodeOf(result);
-    return code !== null && code !== 0;
-}
-
-/**
- * 从宿主结果里取命令退出码（取不到就是 null）。
- *
- * ★ 顺序 = 「结构化字段优先，文本标记兜底」：
- *   结构化字段（meta.opsShell.exitCode / value.exitCode）是宿主**写出来的数字**，
- *   最准；文本标记只是渲染出来的字符串（可能被截断/改写），只在没有结构化字段时用。
- *
- * @param {any} result 宿主给的工具结果。
- * @returns {number|null} 退出码；取不到就是 null。
- */
-function interruptResultExitCodeOf(result) {
-    if (!result || typeof result !== 'object') return null;
-
-    // ① dsh-ops 的 shell 事实命名空间（最明确的一处）。
-    const meta = result.meta;
-    if (meta !== null && typeof meta === 'object' && !Array.isArray(meta)) {
-        const shell = meta.opsShell;
-        if (shell !== null && typeof shell === 'object' && !Array.isArray(shell)) {
-            if (typeof shell.exitCode === 'number' && Number.isFinite(shell.exitCode)) return shell.exitCode;
+    for (const value of Object.values(error)) {
+        if (value === null || value === undefined || value === false || value === 0 || value === '') continue;
+        if (typeof value === 'string') {
+            if (value.trim() !== '') return true;
+        } else if (typeof value === 'number') {
+            if (Number.isFinite(value)) return true;
+        } else if (typeof value === 'object' && hasMeaningfulErrorPayload(value, depth + 1)) {
+            return true;
         }
     }
-
-    // ② 工具规范返回值顶层 —— **只认确实是命令结果的那一份**（见上面的口径）。
-    const value = result.value;
-    if (value !== null && typeof value === 'object' && !Array.isArray(value) && interruptResultValueIsCommand(value)) {
-        if (typeof value.exitCode === 'number' && Number.isFinite(value.exitCode)) return value.exitCode;
-    }
-
-    // ③ 兜底：渲染文本里的 `[ exit code: N]` 标记（宿主拼在输出最后）。
-    return interruptResultTextExitCode(result);
+    return false;
 }
 
 /**
- * 这个返回值是不是**命令结果**（宿主跑过一条命令的那种）。
+ * 从宿主结果的 `error` 载荷里取报错正文（message → error → reason → detail → text → content）。
  *
- * ★ 判据：stdout / stderr 是**流对象** `{text, truncated, ...}`。
- *   两条命令类工具的输出契约都是这个形状（`BASH_OUTPUT_SCHEMA` /
- *   `HOST_BASH_OUTPUT_SCHEMA` 都要求 stdout/stderr 是带 text 的对象）；
- *   而本仓 goal_* 工具拒绝载荷里的 stdout/stderr 是**字符串** —— 靠这个分开，
- *   免得把「证据命令的退出码」当成「这次调用失败」。
- *
- * @param {any} value 工具的规范返回值。
- * @returns {boolean} 是命令结果就是 true。
+ * @param {any} error result.error 字段。
+ * @param {number} [depth] 递归深度上限（防环）。
+ * @returns {string} 报错正文；取不到就是空串。
  */
-function interruptResultValueIsCommand(value) {
-    const isStream = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string';
-    return isStream(value.stdout) || isStream(value.stderr);
+function errorPayloadText(error, depth = 0) {
+    if (depth > 3) return '';
+    if (typeof error === 'string') return error.trim();
+    if (!error || typeof error !== 'object') return '';
+    if (Array.isArray(error)) {
+        return error.map((item) => errorPayloadText(item, depth + 1)).filter((part) => part !== '').join(' ').trim();
+    }
+    for (const key of ['message', 'error', 'reason', 'detail', 'details', 'text', 'content']) {
+        const found = errorPayloadText(error[key], depth + 1);
+        if (found !== '') return found;
+    }
+    return '';
+}
+
+/** 去掉宿主包在拒绝 / 失败原因外面的 `Error:` 信封。 */
+function stripErrorEnvelope(text) {
+    return String(text ?? '').replace(/^\s*error\s*[:：]\s*/i, '').trim();
 }
 
 /**
- * 从渲染文本里找**最后一个** `[ exit code: N]` 标记（宿主拼在输出最后）。
+ * 从可见结果（`content` / `meta`）里按固定形状取人看的报错正文：
+ *   · 纯字符串 ⇒ 去首尾空白；
+ *   · 数组（宿主 content 块列表）⇒ 逐块按位置拼接非空文本；
+ *   · 对象 ⇒ 只认固定文本字段（message → error → reason → text → detail → details → content），
+ *     例如 `{ type:'text', text:'…' }` 取 `text`；`{ message:'…' }` 取 `message`。
+ * ★ **绝不** JSON.stringify 兜底：空白结构化 content 块（`[{type:'text',text:'   '}]`）、
+ *   只有 `type` 的块、空对象、只有 value.stdout 的失败 ⇒ 都取不到正文（返回空串 = 未知）。
+ * ★ 不读 `result.value`（stdout/exitCode 不是报错正文）。
  *
- * ★ 为什么取**最后一个**而不是「有没有」：
- *   命令自己的输出里可能也出现同样的字样（比如 cat 了一份日志），
- *   而宿主自己的标记一定排在最后 ⇒ 最后一个才是这次调用的真实退出码。
- *   真机 577 次 shell 调用实测：最后一个标记与 `meta.opsShell.exitCode`
- *   **100% 一致**（0 的 552 次、非 0 的 29 次）。
+ * @param {any} value `content` 或 `meta`。
+ * @param {number} [depth] 递归深度上限（防环）。
+ * @returns {string} 可见正文；取不到返回空串。
+ */
+function visibleErrorText(value, depth = 0) {
+    if (depth > 4) return '';
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value)) {
+        return value.map((item) => visibleErrorText(item, depth + 1)).filter((part) => part !== '').join(' ').trim();
+    }
+    if (!value || typeof value !== 'object') return '';
+    for (const key of ['message', 'error', 'reason', 'text', 'detail', 'details', 'content']) {
+        const found = visibleErrorText(value[key], depth + 1);
+        if (found !== '') return found;
+    }
+    return '';
+}
+
+/**
+ * 取一次**已确认失败**的工具调用的报错正文（给「同一个错」的归一化签名用）。
+ * ★ 与 src/activity.js 的 `toolErrorTextOf` 同一取值顺序：先 `result.error` 的结构化载荷
+ *   （message → error → reason → detail → details → text → content），再去信封取 `content`
+ *   的可见文本（纯字符串 / text 块非空白文本；**禁用 JSON.stringify 兜底**），最后 `meta`。
+ *   去掉 `Error:` 信封后为空 ⇒ 空串（调用方视为「未知」：不延续、不累计）。
  *
  * @param {any} result 宿主给的工具结果。
- * @returns {number|null} 退出码；没有标记就是 null。
+ * @returns {string} 报错正文；空 / 取不到返回空串。
  */
-function interruptResultTextExitCode(result) {
-    const text = toolFailureText(result);
-    if (typeof text !== 'string' || text === '') return null;
-    // 先用一次廉价的子串判断挡掉绝大多数（结果可能有几 MB）。
-    if (!text.includes('exit code:')) return null;
-    const matches = [...text.matchAll(/^\s*\[\s*exit code:\s*(-?\d+)\]/gm)];
-    if (matches.length === 0) return null;
-    return Number(matches[matches.length - 1][1]);
+export function interruptResultErrorText(result) {
+    if (!result || typeof result !== 'object') return '';
+    const fromError = stripErrorEnvelope(errorPayloadText(result.error));
+    if (fromError !== '') return fromError;
+    const fromContent = stripErrorEnvelope(visibleErrorText(result.content));
+    if (fromContent !== '') return fromContent;
+    return stripErrorEnvelope(visibleErrorText(result.meta));
 }
 
 /**
- * 连续失败被拦下时，给模型看的**拒绝文案**。
+ * 判「这次失败其实是拒绝 / 被拦下」（工具体没有执行）—— **不算工具失败**。
  *
- * ★ 本仓铁律：拒绝文案不许只说「不许」——**必须教它怎么改**。
- *   所以这一段固定带三样：
- *   ① 哪个工具、连续失败了几次（数字是真的，来自计数器 current()，不写死）；
- *   ② 为什么拦（避免无限重试把这一轮的时间烧光）；
- *   ③ 怎么解开 —— 三条**具体**出路：
- *      换参数/换工具再试一次 / 说明「这个工具确实用不了」 / 把卡点写清楚交给人决定。
+ * ★ 能识别的两类：
+ *   ① 宿主结构化身份：`error.info.name === 'ApprovalError'` / code 为
+ *      APPROVAL_REJECTED / APPROVAL_CANCELLED / APPROVAL_UNAVAILABLE（用户拒绝审批、审批取消、
+ *      没有审批通道），以及宿主取消类 ABORTED / ABORTED_BEFORE_DISPATCH（这一轮被停 / 没派发）；
+ *   ② 文本回执：本插件自己的各类拒绝文案（见 interrupt.js 的 isInterruptDenialText），
+ *      以及宿主审批不通过的英文原文（结构化身份缺失时的兜底）。
+ * ★ 认不出的第三方闸拒绝只能按普通失败处理 —— 这是残留边界，别用泛词去猜（会误伤真失败）。
  *
- * ★ 为什么要单独导出一个函数（而不是在 guard 里拼字符串）：
- *   文案要能**单独被测**（用例直接断言它含工具名、次数、三条出路），
- *   而且守卫那段只留「判 + 取文案」两行，逻辑不散在两处。
- *
- * @param {string} toolName 被拦的工具名
- * @param {number} failCount 该工具当前的连续失败次数（真实读数）
- * @returns {string} 拒绝文案
+ * @param {any} result 宿主给的工具结果。
+ * @returns {boolean} 是拒绝 / 拦下的回执 → true。
  */
-export function formatFailInterruptDenial(toolName, failCount) {
-    const tool = String(toolName ?? '').trim() || '（未知工具）';
-    const times = Number(failCount) > 0 ? Number(failCount) : 0;
-    return `【连续失败拦截】${tool} 已连续失败 ${times} 次 —— 同一个工具再失败下去，这一轮的时间预算会被它吃光，所以先停一下。\n`
-        + '怎么解开（三条出路，挑一条继续）：\n'
-        + '1) 换参数或换工具再试一次：先说清这次调用哪里不对（路径 / 参数 / 权限），改一处再调一次；换另一个工具做同一件事也行。\n'
-        + `2) 说明「这个工具确实用不了」：在回复里写清 ${tool} 为什么用不了、已经试过什么（错误原文），后面的步骤就别再重复调它。\n`
-        + '3) 把卡点写清楚交给人决定：把失败原文 + 你已经排除过的可能一起报出来，由人决定是换方案、换环境还是跳过这一步。\n'
-        + '不用你做什么：不必把整轮重做一遍，也不必再重复同一条调用 —— 上面三条里挑一条继续就行。';
+export function interruptResultIsRejection(result) {
+    if (!interruptResultIsError(result)) return false;
+    const info = (result.error && typeof result.error === 'object' && !Array.isArray(result.error))
+        ? result.error.info
+        : null;
+    const code = typeof info?.code === 'string' ? info.code.trim() : '';
+    const name = typeof info?.name === 'string' ? info.name.trim() : '';
+    if (name === 'ApprovalError') return true;
+    if (code === 'APPROVAL_REJECTED' || code === 'APPROVAL_CANCELLED' || code === 'APPROVAL_UNAVAILABLE') return true;
+    if (code === 'ABORTED' || code === 'ABORTED_BEFORE_DISPATCH') return true;
+    if (isInterruptDenialText(interruptResultErrorText(result))) return true;
+    if (isInterruptDenialText(errorPayloadText(result.error))) return true;
+    if (isInterruptDenialText(visibleErrorText(result.content))) return true;
+    return isInterruptDenialText(visibleErrorText(result.meta));
 }
 
 /**
@@ -16670,11 +16489,11 @@ export function formatFailInterruptDenial(toolName, failCount) {
  *
  * ★ 为什么单独导出（而不是在钩子里拼字符串）：
  *   文案要能**单独被测**（用例逐字断言），而且拦截那段只留「判 + 取文案」两行，
- *   逻辑不散在两处 —— 与 {@link formatFailInterruptDenial} 同一个套路。
+ *   逻辑不散在两处。
  *
  * ★ 「原因」那一行**按检测器分两种**（交接文档 2.3 原文只有一种泛化说法，
- *   接线时按检测器拆开，让模型一眼看出是「工具老失败」还是「原地打转」）：
- *   · toolFail → 同一工具连续失败 N 次
+ *   接线时按检测器拆开，让模型一眼看出是「同一个工具老报同一个错」还是「原地打转」）：
+ *   · toolFail → 同一工具连续 N 次报同一个错（N = 真实连续同错次数）
  *   · loop     → 同一动作连续 N 次没有新输出
  *
  * ★ 后三行（三条出路）**一个字都不改** —— 拒绝文案不许只说「不许」，
@@ -16689,7 +16508,7 @@ export function interruptDenyText(verdict) {
     const times = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
     const reason = kind === 'loop'
         ? `同一动作连续 ${times} 次没有新输出`
-        : `同一工具连续失败 ${times} 次`;
+        : `同一工具连续 ${times} 次报同一个错`;
     return `【轮次控制 · 已拦截这一步】\n`
         + `原因：${reason}\n`
         + '\n'
@@ -16721,7 +16540,7 @@ export function interruptDenyText(verdict) {
  *   命中工具失败 → 循环的窗口也被抹掉；命中循环 → 工具失败的连续次数也被抹掉
  *   ⇒ 另一个**永远攒不到阈值**（例：工具失败已 5/6，循环命中一次 → 工具失败归零）。
  * ★ 口径（三个检测器各自独立判断，不许互相降级）：
- *   · kind === 'toolFail' ⇒ 只清 fail（**它的** failStreak 才是 toolFail 的尺子）；
+ *   · kind === 'toolFail' ⇒ 只清 fail（**它的**「连续同一个错」链才是 toolFail 的尺子）；
  *   · kind === 'loop'    ⇒ 只清 loop（**它的** history 才是 loop 的尺子）；
  *   · 其它 / 空          ⇒ **一个都不清**（不知道是谁命中的就别乱动别人的累计）。
  * ★ 「清自己」的意义保留：拦一次、重新起算（不许变成永久锁死）——

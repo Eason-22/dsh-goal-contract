@@ -1,43 +1,34 @@
 /**
- * 「工具连续失败」判据认得出**命令退出码非 0**（task-180）。
+ * 工具失败的唯一判定口径（2026-12-19 扩大修复方案）—— 替换旧的 t102「退出码非 0 算失败」用例。
  *
- * ★ 这份要钉死的病根（2026-12-07 实测坐实）：
- *   命令类工具（`ops_bash` 等）在宿主层的契约是「**退出码非 0 仍然算调用成功**」，
- *   只把退出码拼进输出文本（dsh-ops `lib/shells/tool.js` 原文：
- *   `A non-zero exit is reported rather than raised; only an infrastructure failure
- *    (a spawn failure) rejects the call.`）。
- *   ⇒ 老的失败判定只看 `result.isError` / `result.error`，命令的失败在插件眼里
- *     **永远是成功** ⇒ `failStreak` 每次都被清零 ⇒「工具连续失败」检测器
- *     对命令类工具**在所有会话里都永远不会触发**。
- *
- * ★ 宿主把退出码放在哪（**读 dsh-ops 源码 + 真机会话日志核实，不是猜的**）：
- *   ① `result.meta.opsShell.exitCode` —— dsh-ops 的 shell 事实命名空间
- *      （`lib/shells/presentation.js` 的 `bashPresentationMeta`）。
- *      ★ 真机实测：本次会话 2050 条 tool/result 事件里，577 条带这个字段；
- *        其中退出码 0 的 552 条、非 0 的 29 条 —— **非 0 的 29 条 `isError` 全是 false**。
- *   ② `result.value.exitCode` —— 工具**规范返回值**的顶层字段
- *      （`BASH_OUTPUT_SCHEMA` / `HOST_BASH_OUTPUT_SCHEMA` 都声明了它）。
- *   ③ 渲染文本里的 `[ exit code: N]` 标记 —— 兜底（宿主只把退出码拼进文本时的形状）。
- *
- * ★ 判据（**只扩大**失败判定，一个字都不许动别的检测器）：
- *   ① 原来认的仍然认：`isError === true` ⇒ 失败。
- *   ② `isError === false` 且**没有**退出码非 0 迹象 ⇒ 成功（不许把正常成功判成失败）。
- *   ③ 退出码非 0 ⇒ 失败（这条是修复本体）。
- *   ④ 畸形输入（null / undefined / 字符串 / 数组 / 数字）⇒ 安全返回 false，绝不抛错。
- *   ⑤ **不许误伤**：本仓 goal_* 工具的拒绝载荷里也带一个顶层 exitCode
- *     （那是**证据命令**的退出码，不是这次调用失败）—— 那不是命令结果，不许当成失败。
- *
- * ★ 反证（这条链要能走通）：退出码非 0 连着 6 次 ⇒ **第 7 次被拦**
- *   （用 `src/interrupt.js` 的 tracker 直接喂数据，**不真调宿主**）。
+ * ★ 旧口径（已废弃，不再保留替它撑腰的断言）：
+ *   曾把命令退出码非 0（meta.opsShell.exitCode / value.exitCode / 正文 `[exit code: N]`）
+ *   当作工具失败，并断言「连续 6 次非 0 退出码第 7 次被拦」。
+ * ★ 现行口径（以最终源码为准）：
+ *   ① 工具调用失败**只认宿主明确报告的真实执行失败**：
+ *      `isError === true`，或 `isError` 不是布尔时 `error` 是非空有效对象 / 非空字符串。
+ *   ② `isError === false` ⇒ 成功：退出码非 0、正文里有 `[exit code: 1]` 行都不再算失败
+ *      （命令退出码只是命令结果；只读日志 / 普通工具输出里的标记也不是失败）。
+ *   ③ 空 error 字段（空串 / 空白 / false / 0 / null / undefined / 空对象 / 只有空 message）不算失败。
+ *   ④ 畸形输入安全返回 false，绝不抛错。
+ *   ⑤ 连续失败追踪器只数「同一个工具 + 连续同一个归一化报错」；
+ *      退出码非 0 的 6 次正常命令**不触发** toolFail；真正宿主失败重复 6 次仍会被拦。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { interruptResultIsError } from '../src/index.js';
+import {
+    buildToolFailInterruptRecord,
+    interruptResultErrorText,
+    interruptResultIsError,
+    interruptResultIsRejection,
+} from '../src/index.js';
 import { createInterruptTracker } from '../src/interrupt.js';
+import { applyToolResult, createTurnActivity, isErrorResult } from '../src/activity.js';
 
 /**
  * 宿主给的**命令结果**真实形状（照 dsh-ops / 宿主 bash 工具的输出契约拼的）。
+ * ★ isError 永远是 false：宿主契约是「退出码非 0 照样算调用成功，只把退出码报告出来」。
  *
  * @param {number} exitCode 真实退出码。
  * @returns {object} 宿主给 post-execute 钩子的那个结果对象。
@@ -49,7 +40,6 @@ function hostCommandResult(exitCode) {
         isError: false,
         content: [{
             type: 'text',
-            // 宿主把退出码拼在输出**最后**（dsh-ops renderBashResult / 宿主 renderHostBash 都是这么拼的）。
             text: `[cwd: resolvedFrom="C:\\\\repo"; cwdSource="workingDirectory"]\n${stdout}${stderr}[exit code: ${exitCode}]\n`,
         }],
         value: {
@@ -65,124 +55,130 @@ function hostCommandResult(exitCode) {
     };
 }
 
+/** 宿主明确报告的失败结果（isError:true，带人话错误正文）。 */
+function hostFailure(message) {
+    return {
+        isError: true,
+        content: [{ type: 'text', text: `Error: ${message}` }],
+        error: { message },
+    };
+}
+
 /* ══════════════════════════════════════════════════════════════════════════
- * ① 原来认的仍然认 + 普通成功仍是成功
+ * ① 唯一失败定义：interruptResultIsError
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★ 老口径①：isError === true ⇒ 失败（原来就认的，一个字没改）', () => {
+test('★ 唯一失败定义①：isError === true ⇒ 失败（宿主明确报告）', () => {
     assert.equal(interruptResultIsError({ isError: true }), true);
+    assert.equal(interruptResultIsError({ isError: true, error: { message: '炸了' } }), true);
+    assert.equal(interruptResultIsError(hostFailure('boom')), true);
+    // 即使正文 / 结构化字段里带着退出码 0，宿主报 isError:true 仍是失败（失败只看宿主报告）。
     assert.equal(
-        interruptResultIsError({ isError: true, error: { message: '炸了' } }),
+        interruptResultIsError({ isError: true, content: '[exit code: 0]', meta: { opsShell: { exitCode: 0 } } }),
         true,
-        '带 error 字段的失败当然还是失败',
+        'isError:true 是宿主明确的失败结论，不被退出码 0 推翻',
     );
 });
 
-test('★ 老口径②：isError === false 且没有退出码迹象 ⇒ 成功（不许把正常成功判成失败）', () => {
+test('★ 唯一失败定义②：isError === false 且没有退出码迹象 ⇒ 成功', () => {
     assert.equal(interruptResultIsError({ isError: false }), false);
-    assert.equal(
-        interruptResultIsError({ content: [{ type: 'text', text: '一切正常' }], isError: false }),
-        false,
-        '普通成功不许变成失败',
-    );
-    assert.equal(
-        interruptResultIsError({ content: [{ type: 'text', text: 'ok' }], isError: false, value: { ok: true } }),
-        false,
-        '本仓 goal_* 工具的成功返回不许变成失败',
-    );
+    assert.equal(interruptResultIsError({ content: [{ type: 'text', text: '一切正常' }], isError: false }), false);
+    assert.equal(interruptResultIsError({ content: [{ type: 'text', text: 'ok' }], isError: false, value: { ok: true } }), false);
+    // isError 显式为 false 时，即使 error 里带了东西也只是普通结果（宿主已判定成功）。
+    assert.equal(interruptResultIsError({ isError: false, error: { message: '提示信息' }, text: 'ok' }), false);
 });
 
-test('★ 老口径③：isError 缺失时，老的「带 error 字段就算失败」仍然生效', () => {
-    assert.equal(interruptResultIsError({ error: { message: '炸了' } }), true);
-    assert.equal(interruptResultIsError({}), false);
-    assert.equal(interruptResultIsError({ content: [{ type: 'text', text: 'x' }] }), false);
-});
-
-/* ══════════════════════════════════════════════════════════════════════════
- * ② 宿主真实形状：退出码 0 ⇒ 成功 / 退出码 1 ⇒ 失败（★ 修复本体）
- * ══════════════════════════════════════════════════════════════════════════ */
-
-test('★★★ 宿主真实形状 + 退出码 0 ⇒ 成功（不许误判）', () => {
-    const result = hostCommandResult(0);
-    assert.equal(result.isError, false, '★ 前提：宿主把退出码 0 报成成功（这是宿主的契约）');
-    assert.equal(interruptResultIsError(result), false, '退出码 0 是成功，不许判成失败');
-});
-
-test('★★★ 宿主真实形状 + 退出码 1 ⇒ 失败（★ 本次修复本体）', () => {
+test('★★★ 新口径：宿主真实形状 + 退出码 1（isError:false，有正常输出）⇒ 不算失败', () => {
     const result = hostCommandResult(1);
-    assert.equal(result.isError, false, '★ 前提：宿主把退出码 1 也报成成功（老判据漏掉的就是这条）');
-    assert.equal(interruptResultIsError(result), true, '退出码非 0 必须判成失败');
+    assert.equal(result.isError, false, '前提：宿主把退出码 1 报成成功（这是宿主的契约）');
+    assert.equal(interruptResultIsError(result), false, '退出码非 0 是命令结果，不是工具失败');
+    assert.equal(isErrorResult(result), false, '采集层同一把尺：不算失败');
+    assert.equal(interruptResultErrorText(result) !== '', true, '报错正文读取器仍能读到输出文本（但不会被当失败）');
 });
 
-test('★★★ 退出码非 0 的三个来源各自都要认得出（结构化字段 + 文本标记兜底）', () => {
+test('★★★ 新口径：退出码非 0 的三个来源都不再判失败（结构化字段 + 值对象 + 正文标记）', () => {
     // ① meta.opsShell.exitCode（dsh-ops 的 shell 事实命名空间）
-    assert.equal(
-        interruptResultIsError({ isError: false, meta: { opsShell: { exitCode: 2 } } }),
-        true,
-        'meta.opsShell.exitCode 非 0 ⇒ 失败',
-    );
-    assert.equal(
-        interruptResultIsError({ isError: false, meta: { opsShell: { exitCode: 0 } } }),
-        false,
-        'meta.opsShell.exitCode 为 0 ⇒ 成功',
-    );
+    assert.equal(interruptResultIsError({ isError: false, meta: { opsShell: { exitCode: 2 } } }), false, 'meta.opsShell.exitCode 非 0 不算失败');
+    assert.equal(interruptResultIsError({ isError: false, meta: { opsShell: { exitCode: 0 } } }), false, 'meta.opsShell.exitCode 为 0 也是成功');
     // ② value.exitCode（工具规范返回值顶层）
     assert.equal(
         interruptResultIsError({
             isError: false,
             value: { stdout: { text: 'boom\n', truncated: false }, stderr: { text: '', truncated: false }, exitCode: 1 },
         }),
-        true,
-        'value.exitCode 非 0 ⇒ 失败',
-    );
-    assert.equal(
-        interruptResultIsError({
-            isError: false,
-            value: { stdout: { text: 'ok\n', truncated: false }, stderr: { text: '', truncated: false }, exitCode: 0 },
-        }),
         false,
-        'value.exitCode 为 0 ⇒ 成功',
+        'value.exitCode 非 0 不算失败',
     );
-    // ③ 文本标记兜底（宿主只把退出码拼进文本时的形状）
+    // ③ 文本标记（宿主把退出码拼进文本）
     assert.equal(
-        interruptResultIsError({
-            isError: false,
-            content: [{ type: 'text', text: 'boom\n[exit code: 1]\n' }],
-        }),
-        true,
-        '文本里的 [exit code: 1] ⇒ 失败',
-    );
-    assert.equal(
-        interruptResultIsError({
-            isError: false,
-            content: [{ type: 'text', text: 'all good\n[exit code: 0]\n' }],
-        }),
+        interruptResultIsError({ isError: false, content: [{ type: 'text', text: 'boom\n[exit code: 1]\n' }] }),
         false,
-        '★ 文本里的 [exit code: 0] ⇒ 成功（0 必须判成功）',
+        '正文里的 [exit code: 1] 不算失败',
+    );
+    assert.equal(
+        interruptResultIsError({ isError: false, content: [{ type: 'text', text: 'all good\n[exit code: 0]\n' }] }),
+        false,
+        '正文里的 [exit code: 0] 也是成功',
     );
 });
 
-test('★ 文本标记取**最后一个**（命令自己的输出里可能也有同样的字样）', () => {
-    assert.equal(
-        interruptResultIsError({
-            isError: false,
-            content: [{ type: 'text', text: '日志里写着 [exit code: 1]\n[exit code: 0]\n' }],
-        }),
-        false,
-        '★ 最后一个标记是 0 ⇒ 成功（前面那个 1 是输出内容，不是这次调用的退出码）',
-    );
-    assert.equal(
-        interruptResultIsError({
-            isError: false,
-            content: [{ type: 'text', text: '[exit code: 0]\n[exit code: 1]\n' }],
-        }),
-        true,
-        '最后一个标记是 1 ⇒ 失败',
-    );
+test('★★ 非命令工具结果 isError=false 但正文有 `[exit code: 1]` 行 ⇒ 不算失败（含只读日志场景）', () => {
+    const readLog = {
+        isError: false,
+        content: [{
+            type: 'text',
+            text: '日志摘录（只读）：\n2026-12-19 01:02:03 [exit code: 1] build script exited\n2026-12-19 01:02:04 done',
+        }],
+    };
+    assert.equal(interruptResultIsError(readLog), false, '读到的日志里出现 [exit code: 1] 不是这次调用失败');
+    assert.equal(isErrorResult(readLog), false);
+    const turn = createTurnActivity({ sessionId: 's1', turnId: 'log', at: 1 });
+    applyToolResult(turn, { tool: 'ops_inspect_local_file', args: { path: 'build.log' }, isError: false, result: readLog, at: 2 });
+    assert.equal(turn.tools[0].ok, true, '只读日志工具：ok=true');
+    assert.equal(turn.tools[0].errorSignature, '', '只读日志工具：errorSignature 为空');
+});
+
+test('★ 唯一失败定义③：isError 缺失时只认非空有效 error（对象 / 字符串）', () => {
+    assert.equal(interruptResultIsError({ error: { message: '炸了' } }), true, '非空错误对象 ⇒ 失败');
+    assert.equal(interruptResultIsError({ error: 'boom' }), true, '非空错误字符串 ⇒ 失败');
+    assert.equal(interruptResultIsError({ error: new Error('boom') }), true, 'Error 实例 ⇒ 失败');
+    assert.equal(interruptResultIsError({}), false);
+    assert.equal(interruptResultIsError({ content: [{ type: 'text', text: 'x' }] }), false);
+    // isError 是字符串等非布尔值时，仍走 error 兼容判断。
+    assert.equal(interruptResultIsError({ isError: 'true' }), false, '非布尔 isError 且无有效 error ⇒ 不算失败');
+    assert.equal(interruptResultIsError({ isError: 'true', error: { message: '炸了' } }), true, '非布尔 isError 但有有效 error ⇒ 失败');
+});
+
+test('★★★ 空 error 字段不算失败（空串 / 空白 / false / 0 / null / undefined / 空对象 / 只有空 message）', () => {
+    const empties = [
+        { error: '' },
+        { error: '   ' },
+        { error: false },
+        { error: 0 },
+        { error: null },
+        { error: undefined },
+        { error: {} },
+        { error: { message: '' } },
+        { error: { message: '   ' } },
+        { error: [] },
+        { error: { message: '', detail: null, reason: false } },
+    ];
+    for (const shape of empties) {
+        assert.equal(
+            interruptResultIsError(shape),
+            false,
+            `空 / 无效 error 不算失败：${JSON.stringify(shape)}`,
+        );
+        assert.equal(
+            isErrorResult(shape),
+            false,
+            `采集层同样：空 / 无效 error 不算失败：${JSON.stringify(shape)}`,
+        );
+    }
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
- * ③ 不许误伤：本仓 goal_* 工具的拒绝载荷
+ * ② 不许误伤：本仓 goal_* 工具的拒绝载荷 / 畸形输入
  * ══════════════════════════════════════════════════════════════════════════ */
 
 test('★★★ 不许误伤：本仓 goal_* 工具的拒绝载荷（顶层 exitCode 是「证据命令」的退出码）', () => {
@@ -201,13 +197,9 @@ test('★★★ 不许误伤：本仓 goal_* 工具的拒绝载荷（顶层 exit
             },
         }),
         false,
-        '★ 证据命令的退出码不是「这次工具调用失败」—— 不许算成失败（否则会误伤 goal_item）',
+        '★ 证据命令的退出码不是「这次工具调用失败」—— 不算失败',
     );
 });
-
-/* ══════════════════════════════════════════════════════════════════════════
- * ④ 畸形输入：绝不抛错
- * ══════════════════════════════════════════════════════════════════════════ */
 
 test('★★ 畸形输入一律安全返回 false（null / undefined / 字符串 / 数组 / 数字）', () => {
     const weird = [null, undefined, '炸了', ['exit code: 1'], 42, true, NaN];
@@ -221,55 +213,78 @@ test('★★ 畸形输入一律安全返回 false（null / undefined / 字符串
 });
 
 /* ══════════════════════════════════════════════════════════════════════════
- * ⑤ 反证：退出码非 0 连着 6 次 ⇒ 第 7 次被拦
+ * ③ tracker：退出码非 0 的正常命令 6 次不触发 toolFail；真正宿主失败仍触发
  * ══════════════════════════════════════════════════════════════════════════ */
 
-test('★★★ 反证：退出码非 0 连着 6 次 ⇒ 第 7 次被拦（用 interrupt.js 的 tracker 直接喂数据）', () => {
+test('★★★ 反证（新口径）：退出码 1 且有正常输出的命令连着 6 次 ⇒ 第 7 次也不被 toolFail 拦', () => {
     const tracker = createInterruptTracker({});
-
-    // 前 5 次：还没到阈值，一次都不该拦。
-    for (let i = 1; i <= 5; i += 1) {
-        // ★ 参数每次不同 ⇒ 循环检测不会跟着响，这里隔离的就是「工具连续失败」这一条。
+    for (let i = 1; i <= 6; i += 1) {
+        const result = hostCommandResult(1);
         tracker.record({
-            toolName: 'ops_bash',
-            args: { command: `第 ${i} 次` },
-            isError: interruptResultIsError(hostCommandResult(1)),
+            toolName: 'pwsh',
+            args: { command: `Write-Output "attempt ${i}"` }, // 参数每次不同 ⇒ 隔离循环检测
+            isError: interruptResultIsError(result),
+            errorText: interruptResultErrorText(result),
             resultText: `boom-${i}`,
         });
         assert.equal(
-            tracker.judge({ toolName: 'ops_bash', args: { command: `第 ${i} 次` } }),
+            tracker.judge({ toolName: 'pwsh', args: { command: `next ${i}` } }),
             null,
-            `第 ${i} 次失败还没到阈值，不该拦`,
+            `第 ${i} 次退出码 1 的正常命令不该累计失败计数`,
         );
     }
-
-    // 第 6 次失败：计数到 6。
-    tracker.record({
-        toolName: 'ops_bash',
-        args: { command: '第 6 次' },
-        isError: interruptResultIsError(hostCommandResult(1)),
-        resultText: 'boom-6',
-    });
-
-    // 第 7 次：必须被拦 —— 这就是老判据下**永远不发生**的那一步。
-    const blocked = tracker.judge({ toolName: 'ops_bash', args: { command: '第 7 次' } });
-    assert.equal(blocked?.kind, 'toolFail', '退出码非 0 连着 6 次 ⇒ 第 7 次必须被拦');
-    assert.equal(blocked?.count, 6, '理由里的次数要是真实的 6');
+    assert.equal(
+        tracker.judge({ toolName: 'pwsh', args: { command: 'Write-Output "after six"' } }),
+        null,
+        '★ 6 次退出码 1 的正常命令之后第 7 次不被 toolFail 拦',
+    );
 });
 
-test('★ 反证（对照组）：退出码 0 连着 6 次 ⇒ 第 7 次**不拦**（不许误伤正常成功）', () => {
+test('★★ 对照：isError===true 的真正宿主失败（同一个错连续 6 次）⇒ 第 7 次仍被 toolFail 拦，文案为新口径', () => {
     const tracker = createInterruptTracker({});
-    for (let i = 1; i <= 6; i += 1) {
+    const errorText = 'EACCES: permission denied, open "C:/data/out.txt"';
+    const failure = hostFailure(errorText);
+    assert.equal(interruptResultIsError(failure), true, '前提：这是宿主明确报告的失败');
+    assert.equal(interruptResultIsRejection(failure), false, '前提：这是真失败，不是拒绝回执');
+    for (let i = 1; i <= 5; i += 1) {
         tracker.record({
-            toolName: 'ops_bash',
-            args: { command: `第 ${i} 次` },
-            isError: interruptResultIsError(hostCommandResult(0)),
-            resultText: `ok-${i}`,
+            toolName: 'write',
+            args: { file_path: `C:/data/out-${i}.txt` }, // 参数每次不同 ⇒ 隔离循环检测
+            isError: interruptResultIsError(failure),
+            errorText: interruptResultErrorText(failure),
+            resultText: `失败 #${i}`,
         });
+        assert.equal(tracker.judge({ toolName: 'write', args: { file_path: 'next.txt' } }), null, `第 ${i} 次失败还没到阈值 6，不该拦`);
     }
+    tracker.record({
+        toolName: 'write',
+        args: { file_path: 'C:/data/out-6.txt' },
+        isError: true,
+        errorText: interruptResultErrorText(failure),
+        resultText: '失败 #6',
+    });
+    const blocked = tracker.judge({ toolName: 'write', args: { file_path: 'next.txt' } });
+    assert.equal(blocked?.kind, 'toolFail', '真正宿主失败同一个错连续 6 次 ⇒ 第 7 次必须被拦');
+    assert.equal(blocked?.count, 6, '理由里的次数要是真实的 6');
+    assert.ok(String(blocked?.reason ?? '').includes('已连续 6 次报同一个错'), '新文案说明「同一个错连续出现 N 次」：' + blocked?.reason);
+    assert.ok(!String(blocked?.reason ?? '').includes('连续失败 6 次'), '不再用旧「连续失败」措辞');
+});
+
+test('★ 文案（真实计数）：异常提醒内容 / 证据说明「同一个错连续 N 次」，不再是任意失败累计', () => {
+    const record = buildToolFailInterruptRecord({ toolName: 'write', count: 6 });
     assert.equal(
-        tracker.judge({ toolName: 'ops_bash', args: { command: '第 7 次' } }),
-        null,
-        '★ 全是成功的命令连着 6 次也不该拦（不许把正常成功判成失败）',
+        record.content,
+        '同一个工具连续报同一个错被拦截：连续 6 次（工具「write」）。'
+        + '可能是参数传错了，也可能是环境没准备好——先别急着让它重试。'
+        + '这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。',
     );
+    assert.equal(
+        record.evidence,
+        'tools/pre-execute（工具连续失败检测）：同一个工具连续 6 次报同一个错（配置阈值），工具「write」',
+    );
+    // 真实计数来自判定结果：不是写死的 6。
+    const three = buildToolFailInterruptRecord({ toolName: 'pwsh', count: 3 });
+    assert.ok(three.content.includes('同一个工具连续报同一个错被拦截：连续 3 次（工具「pwsh」）'), '次数跟真实判定一致（最终文案：连续 N 次）：' + three.content);
+    assert.ok(three.content.startsWith('同一个工具连续报同一个错被拦截：连续 3 次'), '标题与真实次数同口径：' + three.content);
+    assert.ok(!JSON.stringify(record).includes('【连续失败拦截】'), '不再产出旧计数器文案');
 });

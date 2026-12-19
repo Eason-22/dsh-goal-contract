@@ -1,0 +1,47 @@
+# 修复后宿主加载证明（t21 隔离 DSH 宿主）
+
+## 1. 隔离环境（不碰用户 ~/.dsh 与桌面 profile）
+- 隔离 DSH_HOME: C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t21\home
+- 隔离 profile: C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t21\home\profiles\verify-t21
+- 用户桌面 profile（**未改**）：C:\Users\Administrator\.dsh\profiles\desktop —— 其 dsh-goal-contract 链接仍指向主检出 0.5.4（基线），本轮未动
+
+## 2. 插件链接解析（junction）
+- link = C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t21\home\profiles\verify-t21\node_modules\dsh-goal-contract
+- realpath = C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract\.agents\worktrees\dsh-70bf661c-ccea
+- 等于修复后 worktree = true
+
+## 3. 源文件 SHA256（修复后 worktree 0.5.5 vs 基线主检出 0.5.4）
+- src/index.js
+    fixed   = 1523d08b1dd69736f0b4133990ef3bd54e7087447a9899703406b82cbbd835f7
+    baseline= 7508b4a36f674c69474e6d6053a35bc1ed0b0b7ccd55ee156885b7a347651864
+- src/detect-runtime.js
+    fixed   = 5d9a3cf158aa5e3427e860bd47dd8968c8e97f1fe2e2ff35b51e1a9a07afcc1f
+    baseline= 3a7579ea973d921eed310670e1adca7faf8d33c88ec31e9d5e54766a4f025c46
+- src/idle-v2.js
+    fixed   = 19f3100f7a607cd7fb4e91bda9460e1f937c8854927e3788f49a2fa9875b43e6
+    baseline= 1944ff1e360e013a2b2975c4d9ef929f4161e7e066d557bcec52ed78bf61c8ad
+- src/activity.js
+    fixed   = a332989a8b73faf8a3a7abe8372d6eaf3e4adf9bef1c9b4ce435845792c8416b
+    baseline= 7a6d80426f9c810f877336f99a776404021f34de6eda3a6a47760fabeb2e934b
+- src/interrupt.js
+    fixed   = fb1404c3641f632e7672d8df4c902ceab5277ceca070373fc683f4d75b259598
+    baseline= 2d9d6d257acb716d6ee8bd4f55726855fd8db51b05642bca7d9f08fa567085a1
+- package.json
+    fixed   = 0a027008bf8324060c7a9ffdf97bb9bfde7a991fb6a4328b89fbcb52e609a23b
+    baseline= bbefbdfe441af50cfc29eb598868e9309fbf94fa8b1f7d42f362d70ba439ffc0
+- fixed version = 0.5.5 ；baseline version = 0.5.4
+
+## 4. 宿主进程确实跑的是这一版（插件自己写的运行态，DSH_HOME 已重定向）
+- proj-probe.log（插件自己写）：C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t21\home\storages\dsh-goal-contract\proj-probe.log（10 行）
+- 宿主进程 pid：9704, 4140, 16876
+- 会话 id：session-fafb7ccd-6fc5-43be-9b75-a6eb3bc4e55f, session-f1cb7a82-89b6-45ad-974b-3f3e4c0be561, 8eec60b4-4c4e-4e02-a2cc-026c28497d76, session-961ddd2e-282e-4d6a-b848-9bb110e7c6ab
+
+## 5. 插件自己写的审计（隔离宿主里的真实判定行）
+  {"at":1797639919690,"sessionId":"session-fafb7ccd-6fc5-43be-9b75-a6eb3bc4e55f","turnNo":1,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","reason":"已处理 1 条"}
+  {"at":1797639919690,"sessionId":"session-fafb7ccd-6fc5-43be-9b75-a6eb3bc4e55f","turnNo":1,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","reason":"不是空转"}
+  {"at":1797639938438,"sessionId":"session-f1cb7a82-89b6-45ad-974b-3f3e4c0be561","turnNo":1,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","reason":"已处理 1 条"}
+  {"at":1797639938438,"sessionId":"session-f1cb7a82-89b6-45ad-974b-3f3e4c0be561","turnNo":1,"kind":"idle","layer":1,"verdict":"waiting","evidence":["还有 1 个子代理正在跑"],"action":"continue","reason":"不是空转｜命中第 1 层"}
+  {"at":1797639985418,"sessionId":"8eec60b4-4c4e-4e02-a2cc-026c28497d76","turnNo":1,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","reason":"已处理 1 条"}
+  {"at":1797639985418,"sessionId":"8eec60b4-4c4e-4e02-a2cc-026c28497d76","turnNo":1,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","reason":"不是空转"}
+  {"at":1797640271562,"sessionId":"session-961ddd2e-282e-4d6a-b848-9bb110e7c6ab","turnNo":1,"kind":"message","layer":0,"verdict":"handled","evidence":["handled"],"action":"none","reason":"已处理 1 条"}
+  {"at":1797640271562,"sessionId":"session-961ddd2e-282e-4d6a-b848-9bb110e7c6ab","turnNo":1,"kind":"idle","layer":0,"verdict":"not-idle","evidence":[],"action":"continue","reason":"不是空转"}

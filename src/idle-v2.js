@@ -215,12 +215,16 @@ export function idleV2RoundActionSignature(round) {
 }
 
 /**
- * 结果指纹：去掉时间戳、地址、临时路径、随机 id、数字（unwedge S2 口径）。
+ * 易变内容的归一化（时间→<time>、UUID→<uuid>、地址→<addr>、临时路径→<tmp>、数字→#，空白折叠）。
+ *
+ * ★ 不截断：完整归一化后的文本由调用方决定怎么用 —— 结果指纹再截前 200 字符（指纹长度预算），
+ *   报错签名则**整条**使用（见 {@link idleV2ErrorSignature}：固定截断会把「前 100 字符相同、
+ *   后面不同」的两个错并成同一个签名）。
  *
  * @param {unknown} text
  * @returns {string}
  */
-export function idleV2ResultFingerprint(text) {
+function idleV2NormalizeVolatile(text) {
     let s = String(text ?? '');
     s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, '<time>');
     s = s.replace(/0x[0-9a-fA-F]+/g, '<addr>');
@@ -228,23 +232,38 @@ export function idleV2ResultFingerprint(text) {
     s = s.replace(/[^\s]*[Tt]emp[^\s]*/g, '<tmp>');
     s = s.replace(/\/tmp\/[^\s]*/g, '<tmp>');
     s = s.replace(/\d+/g, '#');
-    return s.replace(/\s+/g, ' ').trim().slice(0, 200);
+    return s.replace(/\s+/g, ' ').trim();
 }
 
 /**
- * 报错签名（unwedge S3 口径）：取第一行报错，把数字归一化。
+ * 结果指纹：去掉时间戳、地址、临时路径、随机 id、数字（unwedge S2 口径）。
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function idleV2ResultFingerprint(text) {
+    return idleV2NormalizeVolatile(text).slice(0, 200);
+}
+
+/**
+ * 报错签名（unwedge S3 口径）：**只认传入的 isError 标志**，把已确认失败的错误正文归一化。
+ *
+ * ★★ 不再看正文里的 `[exit code: 1-9]`、error、错误、失败、拒绝、denied 等字样：
+ *   那些字样不是「这次调用失败」的证据（普通输出、读到的日志、退出码非 0 的正常命令
+ *   都可能带着它们）⇒ 只认宿主明确报告的 `isError === true`，其余一律返回空串。
+ * ★ 输入是调用方按确定性位置口径取出的**报错正文**（见 src/activity.js 的 toolErrorTextOf），
+ *   本函数不猜哪行像报错、也不做固定长度截断：整条归一化（时间→<time>、UUID→<uuid>、
+ *   地址→<addr>、临时路径→<tmp>、数字→#）后整条返回，供层3「同一动作→同一报错」
+ *   与轮次控制比较「同一个错」。空 / 取不到正文 ⇒ 空串（调用方按未知兜底）。
  *
  * @param {{text?: string, isError?: boolean}} result
- * @returns {string} 空串 = 这一条不是报错。
+ * @returns {string} 空串 = 这一条没有宿主明确报告失败（或没有错误正文）。
  */
 export function idleV2ErrorSignature(result) {
-    const text = String(result?.text ?? '');
-    const head = text.slice(0, 400);
-    const isError = result?.isError === true
-        || /\[exit code: [1-9]|error|错误|失败|拒绝|not allowed|denied|unknown tool|未知工具/i.test(head);
-    if (!isError) return '';
-    const line = text.split('\n').find((l) => /\[exit code: [1-9]|error|错误|失败|拒绝|not allowed|denied|unknown tool|未知工具/i.test(l));
-    return String(line ?? head).replace(/\d+/g, '#').trim().slice(0, 100);
+    if (result?.isError !== true) return '';
+    const text = String(result?.text ?? '').trim();
+    if (text === '') return '';
+    return idleV2NormalizeVolatile(text);
 }
 
 /**
@@ -300,7 +319,15 @@ export function idleV2WritePaths(round) {
 }
 
 /**
- * 这次写入**真的落盘**了吗？（被守卫拒绝 / 非零退出 ⇒ 没落盘，不算推进。）
+ * 这次写入**真的落盘**了吗？（只认宿主明确报告这次调用失败 ⇒ 没落盘，不算推进。）
+ *
+ * ★★ 只认传入的 `isError === true`；不再看正文里的 `[exit code: 1-9]` 或
+ *   拒绝/被拦/not allowed/denied/守卫 等字样 —— 退出码非 0 或正文里出现这些词
+ *   都不再单独判定「没落盘」，写入是否成功与其它工具调用同一把尺。
+ * ★★ 已确认接受的已知代价：**退出码非 0 的写也算落盘（本口径的已知代价）** —— 宿主对
+ *   非 0 退出但正常返回的命令报 `isError: false`，这正是「退出码不决定失败」的同一口径；
+ *   代价是包着写命令的失败（如命令中途报错）会多算一次推进，削弱层4 燃烧率信号。
+ *   真正反复跑同一条命令的原地循环由轮次控制的循环检测负责（阈值/判据不在本模块）。
  *
  * @param {{callId?: string}} write
  * @param {Array<{callId?: string, text?: string, isError?: boolean}>} results
@@ -312,11 +339,7 @@ export function idleV2WriteLanded(write, results = []) {
     const list = Array.isArray(results) ? results : [];
     const hit = list.find((r) => String(r?.callId ?? '') === callId);
     if (!hit) return true;
-    if (hit?.isError === true) return false;
-    const text = String(hit?.text ?? '');
-    if (/\[exit code: [1-9]/.test(text.slice(0, 400))) return false;
-    if (/拒绝|被拦|not allowed|denied|未获准|守卫/i.test(text.slice(0, 400))) return false;
-    return true;
+    return hit?.isError !== true;
 }
 
 /**

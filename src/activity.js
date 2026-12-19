@@ -39,7 +39,7 @@
  *   · 纯函数：{@link fingerprintText} / {@link stableResultFingerprint} /
  *             {@link stableErrorSignature} / {@link stripPunctuation} / {@link isInjectedText} /
  *             {@link hasNoActionDeclaration} / {@link toolNameOf} / {@link toolArgsOf} /
- *             {@link resultTextOf} / {@link isErrorResult} / {@link sessionIdOfPayload} /
+ *             {@link resultTextOf} / {@link toolErrorTextOf} / {@link isErrorResult} / {@link sessionIdOfPayload} /
  *             {@link turnIdOfPayload} / {@link isWriteTool} / {@link isTeamDispatchTool} /
  *             {@link isQuestionTool} / {@link userMessagesOf} / {@link assistantTextOf} /
  *             {@link latestUserTextOf} / {@link messageTextOf} / {@link sessionIdOfSession}
@@ -227,24 +227,32 @@ export function stableResultFingerprint(text) {
 }
 
 /**
- * 失败结果 → **稳定**报错签名（**报错消息**的稳定指纹）。
+ * 已确认失败的报错正文 → **稳定**报错签名（**报错消息**的稳定指纹）。
  *
  * ★ 口径与参照方 **OpenHands Stuck Detector** 对齐：**报错 = 错误消息**。
  *   （工具名不进签名 —— 配对键里已经有「动作」（含工具名），
  *     所以两个工具的同一句报错**不会**被算成同一个报错。）
- * ★ 取**第一条像报错的行**（`[exit code: N]` / error / 错误 / 失败 / 拒绝 …），
- *   没有就取开头那段；再走一遍全套归一化（数字→#、时间→<time>、临时路径→<tmp> …）
- *   —— 报错行里带临时路径/时间戳很常见，不归一化照样会打散指纹。
- *   ★ 顺序不能反：先取首行、再全套归一化（先归一化会把 `[exit code: 7]` 变成
- *     `[exit code: #]`，内核的「像报错的行」就再也认不出来了）。
+ * ★★★ 只用于「同一个错」的比较，**不承担「算不算失败」的分类**：
+ *   是否失败由调用方按唯一口径（宿主明确报告这次调用失败）判定；
+ *   本函数拿到的是**已确认失败**的报错正文（由 {@link toolErrorTextOf} 按确定性位置口径取出，
+ *   不是 content+value 的拼接串），`isError: true` 只是把「请归一化这条已确认的错误正文」
+ *   告诉归一化函数，绝不再看正文里有没有报错字样或退出码，也**不按关键词挑行**。
+ * ★ 归一化覆盖时间、UUID、地址、临时路径、数字（含耗时）等易变内容，且**不固定截断**：
+ *   整条归一化后再哈希（前 100 字符相同、后面不同的两个错必须得到不同签名）。
  *   ★ **只留指纹**：归一化后的文本算完即扔，不落盘、不喂回内核。
+ * ★ 空 / 取不到报错正文 ⇒ 返回空串（不产生共用签名 `e-0-0`）：调用方按「未知」兜底 ——
+ *   轮次控制（src/interrupt.js 的 record）遇到 errorText 为空断链不累计；空转层3 按
+ *   idleV2ActionPairs 的 `sig === ''` 跳过。
  *
- * @param {unknown} text 结果原文（只在内存里活这一瞬间）。
- * @returns {string} 稳定报错签名（形如 `e-1a2b3c-42`）。
+ * @param {unknown} text 已确认失败工具的报错正文（只在内存里活这一瞬间）。
+ * @returns {string} 稳定报错签名（形如 `e-1a2b3c-42`）；空正文返回空串。
  */
 export function stableErrorSignature(text) {
-    const line = idleV2ErrorSignature({ text, isError: true });
-    return fingerprintText(idleV2ResultFingerprint(line), 'e');
+    // ★ 调用方给的是已确认失败的报错正文；这里再统一去掉一层 `Error:` 信封并 trim，
+    //   只含信封 / 空白 ⇒ 空正文 ⇒ 不产生签名（返回空串）。
+    const normalized = idleV2ErrorSignature({ text: stripErrorEnvelope(text), isError: true });
+    if (normalized === '') return '';
+    return fingerprintText(normalized, 'e');
 }
 
 /**
@@ -338,7 +346,8 @@ export function toolArgsOf(execution) {
  *
  * ★ 为什么连 `value` 一起算：有的工具成功时 `content` 是空的、只有 `value`；
  *   只看 content 会把「两次不同的结果」看成同一个。
- * ★ 只用来算指纹，**原文不留存**。
+ * ★ 只用来算**结果（观察）指纹**，**原文不留存**；报错签名不用这里的 content+value 拼接串，
+ *   改用 {@link toolErrorTextOf} 按确定性位置口径取报错正文。
  *
  * @param {any} result 宿主给的结果（`{content, isError, meta?, value}`）。
  * @returns {string} 文本；取不到返回空串。
@@ -377,96 +386,130 @@ export function resultTextOf(result) {
 }
 
 /**
- * 从宿主结果里取**命令退出码**（取不到就是 null）。
+ * 从 `error` 载荷里按**固定字段位置**取报错正文（message → error → reason → detail → details → text → content）。
  *
- * ★★★ t102：口径与老打断层 `src/index.js` 的 `interruptResultExitCodeOf`
- *   **同一把尺**（结构化字段优先，文本标记兜底）：
- *   ① `meta.opsShell.exitCode` —— 宿主写出来的数字，最准；
- *   ② `value.exitCode` —— **只认确实是命令结果的那一份**
- *      （stdout/stderr 是带 `text` 的流对象；本仓 goal_* 工具的拒绝载荷里
- *      stdout/stderr 是**字符串**，靠这个分开 —— 否则会把「证据命令的退出码」
- *      当成「这次调用失败」）；
- *   ③ 渲染文本里的 `[ exit code: N]` 标记 —— 兜底，**取最后一个**
- *      （宿主把自己的标记拼在输出最后；命令自己的输出里也可能出现同样的字样）。
+ * ★ 只看结构字段，不看正文关键词、不做关键词挑行；取不到就是空串。
+ *
+ * @param {any} error 结果里的 `error` 字段（或嵌套错误值）。
+ * @param {number} [depth] 递归深度上限。
+ * @returns {string} 报错正文；取不到返回空串。
+ */
+function errorPayloadTextOf(error, depth = 0) {
+    if (depth > 4) return '';
+    if (typeof error === 'string') return error.trim();
+    if (error === null || error === undefined) return '';
+    if (Array.isArray(error)) {
+        return error.map((item) => errorPayloadTextOf(item, depth + 1)).filter((part) => part !== '').join(' ').trim();
+    }
+    if (typeof error !== 'object') return '';
+    for (const key of ['message', 'error', 'reason', 'detail', 'details', 'text', 'content']) {
+        const found = errorPayloadTextOf(error[key], depth + 1);
+        if (found !== '') return found;
+    }
+    return '';
+}
+
+/**
+ * 从可见结果（`content` / `meta`）里按固定形状取人看的正文：
+ * 字符串原样；数组按位置拼接；对象按固定字段顺序（message → error → reason → text → detail → details → content）；
+ * 都不是再退 JSON 文本。**不读 `value`**（`value` 里的 stdout/exitCode 不是报错正文）。
+ *
+ * @param {any} value `content` 或 `meta`。
+ * @param {number} [depth] 递归深度上限。
+ * @returns {string} 可见正文；取不到返回空串。
+ */
+function visibleErrorTextOf(value, depth = 0) {
+    if (depth > 4) return '';
+    if (typeof value === 'string') return value.trim();
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (Array.isArray(value)) {
+        return value.map((item) => visibleErrorTextOf(item, depth + 1)).filter((part) => part !== '').join(' ').trim();
+    }
+    if (value === null || value === undefined || typeof value !== 'object') return '';
+    let sawKnownField = false;
+    for (const key of ['message', 'error', 'reason', 'text', 'detail', 'details', 'content']) {
+        if (Object.prototype.hasOwnProperty.call(value, key)) sawKnownField = true;
+        const found = visibleErrorTextOf(value[key], depth + 1);
+        if (found !== '') return found;
+    }
+    // ★ 带已知文本字段的对象（如 content 文本块 `{type:'text', text:''}`）若字段全为空 ⇒
+    //   可见正文就是空串，**不许**退到 JSON.stringify 把元数据（type/text 字段名）当成报错正文
+    //   —— 否则空白文本块会得到同一个非空签名 `{"type":"text","text":""}`，违背「空正文不产生签名」。
+    if (sawKnownField) return '';
+    // ★ 内容块（带 type）但没有可用文本 ⇒ 同样按空正文处理，不倒出块元数据。
+    if (typeof value.type === 'string') return '';
+    if (Object.keys(value).length === 0) return '';
+    try {
+        return JSON.stringify(value);
+    } catch {
+     // degrade: 循环引用等序列化失败 ⇒ 这一格按空串继续（降级）
+        return '';
+    }
+}
+
+/** 去掉宿主包在失败原因外面的 `Error:` 信封（只剥开头一层）。 */
+function stripErrorEnvelope(text) {
+    return String(text ?? '').replace(/^\s*error\s*[:：]\s*/i, '').trim();
+}
+
+/**
+ * 取一次**已确认失败**的工具调用的**报错正文**（给 {@link stableErrorSignature} 作签名输入）。
+ *
+ * ★ 确定性位置口径（**不按关键词挑「哪行像报错」**，也不拼 `result.value` 的 JSON）：
+ *   ① `result.error` 的结构化载荷——按固定字段顺序取 message 等（Error 实例的 message 同样可读）；
+ *   ② 取不到再取 `result.content` 的可见文本（去掉 `Error:` 信封）；
+ *   ③ 再取不到取 `result.meta` 的可见文本（同样去信封）。
+ *   空 / 只取到信封（如 `Error: `）⇒ 空串：调用方不产生签名（见 applyToolResult 的空正文处理）。
+ * ★ 与 `src/index.js` 的 `interruptResultErrorText` 目标一致：都只取可见报错消息
+ *   （content/meta 或 error 载荷），不再混入 value JSON。后续收敛到本函数时两边同一份。
  *
  * @param {any} result 宿主给的工具结果。
- * @returns {number|null} 退出码；取不到就是 null。
+ * @returns {string} 报错正文；空 / 取不到返回空串。
  */
-export function resultExitCodeOf(result) {
-    if (result === null || typeof result !== 'object') return null;
-    // ① dsh-ops 的 shell 事实命名空间。
-    const meta = result.meta;
-    if (meta !== null && typeof meta === 'object' && !Array.isArray(meta)) {
-        const shell = meta.opsShell;
-        if (shell !== null && typeof shell === 'object' && !Array.isArray(shell)) {
-            if (typeof shell.exitCode === 'number' && Number.isFinite(shell.exitCode)) return shell.exitCode;
-        }
-    }
-    // ② 工具规范返回值顶层 —— 只认确实是命令结果的那一份。
-    const value = result.value;
-    if (value !== null && typeof value === 'object' && !Array.isArray(value) && resultValueIsCommand(value)) {
-        if (typeof value.exitCode === 'number' && Number.isFinite(value.exitCode)) return value.exitCode;
-    }
-    // ③ 兜底：渲染文本里的 `[ exit code: N]` 标记（取最后一个）。
-    return resultTextExitCodeOf(result);
+export function toolErrorTextOf(result) {
+    if (result === null || typeof result !== 'object') return '';
+    const fromError = stripErrorEnvelope(errorPayloadTextOf(result.error));
+    if (fromError !== '') return fromError;
+    const visible = stripErrorEnvelope(visibleErrorTextOf(result.content));
+    if (visible !== '') return visible;
+    return stripErrorEnvelope(visibleErrorTextOf(result.meta));
 }
 
 /**
- * 这个返回值是不是**命令结果**（宿主跑过一条命令的那种）。
+ * 旧格式兼容：`isError` 缺失时，结果里的 `error` 字段算不算一次失败。
  *
- * ★ 判据：stdout / stderr 是**流对象** `{text, truncated, ...}`。
- *   本仓 goal_* 工具的拒绝载荷里 stdout/stderr 是**字符串** —— 靠这个分开，
- *   免得把「证据命令的退出码」当成「这次调用失败」。
+ * ★ 只认**非空有效**的 error 对象 / 非空字符串：
+ *   · 空白字符串、`false`、`0`、`null`、`undefined`、空数组/空对象 ⇒ **不算失败**；
+ *   · `Error` 实例，或至少带一个非空字段的普通对象、非空字符串 ⇒ 算失败。
+ * ★ 不谈退出码：`meta.opsShell.exitCode` / `value.exitCode` / 正文里的
+ *   `[exit code: N]` 标记都**不再参与**失败判定（退出码归退出码，失败只看宿主报告）。
  *
- * @param {any} value 工具的规范返回值。
- * @returns {boolean} 是命令结果就是 true。
+ * @param {any} error 结果里的 `error` 字段。
+ * @param {number} depth 递归深度（防循环引用）。
+ * @returns {boolean} 是有效错误内容返回 true。
  */
-function resultValueIsCommand(value) {
-    const isStream = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && typeof v.text === 'string';
-    return isStream(value.stdout) || isStream(value.stderr);
+function legacyErrorFieldIsFailure(error, depth = 0) {
+    if (depth > 4) return false;
+    if (typeof error === 'string') return error.trim() !== '';
+    if (error === null || error === undefined) return false;
+    if (typeof error !== 'object') return false;
+    if (error instanceof Error) return true;
+    if (Array.isArray(error)) return error.some((item) => legacyErrorFieldIsFailure(item, depth + 1));
+    return Object.keys(error).some((key) => legacyErrorFieldIsFailure(error[key], depth + 1));
 }
 
 /**
- * 从渲染文本里找**最后一个** `[ exit code: N]` 标记（宿主拼在输出最后）。
+ * 这次工具调用**失败**没有 —— **全仓唯一定义：只认宿主明确报告这次调用失败**。
  *
- * ★ 为什么取**最后一个**而不是「有没有」：命令自己的输出里可能也出现同样的字样
- *   （比如 `cat` 了一份日志），而宿主自己的标记一定排在最后 ⇒ 最后一个才是真实退出码。
- *
- * @param {any} result 宿主给的工具结果。
- * @returns {number|null} 退出码；没有标记就是 null。
- */
-function resultTextExitCodeOf(result) {
-    const text = resultTextOf(result);
-    if (typeof text !== 'string' || text === '') return null;
-    // 先用一次廉价的子串判断挡掉绝大多数（结果可能有几 MB）。
-    if (!text.includes('exit code:')) return null;
-    const matches = [...text.matchAll(/^\s*\[\s*exit code:\s*(-?\d+)\]/gm)];
-    if (matches.length === 0) {
-        // ★ 标记不在行首（宿主有时把它写成 `<error>exit code: 9</error>` 这种内联形状）——
-        //   再按「内联」找一次，**取最后一个**。
-        const inline = [...text.matchAll(/\[\s*exit code:\s*(-?\d+)\s*\]/g)];
-        if (inline.length === 0) return null;
-        return Number(inline[inline.length - 1][1]);
-    }
-    return Number(matches[matches.length - 1][1]);
-}
-
-/**
- * 这次工具调用**失败**没有。
- *
- * ★★★ t102：口径改为与老打断层 `interruptResultIsError` **同一把尺**：
- *   · `isError === true` ⇒ 失败（老口径，原样）；
- *   · `isError === false` 且**退出码非 0** ⇒ 失败（**新增**这一路）；
- *   · `isError` 缺失 ⇒ 有 `error` 字段就算失败（老口径），否则看退出码。
- *   ★ **为什么必须补这一路**（真机症状）：dsh-ops 的契约是
- *   「**退出码非 0 照样算调用成功**，只把退出码报告出来」
- *   （`lib/shells/tool.js`：`A non-zero exit is reported rather than raised`）
- *   ⇒ 只看 `isError` 的话，**命令类工具的失败在插件眼里永远是成功**：
- *     failed=false ⇒ `errorSignature` 空 ⇒ 判定内核**看不到报错**
- *     ⇒ 层3「同一动作→同一报错反复」永远凑不齐（真机实测：模型连跑同一失败命令，层3 不命中）。
- *   ★ **成功命令不误判**：退出码 0 / 没有退出码 ⇒ 仍然算成功。
- *   ★ 为什么**不 import** 老打断层那个函数：`src/index.js` import 本文件
- *     （本文件是它的下游）⇒ 反向 import 会成环；两处口径**逐条对齐**写在注释里。
+ * ★ `isError === true` ⇒ 失败；`isError === false` ⇒ 成功（显式的成功结论，不再被退出码推翻）。
+ * ★ `isError` 缺失 ⇒ 兼容旧格式：`error` 字段是**非空有效**的错误对象或非空字符串才算失败
+ *   （空白字符串、false、0、null、undefined 不算，见 {@link legacyErrorFieldIsFailure}）。
+ * ★★ 退出码非 0（`meta.opsShell.exitCode` / `value.exitCode` / 正文里的 `[exit code: N]`）
+ *   **绝不再**让 ok=false：dsh-ops 的契约是「退出码非 0 照样算调用成功，只把退出码报告出来」
+ *   ⇒ 命令正常跑完并返回了结果就是成功、有进展；真正的原地循环由轮次控制的循环检测负责。
+ * ★ 共享去向：本函数是「宿主明确报告失败」的唯一判定导出；`src/index.js` 的
+ *   `interruptResultIsError` 与 `src/debts.js` 的失败分类后续应收敛为复用本导出
+ *   （本轮只做 B 的 repair，不跨文件改 index/debts 的文案与判定）。
  *
  * @param {any} result 宿主给的结果。
  * @returns {boolean} 失败返回 true。
@@ -474,16 +517,8 @@ function resultTextExitCodeOf(result) {
 export function isErrorResult(result) {
     if (result === null || typeof result !== 'object') return false;
     if (result.isError === true) return true;
-    if (typeof result.isError === 'boolean') {
-        // isError === false：宿主层说这次调用成功 —— 但命令的「退出码非 0」
-        // 在宿主层**不算失败**，这一路在这里补上。
-        const code = resultExitCodeOf(result);
-        return code !== null && code !== 0;
-    }
-    // isError 缺失：老口径（带 error 字段就算失败）+ 退出码这一路。
-    if (result.error !== undefined && result.error !== null) return true;
-    const code = resultExitCodeOf(result);
-    return code !== null && code !== 0;
+    if (typeof result.isError === 'boolean') return false;
+    return legacyErrorFieldIsFailure(result.error);
 }
 
 /**
@@ -787,13 +822,20 @@ export function applyToolStart(turn, { tool = '', args = null, at = 0 } = {}) {
  * 记一次**工具调用的结果**（`tools/result`）。
  *
  * ★ 归一出来的字段：
- *   · `ok` —— 成功与否（`isError === true` **或退出码非 0** ⇒ 失败；
- *     失败也算「调过了」，但**不构成「处理了」**（施工总纲 §7.2 只认「成功的工具结果」）。
+ *   · `ok` —— 成功与否（**只认宿主明确报告调用失败**：`isError === true`，或 `isError` 缺失时
+ *     旧格式里的非空有效 `error` 字段；退出码非 0 / 正文里的退出码字样**不算失败**。
+ *     失败也算「调过了」，但**不构成「处理了」**（施工总纲 §7.2 只认「成功的工具结果」））。
  *   · `resultFingerprint` —— 结果文本的**稳定**指纹（**归一化之后**再哈希，见
  *     {@link stableResultFingerprint}：耗时/临时路径/时间戳这类运行期信息不许打散指纹）。
+ *     例外：失败但取不到报错正文（未知错误）时置空，避免接线层拿结果指纹当报错签名
+ *     喂进空转层3（见下方实现注释）。
  *   · `errorSignature` —— 失败时的**稳定报错签名**（**报错消息**的稳定指纹，形如
  *     `e-xxxx-12`；见 {@link stableErrorSignature}）；成功时为空串。
- *     成功时是空串。
+ *     签名输入是 {@link toolErrorTextOf} 取出的**已经确认失败那条的报错正文**
+ *     （不属于 `resultTextOf` 的 content+value 拼接串）。
+ *     **失败但正文为空 ⇒ 也是空串**（不产出共用 `e-0-0`）：由调用方按「未知」兜底 ——
+ *     轮次控制 `src/interrupt.js` 的 record 遇到 errorText 为空断旧链、不累计；
+ *     空转层3 的 idleV2ActionPairs 遇到空签名跳过，不参与「同一个错」比较。
  *   · `wrote` / `dispatched` —— 由工具名推出（写类 / 派活类）。
  *
  * @param {object} turn 回合活动对象（**就地改**）。
@@ -804,10 +846,8 @@ export function applyToolResult(turn, { tool = '', args = null, isError = false,
     if (!turn || typeof turn !== 'object') return turn;
     const name = String(tool ?? '').trim();
     if (name === '') return turn;
-    // ★★★ t102：失败判定与老打断层**同一把尺** ——
-    //   调用方给的 `isError` 标志 **或** 结果里「退出码非 0」都算失败。
-    //   （以前只认传进来的 `isError` ⇒ 宿主把非零退出码报成 isError:false 时，
-    //    失败在插件眼里永远是成功 ⇒ 判定内核看不到报错 ⇒ 层3 永远凑不齐。）
+    // ★ 失败只认宿主明确报告：调用方给的 `isError === true`，或结果里宿主的 isError/error 字段
+    //   （统一走 isErrorResult）。退出码非 0、正文里的 `[exit code: N]`/报错字样都不算失败。
     const failed = isError === true || isErrorResult(result);
     const text = resultTextOf(result);
     const argsFingerprint = fingerprintText(safeArgsText(args), 'a');
@@ -831,7 +871,20 @@ export function applyToolResult(turn, { tool = '', args = null, isError = false,
     //   以前这里直接哈希原文 ⇒ 同一条失败命令跑四次得到四个不同指纹
     //   ⇒ 层3 的「同一动作→同一观察/同一报错反复」真机上永远凑不齐（t87 实测）。
     entry.resultFingerprint = stableResultFingerprint(text);
-    entry.errorSignature = failed ? stableErrorSignature(text) : '';
+    // ★ 报错签名**不再**用 resultTextOf 的 content+value 拼接串：只取这条已确认失败的报错正文
+    //   （toolErrorTextOf 的确定性位置口径）；正文为空时 stableErrorSignature 返回空串，
+    //   由调用方（轮次控制 record / 空转层3）按「未知」兜底，不参与同一个错比较。
+    entry.errorSignature = failed ? stableErrorSignature(toolErrorTextOf(result)) : '';
+    if (failed && entry.errorSignature === '') {
+        // ★★ 失败但取不到报错正文（未知）⇒ 明确不参与「同一个错」比较：
+        //   报错签名为空之外，结果指纹也置空 —— 接线层（src/detect-runtime.js 的
+        //   `tool.errorSignature || tool.resultFingerprint || ''`）在失败时会把结果指纹兜底喂给
+        //   空转层3 当「报错签名」，若这里仍留结果指纹，空正文失败又会共用一个 token 被当真实报错
+        //   凑满 3 次。置空后层3 的 idleV2ActionPairs 因 sig 为空跳过；轮次控制 record 见
+        //   errorText 为空断旧链不累计（同一个错的比较由那边兜底）。真实原地循环仍由轮次控制的
+        //   循环检测负责，不靠这里的失败签名。
+        entry.resultFingerprint = '';
+    }
     entry.wrote = isWriteTool(name);
     entry.dispatched = isTeamDispatchTool(name);
     entry.at = Number.isFinite(Number(at)) ? Number(at) : 0;

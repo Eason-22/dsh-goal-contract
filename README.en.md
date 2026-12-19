@@ -2,11 +2,11 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.5.4
+Current version: 0.5.5
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
-Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, fails repeatedly, repeats itself, or gets stuck.
+Set a goal contract for a session — **milestones are the parents, acceptance items are the children** (every acceptance item carries its own judgement: a machine check, a model review, or a decision from you) — write every change into an append-only ledger, use deterministic rules to spot drift (edited a path you forbade, ran a command you forbade, changed the goal without a reason, no progress for a long time), and stop the AI when it goes in circles, the same tool keeps reporting the same error, it repeats itself, or gets stuck.
 
 ★ Since 0.5.0 the plugin gives the AI **4 tools and 14 actions** (`goal_lifecycle` / `goal_milestone` / `goal_note` / `goal_ask`). The old set of tools is gone; existing contracts **migrate automatically** — nothing to fix by hand.
 
@@ -33,15 +33,19 @@ Marking something done requires a **command you can re-run** (or a file location
 
 ### 3. It stops the AI before it goes in circles
 
-The same tool failing again and again, the same call swinging back and forth, long repeated output — all three stuck signals are cut off on the spot: the first two **refuse that one call outright**, the third **stops the round**.
+The same tool reporting the same error again and again, the same call swinging back and forth, long repeated output — all three stuck signals are cut off on the spot: the first two **refuse that one call outright**, the third **stops the round**.
 
-Loops and consecutive tool failures are **hard blocks**: they really stop you — you can't get through without changing the approach (one block resets the counter; it is not a permanent ban).
+Loops and the same tool reporting the same error are **hard blocks**: they really stop you — you can't get through without changing the approach (one block resets the counter; it is not a permanent ban). The detector counts only **real execution failures the host explicitly reports**, and accumulates them as "within one session, the same tool reporting **the same normalized error** consecutively": different timestamps, temp paths, durations or request numbers still count as the same error; once the count reaches the threshold (default **6**, adjustable from **3 to 10** on the settings page), the next call to that tool is blocked and the round is stopped. A different error breaks the chain and starts again at 1; one success resets the count; an unknown failure with no error text neither continues the chain nor accumulates; different tools are counted separately; rejected or blocked receipts are not failures and never feed the streak. **A non-zero command exit code is only a command result, not a tool failure**: when the host reports `isError: false` (even if the output contains `[exit code: 1]`) the call is not a failure, does not count as idling, and still counts as progress; only `isError: true` (or a non-empty, meaningful legacy `error` field) is a real failure. The block reason states "the same tool reported the same error N times in a row", and the anomaly notice carries the same meaning with the real count and the tool name (「同一个工具连续报同一个错被拦截：连续 N 次（工具「…」）」), where N is the real consecutive count. The row's switch, default threshold and allowed range on the settings page are unchanged; turning it off stops blocking on tool failures.
 
 Several rounds on the same problem with no progress: it stops and reports the way you configured, or researches first and then reports. Running out of rounds is only a **soft hint** — one reminder, no block.
 
 There is one more gate, and it watches something different from tool calls: an **idle guard** that asks "does this goal still have work you can do yourself?". It judges idleness from **four deterministic layers** — waiting (a subagent is still running), terminal (everything is done — that is wrapping up, not idleness), evidence-based repetition (the same action over and over, the same error over and over, talking to yourself, ping-ponging between two actions) and a multi-window burn rate (too many rounds with no progress). It also watches the **message lifecycle**: if your message was not handled this round, you get one reminder. When the guard judges "idle" it **parks the goal** until you come back, instead of burning tokens for nothing.
 
 ★ The guard is **four deterministic layers** (cheapest first, the first hit wins, **no model, no guessing**): layer 1 **waiting** (only the host's own "a subagent is still running" signal), layer 2 **terminal** (every milestone is done — that is "wrapping up", **not** idleness), layer 3 **evidence-based repetition** (same action → same observation 4 times / same action → same error 3 times / 3 rounds of talking to yourself / 6 switches between two actions), layer 4 **multi-window burn rate** (the share of no-progress rounds in the long window is over the threshold **and** the most recent round still shows no progress). On top of that there is a **message lifecycle** check: if the user's message was **not handled** this round (not answered, no successful tool, no question asked), one reminder is produced.
+
+★ **A running subagent means the main session is waiting — no hint and no idleness verdict**: only the tree-root main session adopts this source; as long as a subagent under it is still running, the session stays in waiting (no time window and no waiting budget) with action `continue` — no hint, no escalation and no stopping the goal. This waiting state covers **both paths**: a normal turn end (the host sent the turn-ending event) and the interrupted turn backfilled when the next user message arrives. Both paths use the **same source, the same read rules and the same timeout**; the running-subagent count is read lazily only when a backfill will actually happen, so an ordinary `agent/pre-step` with nothing to backfill makes no extra query. If the read cannot be obtained, times out or throws, it stays fail-open and never fakes waiting; when the running count really is 0, the later layers decide as usual. Waiting only keeps the idle verdict from false alarms — other legitimate reminders for the same backfilled turn, such as the unhandled-message reminder, are still delivered.
+
+★ The idle guard uses the **same failure definition** as tool failures: a command with a non-zero exit code that the host reports as successful, or a read-only log / ordinary output that merely contains `[exit code: 1]`, no longer makes the collector mark the call as failed, give it an error signature, or count the round as "no progress"; layer 3's "same action → same error 3 times" only sees real host-reported failures. The four layers' criteria, thresholds and hint policy are unchanged: truly repeated host failures are still seen by layer 3, and repeated calls with the same arguments and the same result are still blocked by round control's loop detector (default threshold 3).
 
 ★ The settings page says "in round 2 there is always a fixed prompt that asks you to post an ask card" — that is a **short form**: it is delivered on the **2nd consecutive idle round** (with the default level that is the 4th round, riding along with the 2nd normal hint in one single injection).
 
@@ -437,7 +441,7 @@ You can check it on a real machine: after creating or changing a goal, the `maxG
 
 ### The "Idle intercept" row on the panel
 
-In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Consecutive tool failures" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it; in round 2 there is always a fixed prompt that asks the model to post an ask card).
+In the "Round control" card on the "Settings" page, the "Hard interrupt" group has a **fourth row**, "Idle intercept" — same row layout as "Same tool reporting the same error" / "Loop detection" / "Repeated text", under the same master switch. Its own one-line note reads 「拦截越早越省 token 但越容易误拦，越晚越少误拦但空转多烧 token，需权衡。第二轮会固定有一个发 ask 卡的提示。」 (intercepting earlier saves tokens but blocks too easily; intercepting later blocks less wrongly but idling burns more tokens — you have to weigh it; in round 2 there is always a fixed prompt that asks the model to post an ask card).
 
 - **Checkbox**: the idle intercept's **own switch**, on by default. **Unchecking it stops even the hints** (not just the block) — it is a separate thing from the `idle.stop` config option (that one only turns off the block and keeps the hints).
 - **Dropdown on the right**: four round-based levels — "**Hint on round 3, block on round 4**", "**Hint on rounds 3/4, block on round 5**" (default), "Hint on rounds 4/5, block on round 6", "Hint every round from round 3, never block". The level changes only the **rhythm**, not the verdict (the verdict comes from the four deterministic layers).
@@ -445,7 +449,7 @@ In the "Round control" card on the "Settings" page, the "Hard interrupt" group h
 
 ### Forced interrupt: the main agent interrupted shows a red bar, a sub-agent interrupted only tells the main agent
 
-When one of the four detectors in the "Hard interrupt" group fires (Consecutive tool failures / Loop detection / Repeated text / Idle intercept), **who** was interrupted decides what you see in the interface:
+When one of the four detectors in the "Hard interrupt" group fires (Same tool reporting the same error / Loop detection / Repeated text / Idle intercept), **who** was interrupted decides what you see in the interface:
 
 - **The main agent is interrupted** → the **persistent red bar** appears above the input box (it does not close on its own; you press 「知道了」 (Got it) to close it). As of this release, **the idle intercept also lands in that red bar**, and the same entry appears in the panel's 「异常提醒」 (anomaly notices) group.
 - **A sub-agent is interrupted** → it **does not pop up in your front end**; the main agent is told to deal with it, and on its next turn it receives which sub-agent was interrupted and why. Nothing extra appears in your interface.
@@ -613,13 +617,13 @@ It is **not** the online accuracy — real evidence is far messier than these 12
 
 These are the things it can't do — better to say them up front than to find out later.
 
-**It is not a security boundary. Three things can really stop you: loop detection, consecutive tool failures, and the drift guard (forbidden paths / commands). On top of that, "stuck detection" forces the model to stop and report or go research, and the "idle guard" parks the goal until you are back; everything else is "stop for one round" or "just a reminder".**
+**It is not a security boundary. Three things can really stop you: loop detection, the same tool repeatedly reporting the same error, and the drift guard (forbidden paths / commands). On top of that, "stuck detection" forces the model to stop and report or go research, and the "idle guard" parks the goal until you are back; everything else is "stop for one round" or "just a reminder".**
 
 | Mechanism | Default threshold | Hardness | What happens after it fires |
 |---|---|---|---|
 | Loop detection | 3 | **Truly hard** | Refuses that one call outright; changing the approach gets you through (it is not a permanent ban) |
 | Stuck detection | 2 | Injects an instruction | It injects a mandatory instruction (stop and report / go research / research then report) + files a debt; it does **not** refuse tool calls |
-| Consecutive tool failures | 6 | **Truly hard** | Refuses that one call outright; changing the approach gets you through |
+| Same tool reporting the same error | 6 | **Truly hard** | Refuses that one call outright; changing the approach gets you through |
 | Repeated text | 30 | Stops one round | Same |
 | Round soft hint | 3 | **Purely soft** | Reminds only, doesn't block |
 | Drift guard (forbidden paths / commands) | No threshold | Hard refusal | The call is refused outright |

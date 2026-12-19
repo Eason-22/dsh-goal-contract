@@ -1,0 +1,97 @@
+# 宿主侧加载证明（t8 验证）
+
+## 1. 隔离环境
+- 隔离 DSH_HOME: C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t8\home（**不是**用户的 ~/.dsh；用户的桌面宿主 / 其它会话不受影响）
+- 隔离 profile: C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t8\home\profiles\verify-t8（修复后）与 C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t8\home\profiles\verify-t8-base（修复前基线）
+
+## 2. profile 里插件链接解析到哪（node_modules/dsh-goal-contract 是 junction）
+- verify-t8: link=C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t8\home\profiles\verify-t8\node_modules\dsh-goal-contract
+    realpath = C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract\.agents\worktrees\dsh-70bf661c-ccea
+    等于预期目录 = true
+- verify-t8-base: link=C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t8\home\profiles\verify-t8-base\node_modules\dsh-goal-contract
+    realpath = C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract
+    等于预期目录 = true
+
+## 3. 插件源码哈希对照（修复版 worktree vs 基线主检出）
+- src/index.js
+    worktree(0.5.5) = f924fd0de7d3ec408e856154e7059c673d92fae2eb36cc9c14c2da2c2f8cbfe1
+    main   (0.5.4) = 7508b4a36f674c69474e6d6053a35bc1ed0b0b7ccd55ee156885b7a347651864
+- src/interrupt.js
+    worktree(0.5.5) = fb1404c3641f632e7672d8df4c902ceab5277ceca070373fc683f4d75b259598
+    main   (0.5.4) = 2d9d6d257acb716d6ee8bd4f55726855fd8db51b05642bca7d9f08fa567085a1
+- src/activity.js
+    worktree(0.5.5) = a332989a8b73faf8a3a7abe8372d6eaf3e4adf9bef1c9b4ce435845792c8416b
+    main   (0.5.4) = 7a6d80426f9c810f877336f99a776404021f34de6eda3a6a47760fabeb2e934b
+- src/idle-v2.js
+    worktree(0.5.5) = 19f3100f7a607cd7fb4e91bda9460e1f937c8854927e3788f49a2fa9875b43e6
+    main   (0.5.4) = 1944ff1e360e013a2b2975c4d9ef929f4161e7e066d557bcec52ed78bf61c8ad
+- src/client.js
+    worktree(0.5.5) = 6e463d65fb1bbde3ff13204f829b1931a6df589da03dd895b886d51332ff8f93
+    main   (0.5.4) = c1cd797c16d7bc1c80f8002ddccb07d4fbaf7eea2de3bcb8e67ed73fb349cf52
+- src/debts.js
+    worktree(0.5.5) = 7f1d8db78721e1451d131422132e3095e19cc4121835c56dceb5f6ecae9a0183
+    main   (0.5.4) = b63328c342e0cf617f64d6ebf443d661ded69ad2930f6c03248c158740f4e181
+- package.json
+    worktree(0.5.5) = 0a027008bf8324060c7a9ffdf97bb9bfde7a991fb6a4328b89fbcb52e609a23b
+    main   (0.5.4) = bbefbdfe441af50cfc29eb598868e9309fbf94fa8b1f7d42f362d70ba439ffc0
+
+## 4. 版本
+- worktree package.json version = 0.5.5
+- main     package.json version = 0.5.4
+
+## 5. 宿主进程确实挂载了插件（插件自己写出的运行态证据，DSH_HOME 被重定向到隔离目录）
+- C:\Users\Administrator\Documents\deepseek-harness\default-workspace\.verify-t8\home\storages\dsh-goal-contract\proj-probe.log（33 行，宿主进程 pid/sessionId 由插件自己写）
+    event=register pid=13568 sessionId=
+    event=register-settled pid=13568 sessionId=
+    event=readPendingEntries pid=13568 sessionId=session-cd535437-280b-4d4e-a415-2e4fcbf3efdb
+    event=register pid=8712 sessionId=
+    event=register-settled pid=8712 sessionId=
+    event=readPendingEntries pid=8712 sessionId=session-9007656d-53bf-4942-aa93-be763118e096
+    event=register pid=7864 sessionId=
+    event=register-settled pid=7864 sessionId=
+    event=readPendingEntries pid=7864 sessionId=session-ef9f681e-ba3b-40f9-a44a-54fd7b6abd12
+    event=register pid=7668 sessionId=
+    event=register-settled pid=7668 sessionId=
+    event=readPendingEntries pid=7668 sessionId=session-cc18cbc5-d8c7-4ff5-b2de-17c319442e34
+    event=register pid=9256 sessionId=
+    event=register-settled pid=9256 sessionId=
+    event=readPendingEntries pid=9256 sessionId=session-cdd70c3e-2758-4707-9640-f2d950951c1c
+    event=register pid=5172 sessionId=
+    event=register-settled pid=5172 sessionId=
+    event=readPendingEntries pid=5172 sessionId=session-9457ce27-1380-43c3-a614-9a52a8457b2a
+    event=register pid=4488 sessionId=
+    event=register-settled pid=4488 sessionId=
+    event=readPendingEntries pid=4488 sessionId=session-e53b1fac-c535-4e5a-8a17-20a1ff74298c
+    event=register pid=3500 sessionId=
+    event=register-settled pid=3500 sessionId=
+    event=readPendingEntries pid=3500 sessionId=session-055cf452-0fea-434b-8c9d-7b73feb56764
+    event=register pid=16836 sessionId=
+    event=register-settled pid=16836 sessionId=
+    event=readPendingEntries pid=16836 sessionId=session-1d379018-e22b-4a19-b859-193b5e2b3185
+    event=register pid=4124 sessionId=
+    event=register-settled pid=4124 sessionId=
+    event=readPendingEntries pid=4124 sessionId=session-c149f1ec-1803-4ff3-8560-2927af76ea8c
+    event=register pid=5100 sessionId=
+    event=register-settled pid=5100 sessionId=
+    event=readPendingEntries pid=5100 sessionId=session-281e017d-557d-4521-b600-e15f5c03bb49
+
+## 6. 两个 profile 各跑一次真机会话：插件自己写下的拦截记录（证明两版代码真的不同）
+- session-055cf452-0fea-434b-8c9d-7b73feb56764.jsonl → 拦截记录 无
+- session-1d379018-e22b-4a19-b859-193b5e2b3185.jsonl → 拦截记录 无
+- session-281e017d-557d-4521-b600-e15f5c03bb49.jsonl → 拦截记录 有
+    reason=工具连续失败被拦截：同一个工具连续失败 6 次（工具「pwsh」）。可能是参数传错了，也可能是环境没准备好——先别急着让它重试。这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。
+    evidence=tools/pre-execute（工具连续失败检测）：同一个工具连续失败已达 6 次（配置阈值），工具「pwsh」
+- session-9007656d-53bf-4942-aa93-be763118e096.jsonl → 拦截记录 有
+    reason=工具连续失败被拦截：同一个工具连续失败 6 次（工具「pwsh」）。可能是参数传错了，也可能是环境没准备好——先别急着让它重试。这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。
+    evidence=tools/pre-execute（工具连续失败检测）：同一个工具连续失败已达 6 次（配置阈值），工具「pwsh」
+- session-9457ce27-1380-43c3-a614-9a52a8457b2a.jsonl → 拦截记录 无
+- session-c149f1ec-1803-4ff3-8560-2927af76ea8c.jsonl → 拦截记录 无
+- session-cc18cbc5-d8c7-4ff5-b2de-17c319442e34.jsonl → 拦截记录 有
+    reason=工具连续失败被拦截：同一个工具连续失败 6 次（工具「pwsh」）。可能是参数传错了，也可能是环境没准备好——先别急着让它重试。这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。
+    evidence=tools/pre-execute（工具连续失败检测）：同一个工具连续失败已达 6 次（配置阈值），工具「pwsh」
+- session-cd535437-280b-4d4e-a415-2e4fcbf3efdb.jsonl → 拦截记录 无
+- session-cdd70c3e-2758-4707-9640-f2d950951c1c.jsonl → 拦截记录 无
+- session-e53b1fac-c535-4e5a-8a17-20a1ff74298c.jsonl → 拦截记录 有
+    reason=同一个工具连续报同一个错被拦截：连续 6 次（工具「edit」）。可能是参数传错了，也可能是环境没准备好——先别急着让它重试。这条是纯提醒：不用清账、不挡收尾；想处理可以自行处理。
+    evidence=tools/pre-execute（工具连续失败检测）：同一个工具连续 6 次报同一个错（配置阈值），工具「edit」
+- session-ef9f681e-ba3b-40f9-a44a-54fd7b6abd12.jsonl → 拦截记录 无
