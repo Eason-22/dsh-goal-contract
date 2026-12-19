@@ -1672,10 +1672,13 @@ test('★★ t85：原文摘录**长度有固定上限**（固定长度 240 字�
     const review = await reviewOnce(long);
     // ★ 固定长度：摘录 = 240 字 + 1 个省略号。
     assert.equal(excerptModelText(long).length, REVIEW_RAW_EXCERPT_MAX + 1, '★ 摘录长度必须是固定上限 + 省略号');
-    assert.ok(review.reason.endsWith('…'), '★ 超长必须以省略号结尾');
-    // ★ reason 总长有界（不许把整段原文无界拼进去）。
     assert.ok(
-        review.reason.length <= 400,
+        review.reason.includes(`${'x'.repeat(REVIEW_RAW_EXCERPT_MAX)}…`),
+        '★ 原文摘录超长必须以省略号结尾（2026-12-19 起 reason 末尾还附关键读数）',
+    );
+    // ★ reason 总长有界（不许把整段原文无界拼进去；+关键读数约 80 字）。
+    assert.ok(
+        review.reason.length <= 520,
         `★ reason 长度必须有界（实测 ${review.reason.length} 字，原文 ${long.length} 字）`,
     );
     assert.ok(review.reason.length < long.length, '★ 原文不许整段无界拼进 reason');
@@ -1752,11 +1755,10 @@ test('★★ t85：主+兜底 4 次时的降级文案**逐字**钉死（原因 +
     });
     assert.equal(llm.calls.length, 4);
     assert.equal(review.degraded, true);
-    assert.equal(
+    assert.match(
         review.reason,
-        '验收员主路线与兜底路线都没给出有效结论（最后失败：返回的不是合法 JSON（形状不对：要的是 {verdict:…} 这个对象））'
-        + '，这份证据没有经过有效评审；模型最后返回：不是 JSON',
-        '★ 降级文案逐字钉死',
+        /^验收员主路线与兜底路线都没给出有效结论（最后失败：返回的不是合法 JSON（形状不对：要的是 \{verdict:…\} 这个对象）），这份证据没有经过有效评审；模型最后返回：不是 JSON｜关键读数：路线=兜底路线（f\/fm）；第4次；耗时=\d+ms；maxTokens=2048；finish=\(无 finish 帧\)；思考=0字；正文=7字；原文摘录上限=240字$/u,
+        '★ 降级文案逐字钉死（2026-12-19 起末尾带关键读数）',
     );
 });
 

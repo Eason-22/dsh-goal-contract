@@ -85,8 +85,10 @@ import {
 } from './notes.js';
 // ★★ 2026-12-17：里程碑更新提醒（纯逻辑在 milestone-reminder.js；这里只做接线）。
 import {
+    MILESTONE_FAILED_REMINDER_TEXT,
     MILESTONE_REMINDER_CLASS,
     MILESTONE_REMINDER_STATE_FILE,
+    MILESTONE_REMINDER_TEXT,
     collectPendingMilestoneItems,
     isMilestoneReminderEligible,
     matchPendingMilestones,
@@ -6725,11 +6727,12 @@ function milestoneReminderStatePath(stateDir) {
 }
 
 /**
- * 读里程碑更新提醒状态（文件不存在 / 读写失败 / 损坏 ⇒ 降级为 `{version:1,sessions:{}}`，不抛）。
+ * 读里程碑更新提醒状态（文件不存在 / 读写失败 / 损坏 ⇒ 降级为空状态，不抛）。
+ * 旧 v1 状态可直接读（新字段默认无待发 / 未初始化水位）。
  *
  * @param {string} [stateDir] 状态目录。
  * @param {{logger?: any}} [options]
- * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number}>}}
+ * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number,pendingReminder:{at:number,step:number,turn:number}|null,pendingFailedReminder:boolean,acceptanceFailedWatermark:number}>}}
  */
 function readMilestoneReminderState(stateDir, { logger = console } = {}) {
     try {
@@ -6765,6 +6768,49 @@ function writeMilestoneReminderState(stateDir, state, { logger = console } = {})
         logger?.debug?.(`[dsh-goal-contract] 里程碑更新提醒状态写入失败（不影响本轮）: ${error?.message ?? error}`);
         return false;
     }
+}
+
+/**
+ * 验收相关欠账的 check 前缀：验收员未评审（`reviewer-down:`）与连续补证未过（`milestone-lock:`）。
+ * 其它欠账（temp-doc / 临时文件 / 普通 owed）与验收未过无关，不算「未过事件」。
+ */
+const MILESTONE_FAILED_DEBT_CHECK_PREFIXES = Object.freeze(['reviewer-down:', 'milestone-lock:']);
+
+/**
+ * 这条账本条目是不是「一次验收没通过」：验收被拒（`kind:'reject'` 且带验收载荷 `accept`），
+ * 或验收相关欠账（`kind:'owe'` 且 `debt.check` 是上面两种前缀之一，type=owed）。
+ * 只按条目形状识别，不依赖 tools.js 回调。
+ *
+ * @param {any} entry 账本条目。
+ * @returns {boolean}
+ */
+function isMilestoneAcceptanceFailureEntry(entry) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const kind = String(entry.kind ?? '');
+    if (kind === 'reject') {
+        return Boolean(entry.accept && typeof entry.accept === 'object' && !Array.isArray(entry.accept));
+    }
+    if (kind !== 'owe') return false;
+    const debt = entry.debt && typeof entry.debt === 'object' && !Array.isArray(entry.debt) ? entry.debt : null;
+    if (debt === null) return false;
+    if (String(debt.type ?? '') !== 'owed') return false;
+    const check = String(debt.check ?? '');
+    return MILESTONE_FAILED_DEBT_CHECK_PREFIXES.some((prefix) => check.startsWith(prefix));
+}
+
+/**
+ * 账本里的「验收未过」事件总数（单调水位用）。
+ *
+ * @param {any[]} entries 账本条目。
+ * @returns {number}
+ */
+function countMilestoneAcceptanceFailures(entries) {
+    if (!Array.isArray(entries)) return 0;
+    let count = 0;
+    for (const entry of entries) {
+        if (isMilestoneAcceptanceFailureEntry(entry)) count += 1;
+    }
+    return count;
 }
 
 /** 目标创建提醒的固定审计原因。 */
@@ -6865,13 +6911,11 @@ export function apply(ctx, config = {}) {
   //   ★ 顺带把 stderr 调试开关也定下来（默认关：探针只写文件，不挤宿主 stderr）。
   configureProjProbe({ stateDir: diagnosticDir });
 
-  // ── ★★ 2026-12-17：里程碑更新提醒的运行态 ──────────────────────────────────
+  // ── ★★ 2026-12-17：里程碑更新提醒的运行态（2026-12-19 起待发标记落盘，不再用内存单槽）──
   //   ★ 全部放在 apply 的闭包里（不跨实例共享，避免测试 / 多次挂载串状态）：
   //     · milestoneFinalReply：会话 → 最新一步的用户可见回复正文（{turn, step, texts}）；
-  //     · milestoneReminderCandidates：会话 → 单槽待注入候选（{matches}，新评估覆盖旧的）；
-  //     · milestoneReminderState：状态文件的内存副本（stepSeq / 上次实际注入）。
+  //     · milestoneReminderState：状态文件的内存副本（stepSeq / 上次实际注入 / 待发标记 / 未过水位）。
   const milestoneFinalReply = new Map();
-  const milestoneReminderCandidates = new Map();
   let milestoneReminderState = null;
   const milestoneSessionStateOf = (sessionId) => {
       if (milestoneReminderState === null) {
@@ -6880,7 +6924,15 @@ export function apply(ctx, config = {}) {
       const sessions = milestoneReminderState.sessions;
       let entry = Object.prototype.hasOwnProperty.call(sessions, sessionId) ? sessions[sessionId] : null;
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-          entry = { stepSeq: 0, lastInjectedStep: 0, lastInjectedTurn: 0, lastInjectedAt: 0 };
+          entry = {
+              stepSeq: 0,
+              lastInjectedStep: 0,
+              lastInjectedTurn: 0,
+              lastInjectedAt: 0,
+              pendingReminder: null,
+              pendingFailedReminder: false,
+              acceptanceFailedWatermark: -1,
+          };
           Object.defineProperty(sessions, sessionId, {
               value: entry,
               enumerable: true,
@@ -11527,8 +11579,6 @@ const rememberAction = (sessionId, execution) => {
                 // ★ next() 只调用一次（调用两次 = 宿主这一步跑两遍）。
                 // ★ 用 let：首句引导要往 decision.messages 里追加一条（下面会重新赋值）。
                 let decision = typeof next === 'function' ? await next() : undefined;
-                // ★ 里程碑更新提醒的单槽候选（本步一开始就取走并删除，无论后面结果如何都不补发/不跨步复用）。
-                let milestoneCandidateForStep = null;
                 // ★★★ t31：新检测器 —— ① 用户消息进来（开回合 / 记用户话）；② 本模型步的注入权清零。
                 //   ★ 放在 `next()` **之后**、会话 id 判断**之前**：
                 //     喂给检测器的是**宿主原始事件**（它自己会取会话 id），
@@ -11620,9 +11670,6 @@ const rememberAction = (sessionId, execution) => {
                             // degrade: 步数记录失败只记调试日志，不阻断本轮
                             logger.debug?.(`[${name}] 里程碑更新提醒步数记录失败（不影响这一轮）: ${error?.message ?? error}`);
                         }
-                        // ★ 单槽候选：每个模型步无论结果如何都先取走并删除（冷却中/关开关/空文本/坏 decision 都不排队补发）。
-                        milestoneCandidateForStep = milestoneReminderCandidates.get(sessionId) ?? null;
-                        milestoneReminderCandidates.delete(sessionId);
             // ★ 用 currentTurns 里刚算好的那个值，不要用 rawTurn ——
             //   诊断证明 rawTurn 在这个位置还是 undefined（账本里 turn 字段一直空着）。
             await landActions(sessionId, currentTurns.get(sessionId) ?? 0);
@@ -12378,51 +12425,134 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
-                    // ── ★★ 2026-12-17：里程碑更新提醒（事件触发 → 下一个模型步注入）──────
-                    //   ★ 候选来自上一轮 turn-stopping 的「最终回复明确完成句 × 未勾项线索」匹配；
-                    //     **单槽**：这里无论结果如何都先取走并删除（冷却中直接丢弃、不排队补发）。
-                    //   ★ 冷却判定在注入这一刻：距上次实际注入 ≥24 个模型步 AND ≥4 个 turn。
-                    //   ★ 开关 / 审计走统一出口 injectWithAudit（关掉写 injected:false，不更新冷却）。
+                    // ── ★★ 2026-12-17：里程碑更新提醒与未过提醒（事件触发 → 下一个模型步注入）──────
+                    //   ★ 待发标记落在 milestone-reminder.json：上一轮 turn-stopping 命中「最终回复明确完成句 × 未勾项线索」就置位；
+                    //     每个模型步预检目标仍 active + 有未勾项 + 不在等拍板/待确认完成。没冷却够保留待发；冷却够发一次并清掉；
+                    //     失格清掉（不补发旧提醒）；开关关掉时仍走统一注入出口写 injected:false 审计并清掉。
+                    //   ★ 未过提醒：按账本条目形状识别「验收被拒 reject / 验收相关 owe（reviewer-down: / milestone-lock:）」，
+                    //     用持久水位只对新出现的事件在下一个模型步注入一次；旧账本首见只记水位不补提醒；不受 24 步/4 turn 冷却限制。
+                    //   ★ 两类共用 class 'milestone-reminder' 与同一个设置开关，都走统一出口 injectWithAudit。
                     //   ★ 整块 fail-open：出错只 debug，绝不影响这一轮。
                     try {
-                        const milestonePending = milestoneCandidateForStep;
-                        milestoneCandidateForStep = null;
-                        const milestoneMatches = Array.isArray(milestonePending?.matches)
-                            ? milestonePending.matches.filter((one) => one && typeof one === 'object' && typeof one.key === 'string' && one.key !== '')
-                            : [];
-                        if (milestoneMatches.length > 0) {
-                            const milestoneEntry = milestoneSessionStateOf(sessionId);
-                            const currentStep = Math.max(0, Number(milestoneEntry.stepSeq) || 0);
-                            const currentTurn = Number.isFinite(Number(injectionContext.turn))
-                                ? Number(injectionContext.turn)
-                                : 0;
-                            const cooling = milestoneReminderCoolingDown({
-                                currentStep,
-                                currentTurn,
-                                lastInjectedStep: milestoneEntry.lastInjectedStep,
-                                lastInjectedTurn: milestoneEntry.lastInjectedTurn,
-                            });
-                            if (!cooling) {
-                                const reminderText = milestoneReminderText(milestoneMatches);
-                                const reminderOut = injectWithAudit(decision, {
-                                    stateDir: diagnosticDir,
-                                    sessionId,
-                                    turn: currentTurn,
-                                    toggles: injectionToggles,
-                                    className: MILESTONE_REMINDER_CLASS,
-                                    text: reminderText,
-                                    reason: `命中未勾的里程碑/验收条目：${milestoneMatches.map((m) => m.key).join('、')}`,
-                                });
-                                decision = reminderOut.decision;
-                                if (reminderOut.injected) {
-                                    // 只有实际注入成功才更新冷却时间并落盘。
-                                    milestoneEntry.lastInjectedStep = currentStep;
-                                    milestoneEntry.lastInjectedTurn = currentTurn;
-                                    milestoneEntry.lastInjectedAt = Date.now();
-                                    writeMilestoneReminderState(diagnosticDir, milestoneReminderState, { logger });
-                                    logger.info?.(`[${name}] 里程碑更新提醒已注入（step=${currentStep} turn=${currentTurn}）`);
-                                }
+                        const milestoneEntry = milestoneSessionStateOf(sessionId);
+                        const currentStep = Math.max(0, Number(milestoneEntry.stepSeq) || 0);
+                        const currentTurn = Number.isFinite(Number(injectionContext.turn))
+                            ? Number(injectionContext.turn)
+                            : 0;
+                        let milestoneStateDirty = false;
+                        // ① 未过事件水位：读账本，识别新出现的验收未过条目（reject / 验收相关 owe）。
+                        let milestoneLedgerEntries = null;
+                        try {
+                            milestoneLedgerEntries = await ledger.history(sessionId);
+                        } catch (error) {
+                            // degrade: 读账本失败时本步不推进水位、不清待发，下一步再试
+                            logger.debug?.(`[${name}] 里程碑提醒读账本失败（本步保留待发）: ${error?.message ?? error}`);
+                        }
+                        if (Array.isArray(milestoneLedgerEntries)) {
+                            const failureCount = countMilestoneAcceptanceFailures(milestoneLedgerEntries);
+                            const previousWatermark = Number.isInteger(milestoneEntry.acceptanceFailedWatermark)
+                                ? milestoneEntry.acceptanceFailedWatermark
+                                : -1;
+                            if (previousWatermark < 0) {
+                                // 旧账本 / 首次遇到：先把水位记到当前值，不翻旧账补提醒。
+                                milestoneEntry.acceptanceFailedWatermark = failureCount;
+                                milestoneStateDirty = true;
+                            } else if (failureCount > previousWatermark) {
+                                milestoneEntry.acceptanceFailedWatermark = failureCount;
+                                milestoneEntry.pendingFailedReminder = true;
+                                milestoneStateDirty = true;
+                            } else if (failureCount < previousWatermark) {
+                                // 账本被重置 / 换新：水位回落到当前数量，但不制造提醒。
+                                milestoneEntry.acceptanceFailedWatermark = failureCount;
+                                milestoneStateDirty = true;
                             }
+                        }
+                        // ② 里程碑更新提醒：只有存在落盘待发标记时才做资格预检与冷却判定。
+                        if (milestoneEntry.pendingReminder) {
+                            let eligibleForReminder = null;
+                            let milestoneContractForStep = null;
+                            let milestoneEntriesForStep = null;
+                            try {
+                                milestoneContractForStep = await ledger.read(sessionId);
+                                milestoneEntriesForStep = Array.isArray(milestoneLedgerEntries)
+                                    ? milestoneLedgerEntries
+                                    : await ledger.history(sessionId);
+                                eligibleForReminder = isMilestoneReminderEligible(milestoneContractForStep, milestoneEntriesForStep);
+                            } catch (error) {
+                                // degrade: 资格预检查失败时本步保留待发，下一步再试
+                                eligibleForReminder = null;
+                                logger.debug?.(`[${name}] 里程碑更新提醒资格预检失败（本步保留待发）: ${error?.message ?? error}`);
+                            }
+                            if (eligibleForReminder === false) {
+                                // 目标失格（非 active / 无未勾项 / 等拍板 / 待确认完成 / 无契约）：清掉待发，不补发旧提醒。
+                                milestoneEntry.pendingReminder = null;
+                                milestoneStateDirty = true;
+                            } else if (eligibleForReminder === true) {
+                                const cooling = milestoneReminderCoolingDown({
+                                    currentStep,
+                                    currentTurn,
+                                    lastInjectedStep: milestoneEntry.lastInjectedStep,
+                                    lastInjectedTurn: milestoneEntry.lastInjectedTurn,
+                                });
+                                if (!cooling) {
+                                    let pendingKeys = '';
+                                    let reminderText = MILESTONE_REMINDER_TEXT;
+                                    try {
+                                        const pendingItems = collectPendingMilestoneItems(
+                                            milestoneContractForStep,
+                                            milestoneEntriesForStep,
+                                        );
+                                        pendingKeys = pendingItems.map((one) => one.key).join('、');
+                                        const composed = milestoneReminderText(pendingItems);
+                                        if (composed !== '') reminderText = composed;
+                                    } catch {
+                                        // degrade: 审计理由里的未勾项清单取不到不影响注入（仍用固定文案 B）
+                                        pendingKeys = '';
+                                    }
+                                    const reminderOut = injectWithAudit(decision, {
+                                        stateDir: diagnosticDir,
+                                        sessionId,
+                                        turn: currentTurn,
+                                        toggles: injectionToggles,
+                                        className: MILESTONE_REMINDER_CLASS,
+                                        text: reminderText,
+                                        reason: `命中可能的完成句且存在未勾项${pendingKeys === '' ? '' : `（未勾 ${pendingKeys}）`}`,
+                                    });
+                                    decision = reminderOut.decision;
+                                    // 走到统一注入出口（无论注入还是开关关掉）就算处理过：清掉待发标记。
+                                    milestoneEntry.pendingReminder = null;
+                                    milestoneStateDirty = true;
+                                    if (reminderOut.injected) {
+                                        // 只有实际注入成功才更新冷却时间。
+                                        milestoneEntry.lastInjectedStep = currentStep;
+                                        milestoneEntry.lastInjectedTurn = currentTurn;
+                                        milestoneEntry.lastInjectedAt = Date.now();
+                                        logger.info?.(`[${name}] 里程碑更新提醒已注入（step=${currentStep} turn=${currentTurn}）`);
+                                    }
+                                }
+                                // cooling === true：保留待发标记，等下个模型步。
+                            }
+                        }
+                        // ③ 一次性未过提醒：新 reject / 验收相关 owe 之后的下一个模型步注入一次（不按冷却卡）。
+                        if (milestoneEntry.pendingFailedReminder === true) {
+                            const failedOut = injectWithAudit(decision, {
+                                stateDir: diagnosticDir,
+                                sessionId,
+                                turn: currentTurn,
+                                toggles: injectionToggles,
+                                className: MILESTONE_REMINDER_CLASS,
+                                text: MILESTONE_FAILED_REMINDER_TEXT,
+                                reason: '验收未过提醒：新出现验收被拒或验收员未评审（一次性，共用里程碑更新提醒开关）',
+                            });
+                            decision = failedOut.decision;
+                            milestoneEntry.pendingFailedReminder = false;
+                            milestoneStateDirty = true;
+                            if (failedOut.injected) {
+                                logger.info?.(`[${name}] 里程碑未过提醒已注入（turn=${currentTurn}）`);
+                            }
+                        }
+                        if (milestoneStateDirty) {
+                            writeMilestoneReminderState(diagnosticDir, milestoneReminderState, { logger });
                         }
                     } catch (error) {
                         // degrade: 提醒处理失败只记调试日志，不阻断本轮
@@ -15231,13 +15361,13 @@ const rememberAction = (sessionId, execution) => {
                 }
                 // ── ★★ 2026-12-17：里程碑更新提醒 —— 评估本轮**最终回复**（必须 await）────
                 //   ★ 证据只取 session/event 里攒下的最终一步回复正文（已去 reasoning / 工具 / 注入区域）。
-                //   ★ 读完即删；本轮没有记录 ⇒ 不评估，并清掉本会话旧候选（单槽、不排队）。
-                //   ★ 这里只算匹配并写候选；冷却与注入在下一个 pre-step 的统一出口。
+                //   ★ 读完即删；本轮没有记录 ⇒ 不评估（已有落盘待发标记保留，不因本轮无记录丢弃）。
+                //   ★ 命中 ⇒ 在 milestone-reminder.json 里置落盘待发标记（带首次命中的轮次/步数），
+                //     不存匹配段落、不存标题；冷却与注入在下一个 pre-step 的统一出口。
                 //   ★ fail-open：出错只 debug，不影响回合结束。
                 try {
                     const finalReply = milestoneFinalReply.get(sessionId);
                     milestoneFinalReply.delete(sessionId);
-                    milestoneReminderCandidates.delete(sessionId);
                     if (sessionId !== '' && finalReply && Array.isArray(finalReply.texts) && finalReply.texts.length > 0) {
                         const replyText = stripInjectedRegions(finalReply.texts.join('\n')).text;
                         if (String(replyText ?? '').trim() !== '') {
@@ -15247,7 +15377,20 @@ const rememberAction = (sessionId, execution) => {
                                 const pendingItems = collectPendingMilestoneItems(reminderContract, reminderEntries);
                                 const matches = matchPendingMilestones({ replyText, pending: pendingItems });
                                 if (Array.isArray(matches) && matches.length > 0) {
-                                    milestoneReminderCandidates.set(sessionId, { matches, at: Date.now() });
+                                    const milestoneEntry = milestoneSessionStateOf(sessionId);
+                                    if (!milestoneEntry.pendingReminder) {
+                                        const hitTurnRaw = Number(currentTurns.get(sessionId));
+                                        const replyTurnRaw = Number(finalReply.turn);
+                                        milestoneEntry.pendingReminder = {
+                                            at: Date.now(),
+                                            step: Math.max(0, Number(milestoneEntry.stepSeq) || 0),
+                                            // 优先用最终回复自带的 turn（本轮）；拿不到再退回 pre-step 记下的当前轮次。
+                                            turn: Number.isFinite(replyTurnRaw) && replyTurnRaw > 0
+                                                ? replyTurnRaw
+                                                : (Number.isFinite(hitTurnRaw) && hitTurnRaw > 0 ? hitTurnRaw : 0),
+                                        };
+                                        writeMilestoneReminderState(diagnosticDir, milestoneReminderState, { logger });
+                                    }
                                 }
                             }
                         }

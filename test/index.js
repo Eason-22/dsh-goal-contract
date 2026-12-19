@@ -160,6 +160,8 @@ import './contract-freshness.test.mjs';
 import './contract-trace.test.mjs';
 import './reviewer-parse.test.mjs';
 import './reviewer-retry.test.mjs';
+// ★ 2026-12-19（复核 §4.3）：验收员 2048 额度 / 思考字数与 finish 原因 / 截断识别 / 关键读数留痕。
+import './reviewer-truncation.test.mjs';
 import './critic-fallback.test.mjs';
 // ★★ 2026-12-03：二审三档（pass / insufficient / needs-human）+「连续 2 次不够就转人档」。
 //   不加这一行 = 这两个文件不在验收命令里，测试全绿只是假绿灯（本文件末尾自检会抓）。
@@ -249,6 +251,10 @@ import './milestone-lock-options.test.mjs';
 import './milestone-lock-debt.test.mjs';
 // B层★（task-168）：goal_complete 欠账闸与 goal_debts 主清单同口径（coveredByMilestone 判定对齐）。
 import "./complete-debt-coverage.test.mjs";
+// ★ 2026-12-19（复核 §4.5）：收尾闸与里程碑提醒/清单同一把尺 —— 顶层无子验收的独立里程碑未勾也拦。
+import './complete-gate-bare-milestones.test.mjs';
+// ★ 2026-12-19（复核 §4.6）：验收通过后，同身份的过期 owed 欠账（reviewer-down / milestone-lock）自动结清。
+import './acceptance-owe-auto-settle.test.mjs';
 // ★★ B层★★-1：多条证据（证据数组）的分项结论（五面覆盖 + 严格 schema 兼容）。
 import './multi-evidence.test.mjs';
 // 证据数组被序列化成 JSON 字符串时的还原（2026-11-24 真机踩坑：白试 5 次才定位）。

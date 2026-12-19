@@ -297,7 +297,7 @@ export function isGoalCreateDeliveryEvidence({ tool, args, action, tmpDir, works
   - `function goalCreateReminderStatePath(stateDir) { return path.join(resolveStateDir(stateDir), GOAL_CREATE_REMINDER_STATE_FILE); }`
   - `function readGoalCreateReminderState(stateDir, { logger = console } = {}) { … normalizeGoalCreateReminderState(parsed) … catch → degrade + normalize(null) }`
   - `function writeGoalCreateReminderState(stateDir, state, { logger = console } = {}) { … normalizeGoalCreateReminderState(state) + fs.writeFileSync … catch → degrade debug 返回 false }`
-- `apply` 闭包内（紧邻 `const milestoneReminderCandidates = new Map();` 那一片）：
+- `apply` 闭包内（紧邻里程碑更新提醒运行态 `const milestoneFinalReply = new Map();` / `let milestoneReminderState = null;` 之后，现有 `let goalCreateReminderState = null;` 所在的那一片）：
   - `let goalCreateReminderState = null;`
   - `const goalCreateReminderSessionStateOf = (sessionId) => { … 惰性 readGoalCreateReminderState(diagnosticDir,{logger})；hasOwnProperty 取条目；没有则 defineProperty 写 {deliverySeen:false,evidenceAt:0,lastInjectedTurnKey:'',lastInjectedAt:0,lastSuppressedTurnKey:''}；返回条目 }`
   - `const lookupGoalCreateReminderSession = (sessionId) => { … 惰性读；own property 且为普通对象才返回，不创建不落盘 }`

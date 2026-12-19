@@ -1,4 +1,4 @@
-/* source-sha256: 6e463d65fb1bbde3 */
+/* source-sha256: 2bcd37835f4bec43 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -15976,7 +15976,7 @@ window.__ModuleLoader__.load({
                 Object.freeze({
                     key: 'milestone-reminder',
                     label: '里程碑更新提醒',
-                    hint: '你说某条里程碑已做完、却还没勾选时，提醒你补勾并附证据。关掉只是不再提醒；不会自动勾选。',
+                    hint: '里程碑可能完成、或验收被拒/未评审时，提醒你自己核对并补交验收；不会自动勾选，也不会拦你。关掉只是不再提醒。',
                 }),
                 Object.freeze({
                     key: 'goal-create-reminder',

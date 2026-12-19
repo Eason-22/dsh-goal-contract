@@ -383,23 +383,57 @@ export function createCriticGate() {
 /**
  * 把模型回复的流式分片拼成一段文本。
  *
+ * ★ 2026-12-19：**只增字段**（旧 `text` / `error` 行为不变）——
+ *   多记两样事实，供失败分类与关键读数留痕：
+ *   · `reasoningChars`：`reasoning-delta` 累计字数（按**码点**计，思考占了多少额度）；
+ *   · `finishKind`：`finish.reason.kind`（宿主种类：stop / tool-calls / max-tokens / aborted / error）。
+ *     ★ 宿主侧类型证据（2026-12-19 已核 app.asar 的 `@deepseek-ai/dsh-llm` `FinishReasonMap`）：
+ *       `'max-tokens': { kind: 'max-tokens' }`，另有 stop / tool-calls / aborted / error。
+ *     ★ 别名归一（t8/F-D，兼容其他 provider）：`max-tokens` / `max_tokens` / `length` /
+ *       `max_output_tokens` 等一律记成 `'max-tokens'`；`tool-call(s)` 归 `'tool-calls'`；
+ *       `abort/cancel(l)ed` 归 `'aborted'`。
+ *   它们是**读数**，不改变旧字段的含义（`error` 仍只在 finish.kind==='error' 时非空）。
+ *
  * @param {AsyncIterable<any>} stream
- * @returns {Promise<{text: string, error: string}>}
+ * @returns {Promise<{text: string, error: string, reasoningChars: number, finishKind: string}>}
  */
-async function collectStream(stream) {
+export async function collectStream(stream) {
     let text = '';
     let error = '';
+    let reasoningChars = 0;
+    let finishKind = '';
     for await (const chunk of stream) {
         if (!chunk || typeof chunk !== 'object') continue;
         if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
             text += chunk.text;
             continue;
         }
-        if (chunk.type === 'finish' && chunk.reason && chunk.reason.kind === 'error') {
-            error = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? '模型返回错误');
+        if (chunk.type === 'reasoning-delta') {
+            if (typeof chunk.text === 'string') {
+                reasoningChars += Array.from(chunk.text).length;
+            }
+            continue;
+        }
+        if (chunk.type === 'finish' && chunk.reason && typeof chunk.reason === 'object') {
+            const rawKind = typeof chunk.reason.kind === 'string' ? chunk.reason.kind.trim() : '';
+            // ★ 2026-12-19（t8/F-D）：宿主 finish.kind 别名归一（小写 + 下划线/空白转连字符）。
+            //   max-tokens / max_tokens / length / max_output_tokens 等统一记成 'max-tokens'。
+            let kind = rawKind.toLowerCase().replace(/[_\s]+/gu, '-');
+            if (kind === 'length' || kind === 'max-output-tokens' || kind === 'max-output-token'
+                || kind === 'max-tokens-reached' || kind === 'max-tokens-exceeded' || kind === 'max-token') {
+                kind = 'max-tokens';
+            } else if (kind === 'tool-call' || kind === 'toolcalls') {
+                kind = 'tool-calls';
+            } else if (kind === 'abort' || kind === 'cancelled' || kind === 'canceled') {
+                kind = 'aborted';
+            }
+            if (kind !== '') finishKind = kind;
+            if (kind === 'error') {
+                error = String(chunk.reason.failure?.message ?? chunk.reason.failure?.code ?? '模型返回错误');
+            }
         }
     }
-    return { text, error };
+    return { text, error, reasoningChars, finishKind };
 }
 
 /**
@@ -1042,6 +1076,14 @@ export const REVIEW_PARSE_FAILURES = Object.freeze({
 export const REVIEW_RAW_EXCERPT_MAX = 240;
 
 /**
+ * 里程碑验收员的输出上限（2026-12-19：800 ⇒ 2048）。
+ * ★ 只动这一路：软信号二审仍是 400、提问判定仍是 200。
+ */
+export const REVIEWER_MAX_TOKENS = 2048;
+/** 截断类失败后同路线加额重试的**上限**（封顶 4096，不再无限抬）。 */
+export const REVIEWER_MAX_TOKENS_BOOSTED = 4096;
+
+/**
  * 剥掉模型爱加的代码围栏（```json … ```）。
  *
  * ★ 围栏**没闭合**（被 token 截断）时也要剥掉开头那一行 ——
@@ -1183,8 +1225,11 @@ export function excerptModelText(text, limit = REVIEW_RAW_EXCERPT_MAX) {
     const max = Number.isFinite(Number(limit)) && Number(limit) > 0
         ? Math.floor(Number(limit))
         : REVIEW_RAW_EXCERPT_MAX;
-    if (flat.length <= max) return flat;
-    return `${flat.slice(0, max)}…`;
+    // ★ 2026-12-19（t8/F-E）：统一按**码点**计数与切分（与 reasoningChars / textChars 同口径；
+    //   不再用 UTF-16 .length/.slice —— 遇到 emoji / 增补平面字符时「字数」与切片都会错位）。
+    const points = Array.from(flat);
+    if (points.length <= max) return flat;
+    return `${points.slice(0, max).join('')}…`;
 }
 
 /**
@@ -1377,16 +1422,21 @@ export function executableReviewerReason(review, options = {}) {
  *   ⇒ 既没法排障，也没法判断是换模型、换提示词还是改证据。
  * ★ 摘录有长度上限（excerptModelText）且压成一行 ⇒ 不会把账本记录撑爆。
  *
- * @param {{triedFallback?: boolean, lastFailure?: string, lastRaw?: string}} input
+ * ★ 2026-12-19：`readings`（关键读数：路线/第几次/耗时/maxTokens/finish/思考字数/正文字数/原文摘录上限）
+ *   附在最后 —— 它们随 reason 进**未评审欠账的证据摘要**（goal_note list 看得到），不另加字段/UI。
+ *
+ * @param {{triedFallback?: boolean, lastFailure?: string, lastRaw?: string, readings?: string}} input
  * @returns {string} 降级原因。
  */
-function degradedReviewReason({ triedFallback = false, lastFailure = '', lastRaw = '' } = {}) {
+function degradedReviewReason({ triedFallback = false, lastFailure = '', lastRaw = '', readings = '' } = {}) {
     const cause = String(lastFailure || '').trim() || '返回的不是合法 JSON';
     const head = triedFallback
         ? `验收员主路线与兜底路线都没给出有效结论（最后失败：${cause}），这份证据没有经过有效评审`
         : `验收员${cause}，这份证据没有经过有效评审`;
     const excerpt = excerptModelText(lastRaw);
-    return excerpt === '' ? head : `${head}；模型最后返回：${excerpt}`;
+    const base = excerpt === '' ? head : `${head}；模型最后返回：${excerpt}`;
+    const detail = String(readings ?? '').trim();
+    return detail === '' ? base : `${base}｜关键读数：${detail}`;
 }
 
 /**
@@ -1482,14 +1532,21 @@ export async function reviewMilestoneEvidence({
     let lastRaw = '';
     let lastRoute = routes[0];
     let triedFallback = false;
+    // ★ 2026-12-19：关键读数（随失败告警与未评审欠账证据摘要留痕；不加返回值字段、不加 UI）。
+    let attemptCount = 0;
+    let lastReadings = '';
     for (let routeIndex = 0; routeIndex < routes.length && !parsed && !budgetHit; routeIndex += 1) {
         const route = routes[routeIndex];
         lastRoute = route;
+        const routeName = routeIndex === 0 ? '主路线' : '兜底路线';
         if (routeIndex > 0) {
             triedFallback = true;
             usedFallback = true;
             logger?.warn?.(`[dsh-goal-contract] 主验收路线不可用，改走兜底路线：${route.provider}/${route.model}`);
         }
+        // ★ 2026-12-19：每条路线的额度独立 —— 第一次 2048；若遇「到上限/被截断/思考占满」，
+        //   这条路线第二次自动加额到 4096（封顶，不无限抬）。普通非法 JSON 不加额。
+        let attemptMaxTokens = REVIEWER_MAX_TOKENS;
         // ★ 2026-11-07（欠账 d56）：**每一条路线解析失败重试一次**。
         //   解析器本身已证明健壮，所以「不是合法 JSON」只可能是模型偶发没按格式回；
         //   两次都失败说明不是偶发，该换下一条路线，最后由兜底结论如实降级。
@@ -1505,6 +1562,10 @@ export async function reviewMilestoneEvidence({
             const attemptTimeout = Math.min(timeoutMs, remaining);
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             const timer = controller ? setTimeout(() => controller.abort(), attemptTimeout) : null;
+            attemptCount += 1;
+            const attemptNo = attemptCount;
+            const usedMaxTokens = Math.min(REVIEWER_MAX_TOKENS_BOOSTED, attemptMaxTokens);
+            const callStartedAt = Date.now();
             let text = '';
             try {
                 const stream = llm.stream({
@@ -1539,47 +1600,101 @@ export async function reviewMilestoneEvidence({
                         }],
                     }],
                     temperature: 0,
-                    // ★ 800 而不是 300：给 300 时理由一写长，JSON 会被 token 上限从中间切断 → 解析失败。
-                    maxTokens: 800,
+                    // ★ 2048（2026-12-19 从 800 抬上来）：800 时思考一多就把 JSON 从中间切断。
+                    maxTokens: usedMaxTokens,
                     signal: controller?.signal,
                 });
                 const collected = await collectStream(stream);
+                const elapsedMs = Date.now() - callStartedAt;
+                const textChars = Array.from(String(collected.text ?? '')).length;
+                const reasoningChars = Number.isFinite(Number(collected.reasoningChars))
+                    ? Number(collected.reasoningChars)
+                    : 0;
+                const finishKind = typeof collected.finishKind === 'string' ? collected.finishKind : '';
+                const readings = `路线=${routeName}（${route.provider}/${route.model}）；第${attemptNo}次；`
+                    + `耗时=${elapsedMs}ms；maxTokens=${usedMaxTokens}；finish=${finishKind || '(无 finish 帧)'}；`
+                    + `思考=${reasoningChars}字；正文=${textChars}字；原文摘录上限=${REVIEW_RAW_EXCERPT_MAX}字`;
+                lastReadings = readings;
                 if (collected.error) {
                     lastFailure = `调用失败：${collected.error}`;
                     lastRaw = collected.text;
-                    logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
+                    logger?.warn?.(
+                        `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`
+                        + `｜关键读数：${readings}`,
+                    );
                     // ★ t85：**与解析失败同一条链** —— 本路线重试一次，再换兜底路线。
                     //   （原来这里是 break ⇒ 调用失败只调一次就放弃，跟解析失败不对称。）
                     continue;
                 }
                 text = collected.text;
+                // ★ t85：解析失败**分四种原因**（空回复 / 被截断 / 形状不对 / 结论词不在白名单），
+                //   不再一律报「不是合法 JSON」—— 用户要能据此排障。
+                // ★ 2026-12-19：分类看**宿主给的结束原因**（finishKind）——
+                //   到上限（max-tokens）且正文空/不合法 ⇒ 报「输出被上限截断（思考 X 字、正文 Y 字）」
+                //   （正文为空再说「思考占满了额度」），**不再叫「空回复：模型什么也没回」**；
+                //   正常 stop 空正文才叫空回复；被中止（aborted）按中止说。
+                //   这些仍归「未评审」，绝不放行。
+                const outcome = rubricSpec ? parseRubricVerdictDetailed(text) : parseReviewerVerdictDetailed(text);
+                if (outcome.ok) {
+                    parsed = outcome;
+                } else {
+                    const allowed = rubricSpec ? RUBRIC_VERDICTS : REVIEWER_VERDICTS;
+                    if (finishKind === 'max-tokens') {
+                        lastFailure = '返回的不是合法 JSON（输出被上限截断（思考 '
+                            + `${reasoningChars} 字、正文 ${textChars} 字）`
+                            + `${textChars === 0 ? '，思考占满了额度' : ''}）`;
+                    } else if (finishKind === 'aborted') {
+                        lastFailure = '返回的不是合法 JSON（被中止：输出中途停住，思考 '
+                            + `${reasoningChars} 字、正文 ${textChars} 字）`;
+                    } else {
+                        lastFailure = describeParseFailure(outcome.failure, allowed);
+                    }
+                    lastRaw = text;
+                    // ★ 降级时必须留原文：否则事后只看到「不是合法 JSON」，查不出模型到底回了什么。
+                    logger?.warn?.(
+                        `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）第 ${attempt + 1} 次${lastFailure}`
+                        + `（明细：${outcome.detail}；原文前 300 字）：`
+                        + Array.from(String(text ?? '')).slice(0, 300).join('')
+                        + `｜关键读数：${readings}`,
+                    );
+                    // ★ 2026-12-19（t8/F-G）：加额触发口径**只有两种**（不把一切解析失败都算截断）：
+                    //   ① finishKind === 'max-tokens'（宿主明确说到上限；别名已在 collectStream 归一）；
+                    //   ② 明确的 JSON 半截：解析器判 TRUNCATED、原文确实还有未闭合的 `{`，且错误是
+                    //      JSON.parse 的 end-of-input（或解析器明确说「没有闭合（缺 }）」）。
+                    //   其余普通非法 JSON / 形状不对 / 结论词不在白名单 ⇒ 仍按原次数与 2048 重试、不加额。
+                    let unclosedBraceDepth = 0;
+                    for (const ch of String(text ?? '')) {
+                        if (ch === '{') unclosedBraceDepth += 1;
+                        else if (ch === '}') unclosedBraceDepth -= 1;
+                    }
+                    const detailText = String(outcome.detail ?? '');
+                    const explicitHalfJson = outcome.failure === REVIEW_PARSE_FAILURES.TRUNCATED
+                        && unclosedBraceDepth > 0
+                        && (/end of (?:JSON )?input/iu.test(detailText) || detailText.includes('没有闭合'));
+                    const truncated = finishKind === 'max-tokens' || explicitHalfJson;
+                    if (truncated) {
+                        attemptMaxTokens = Math.min(
+                            REVIEWER_MAX_TOKENS_BOOSTED,
+                            Math.max(REVIEWER_MAX_TOKENS, usedMaxTokens) * 2,
+                        );
+                    }
+                }
             } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                 lastFailure = `调用失败：${String(error?.message ?? error)}`;
                 lastRaw = '';
-                logger?.warn?.(`[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`);
+                const elapsedMs = Date.now() - callStartedAt;
+                lastReadings = `路线=${routeName}（${route.provider}/${route.model}）；第${attemptNo}次；`
+                    + `耗时=${elapsedMs}ms；maxTokens=${usedMaxTokens}；finish=(抛出异常)；`
+                    + `思考=0字；正文=0字；原文摘录上限=${REVIEW_RAW_EXCERPT_MAX}字`;
+                logger?.warn?.(
+                    `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`
+                    + `｜关键读数：${lastReadings}`,
+                );
                 // ★ t85：**抛异常也走重试 + 兜底**（原来这里是 break ⇒ 只调一次就放弃）。
                 continue;
             } finally {
                 if (timer) clearTimeout(timer);
-            }
-            // ★ t85：解析失败**分四种原因**（空回复 / 被截断 / 形状不对 / 结论词不在白名单），
-            //   不再一律报「不是合法 JSON」—— 用户要能据此排障。
-            const outcome = rubricSpec ? parseRubricVerdictDetailed(text) : parseReviewerVerdictDetailed(text);
-            if (outcome.ok) {
-                parsed = outcome;
-            } else {
-                lastFailure = describeParseFailure(
-                    outcome.failure,
-                    rubricSpec ? RUBRIC_VERDICTS : REVIEWER_VERDICTS,
-                );
-                lastRaw = text;
-                // ★ 降级时必须留原文：否则事后只看到「不是合法 JSON」，查不出模型到底回了什么。
-                logger?.warn?.(
-                    `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）第 ${attempt + 1} 次${lastFailure}`
-                    + `（明细：${outcome.detail}；原文前 300 字）：`
-                    + String(text ?? '').slice(0, 300),
-                );
             }
         }
     }
@@ -1587,10 +1702,11 @@ export async function reviewMilestoneEvidence({
     if (!parsed) {
         logger?.warn?.(
             `[dsh-goal-contract] 验收员${triedFallback ? '（主路线与兜底路线都试过）' : ''}没能给出有效结论：`
-            + `${lastFailure || '未知原因'}（照常记账，但标注未评审）`,
+            + `${lastFailure || '未知原因'}（照常记账，但标注未评审）`
+            + `${lastReadings === '' ? '' : `｜关键读数：${lastReadings}`}`,
         );
         return degraded(
-            degradedReviewReason({ triedFallback, lastFailure, lastRaw }),
+            degradedReviewReason({ triedFallback, lastFailure, lastRaw, readings: lastReadings }),
             lastRoute,
         );
     }

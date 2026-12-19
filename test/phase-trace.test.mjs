@@ -130,7 +130,8 @@ test('★★ goal_complete：phase 从 active 变 complete → 账本留一条�
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：未勾的独立里程碑会挡 complete —— 本条只测 phase 留痕，不声明验收。
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: [] }, EXEC);
   // ★★ t43：口径改了 —— 首次声明是「空 → active」，那是**变化**（目标诞生），必须留痕。
   const bornPhases = await phasesOf(ledger);
   assert.equal(bornPhases.length, 1, '★★ 目标诞生必须留 1 条 phase（322 会话 / 78 次 declare / 0 条 phase 的事故）');
@@ -160,7 +161,8 @@ test('★★ amend 把 complete 改回 active 时必须留痕（不许静默改 
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
   const amend = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：本条只测 amend 重开留痕；不声明未勾的独立里程碑。
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: [] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   assert.equal((await phasesOf(ledger)).length, 2, '诞生一条 + 完成时记一条');
@@ -185,7 +187,8 @@ test('★★ 反证：complete 之后又 complete（状态没变）不许再记�
   const declare = defs.find((def) => def.name === 'goal_lifecycle');
   const complete = defs.find((def) => def.name === 'goal_lifecycle');
 
-  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: ['每次变化都有记录'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：本条只测 phase 不变不加记录；不声明未勾的独立里程碑。
+  await declare.execute({ action: 'declare', objective: '把 phase 留痕做对', acceptance: [] }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: REASON }, EXEC);
   await complete.execute({ action: 'complete', reason: '再确认一次已完成' }, EXEC);

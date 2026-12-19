@@ -212,6 +212,8 @@ phaseOfEntries,
 } from './rules.js';
 // ★★ #85 补充：收尾时把「后来已经做过了」的那批**另列一区**（只标注，不销账 —— 账本状态一个字都不动）。
 import { annotateDoneIdeas } from './queue-done.js';
+// ★ 2026-12-19：收尾闸与里程碑提醒/清单**同一把尺**（待办单元计算只此一份，不另写一套）。
+import { collectPendingMilestoneItems } from './milestone-reminder.js';
 // ★★★ v5（0.5.0）/ P2-1：未完结事项（note）—— **一条 note，不分类型**（纯函数叶子模块）。
 //   ★ 类型降级成内部 `source` 标签（只做归类，不参与任何判定与召回）。
 import {
@@ -5247,7 +5249,7 @@ export function createDebtService({
             kind: 'settle',
             reason: action === 'waive'
                 ? `waive（豁免）：${debt.content}｜原因：${waiveReason}`
-                : `${action}：${debt.content}`,
+                : `${action}：${debt.content}${waiveReason === '' ? '' : `｜说明：${waiveReason}`}`,
             by: source === 'panel' ? 'user' : (source === 'auto' ? 'auto' : 'model'),
             debt: {
                 id: debtId,
@@ -6684,15 +6686,22 @@ downgradeApproved = null,
         const check = REVIEWER_DOWN_CHECK_PREFIX + hash.toString(16).padStart(8, '0');
         try {
             const existing = await debts.list(goalId);
-            const same = existing.filter((one) => String(one?.check ?? '') === check);
-            if (same.length > 0) {
-                return { ok: true, debtId: String(same[0]?.id ?? '') };
+            // ★ 2026-12-19（t8/F-A）：去重只对**未结**（status !== 'done'）的同 check 欠账生效。
+            //   已结清后同身份再次未评审 ⇒ 必须新记一条 open 欠账（新 id），否则回执会指回已结清的旧账、
+            //   欠账闸也看不到这次未评审。
+            const sameCheck = existing.filter((one) => String(one?.check ?? '') === check);
+            const sameOpen = sameCheck.filter((one) => String(one?.status ?? '') !== 'done');
+            if (sameOpen.length > 0) {
+                return { ok: true, debtId: String(sameOpen[0]?.id ?? '') };
             }
             const where = msTitle !== '' ? '里程碑《' + msTitle + '》' : '验收《' + item + '》';
+            // ★ 账本对「已终结内容的同内容 owe」有闭卷去重（closedContents）；同身份再次发生时
+            //   给内容加一个按同 check 条数递增的序号，保证新欠账真的写成一条 open（新 id）。
+            const repeatNote = sameCheck.length > 0 ? `（同身份第 ${sameCheck.length + 1} 次）` : '';
             const added = await debts.add({
                 sessionId: goalId,
                 type: 'owed',
-                content: '验收员未评审：' + where + '的证据没经过有效二审（这条不算完成，欠一次人工复核）',
+                content: '验收员未评审：' + where + '的证据没经过有效二审（这条不算完成，欠一次人工复核）' + repeatNote,
                 evidence: 'goal_milestone（action:"accept"）返回 reviewerDown=true（' + (String(reason ?? '').trim() || '未说明原因') + '）；用 goal_note（action:"list"）查看、goal_note（action:"settle"）清账',
                 dueHint: '',
                 source: 'auto',
@@ -6745,13 +6754,18 @@ downgradeApproved = null,
         const check = MILESTONE_LOCK_CHECK_PREFIX + hash.toString(16).padStart(8, '0');
         try {
             const existing = await debts.list(goalId);
-            const same = existing.filter((one) => String(one?.check ?? '') === check);
-            if (same.length > 0) {
-                return { ok: true, debtId: String(same[0]?.id ?? '') };
+            // ★ 2026-12-19（t8/F-A）：与 recordReviewerDownDebt 同一个洞一起修 ——
+            //   去重只对**未结**（status !== 'done'）的同 check 欠账生效；已结清后再次锁死要新记一条 open。
+            const sameCheck = existing.filter((one) => String(one?.check ?? '') === check);
+            const sameOpen = sameCheck.filter((one) => String(one?.status ?? '') !== 'done');
+            if (sameOpen.length > 0) {
+                return { ok: true, debtId: String(sameOpen[0]?.id ?? '') };
             }
-            const content = msTitle !== ''
+            // ★ 同 recordReviewerDownDebt：给内容加同 check 序号，避开账本对已终结内容的闭卷去重。
+            const repeatNote = sameCheck.length > 0 ? `（同身份第 ${sameCheck.length + 1} 次）` : '';
+            const content = (msTitle !== ''
                 ? '里程碑《' + msTitle + '》已连续补证 ' + attempts + ' 次未通过（不会锁死，留意即可）'
-                : '验收《' + item + '》已连续补证 ' + attempts + ' 次未通过（不会锁死，留意即可）';
+                : '验收《' + item + '》已连续补证 ' + attempts + ' 次未通过（不会锁死，留意即可）') + repeatNote;
             const evidence = '账本 reject 记录：验收第 ' + itemIndex + ' 条《' + item + '》'
                 + (msTitle !== '' ? ' 的里程碑《' + msTitle + '》' : '')
                 + ' 连续补证 ' + attempts + ' 次未通过（账本 kind=reject；用 goal_lifecycle（action:"status"）查逐条理由与证据输出）';
@@ -6778,6 +6792,85 @@ downgradeApproved = null,
         } catch (error) {
             logger?.warn?.('[dsh-goal-contract] 锁死欠账记账失败（不影响锁死返回）: ' + (error?.message ?? error));
             return { ok: false, debtId: '', error: String(error?.message ?? error) };
+        }
+    };
+
+    /**
+     * ★ 2026-12-19：验收通过后，**自动结清同身份的过期 owed 欠账**。
+     *
+     * ★ 要治的坑：未评审 → 记了一条 owed 欠账；同一份证据原样再交、后来通过了 →
+     *   里程碑勾上了，可那条「验收员未评审…欠一次人工复核」仍 open ⇒ 收尾被它挡住。
+     *   连续补证未过的 `milestone-lock:` 欠账同理。
+     * ★ 身份键与记账时**逐字同一套**（验收条标题 + ' | ' + 里程碑 id 的 FNV-1a 哈希），
+     *   只认 `reviewer-down:` 与 `milestone-lock:` 两种前缀、type=owed、还没 done 的那条；
+     *   别的类型 / 别的身份欠账一个字都不动。
+     * ★ 只在**验收真的通过之后**调用（未通过不得提前结）；写 settle（done）留痕，不删历史；
+     *   也不用 coveredByMilestone 隐藏。
+     *
+     * @param {{goalId: string, itemTitle?: string, milestoneId?: string}} input
+     * @returns {Promise<{ok: boolean, settled: string[]}>}
+     */
+    const settleExpiredAcceptDebts = async ({ goalId, itemTitle = '', milestoneId = '' } = {}) => {
+        const item = String(itemTitle ?? '').trim();
+        const msId = String(milestoneId ?? '').trim();
+        // ★ 与 recordReviewerDownDebt / recordMilestoneLockDebt 完全相同的身份哈希。
+        const identity = item + ' | ' + msId;
+        let hash = 0x811c9dc5;
+        for (let index = 0; index < identity.length; index += 1) {
+            hash ^= identity.charCodeAt(index);
+            hash = Math.imul(hash, 0x01000193) >>> 0;
+        }
+        const suffix = hash.toString(16).padStart(8, '0');
+        const checks = new Set([
+            REVIEWER_DOWN_CHECK_PREFIX + suffix,
+            MILESTONE_LOCK_CHECK_PREFIX + suffix,
+        ]);
+        const settled = [];
+        try {
+            const existing = await debts.list(goalId);
+            const targets = existing.filter((one) => (
+                checks.has(String(one?.check ?? ''))
+                && String(one?.type ?? '') === 'owed'
+                && String(one?.status ?? '') !== 'done'
+            ));
+            // ★ 2026-12-19（t8/F-F）：身份键仍用「标题 + 里程碑 id」哈希（同记账端），
+            //   但匹配不到 / 结清失败时要留下可读日志，指出可能有同前缀但身份不同的欠账待人工确认。
+            const samePrefixOpen = existing.filter((one) => {
+                if (String(one?.type ?? '') !== 'owed' || String(one?.status ?? '') === 'done') return false;
+                const c = String(one?.check ?? '');
+                return c.startsWith(REVIEWER_DOWN_CHECK_PREFIX) || c.startsWith(MILESTONE_LOCK_CHECK_PREFIX);
+            });
+            const samePrefixList = () => samePrefixOpen
+                .map((one) => `${String(one?.id ?? '')}:${String(one?.check ?? '')}`)
+                .join('、');
+            if (targets.length === 0 && samePrefixOpen.length > 0) {
+                logger?.warn?.(
+                    `[dsh-goal-contract] 验收通过但没匹配到同身份欠账（期望 ${[...checks].join(' / ')}，身份=${identity}）：`
+                    + `有同前缀但身份不同的欠账待人工确认（${samePrefixList()}）`,
+                );
+            }
+            for (const one of targets) {
+                const result = await debts.settle({
+                    sessionId: goalId,
+                    id: String(one?.id ?? ''),
+                    action: 'done',
+                    why: '该里程碑后来验收通过，过期欠账自动结清',
+                    source: 'auto',
+                });
+                if (result?.ok) {
+                    settled.push(String(one?.id ?? ''));
+                } else {
+                    logger?.warn?.(
+                        `[dsh-goal-contract] 过期欠账 ${String(one?.id ?? '')} 自动结清失败（待人工确认）：${String(result?.error ?? '未知原因')}`
+                        + '；请核对是否有同前缀但身份不同的欠账待人工确认'
+                        + (samePrefixOpen.length > 0 ? `（${samePrefixList()}）` : ''),
+                    );
+                }
+            }
+            return { ok: true, settled };
+        } catch (error) {
+            logger?.warn?.('[dsh-goal-contract] 过期欠账自动结清失败（不影响这次完成）: ' + (error?.message ?? error));
+            return { ok: false, settled };
         }
     };
     /**
@@ -8747,6 +8840,8 @@ downgradeApproved = null,
             });
             // ★★★ t70（F2）：用户当面确认这条就算过了 ⇒ 同样把对应的 **open 偏差单结案**（closed）。
             await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone, how: '用户当面确认' });
+            // ★ 2026-12-19：用户当面确认也算「后来验收通过」⇒ 同身份的过期 owed 欠账自动结清。
+            await settleExpiredAcceptDebts({ goalId, itemTitle: text, milestoneId: milestone === null ? '' : String(milestone.id ?? '') });
             // ★★ t16（t7 审查必改 1a）：accept 不改目标状态（reduceGoalState 只认 declare/amend/complete/pause/restart）
             //   ⇒ 若不补一条 restart，用户点确认卡后目标仍停在 paused：回合收尾会再次 disarm 原生目标、
             //   restart 又拒绝 paused ⇒ 多里程碑目标第二次卡死。现在若原来是「等你拍板」暂停，
@@ -8893,6 +8988,8 @@ downgradeApproved = null,
                     },
                 });
                 await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
+                // ★ 2026-12-19：冻结判据通过 ⇒ 同身份的过期 owed 欠账自动结清。
+                await settleExpiredAcceptDebts({ goalId, itemTitle: text, milestoneId: milestone === null ? '' : String(milestone.id ?? '') });
                 // ★★ t19（t7 第 2 轮必改 B）：冻结判据普通 accept 通过也可能正在解除「等你拍板」暂停
                 //   （如 judge=model/machine 的条目在暂停期间提交证据通过）⇒ 同样自动恢复进行中。
                 const frozenRestartNote = wasWaitingBeforeAccept
@@ -9741,12 +9838,14 @@ downgradeApproved = null,
                         { evidenceResults: verified.results, cwd: multiCwd, ...escalationFields },
                     );
                 }
+                // ★ 2026-12-19：关键读数只进失败告警 / 未评审欠账证据摘要，**不往会话正文（工具回执）塞**。
+                const multiReviewDetail = String(review?.reason ?? '').replace(/｜关键读数：[^｜]*$/u, '').trim();
                 multiReviewNote = review?.verdict === 'disabled'
                     ? `只用代码核对通过（${review?.reason || '未调模型'}）`
                     : review?.degraded
                     ? (review?.error
-                        ? `⚠ 验收员失效（${review?.reason || '未知原因'}）—— 这些证据**没有经过有效二审**`
-                        : `验收员未评审（${review?.reason || '未知原因'}）`)
+                        ? `⚠ 验收员失效（${multiReviewDetail || '未知原因'}）—— 这些证据**没有经过有效二审**`
+                        : `验收员未评审（${multiReviewDetail || '未知原因'}）`)
                     : `验收员通过${review?.reason ? `：${review.reason}` : ''}`;
                 // ★★ 甲方案①（2026-11-23 用户拍板）：**未评审 ≠ 通过**。
                 //   验收员挂掉/超时/非 JSON/限流（degraded）时这条里程碑**不落完成**，
@@ -9764,6 +9863,7 @@ downgradeApproved = null,
                         goalId,
                         `⚠ ${multiReviewNote} —— **请提示用户**：这条里程碑**不算完成**（没有写入账本）。`
                         + `已记一条欠账 ${debt.debtId || '(记账失败)'}（同一条里程碑只记一条，用 goal_note（action:"list"）查看）。`
+                        + '未评审≠被拒，不占补证次数；验收员恢复或修好后，同一份证据可以原样再交。'
                         + '换一条新证据、用户拍板（byUser）或验收员恢复后再交都行，这条不拦你继续干别的活。',
                         {
                             reviewerDown: true,
@@ -9804,6 +9904,8 @@ downgradeApproved = null,
             // ★★★ t70（F2）：这条真的补证通过了 ⇒ 把之前登记的 **open 偏差单结案**（closed）。
             //   （否则账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
             await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
+            // ★ 2026-12-19：多证据通过 ⇒ 同身份的过期 owed 欠账自动结清。
+            await settleExpiredAcceptDebts({ goalId, itemTitle: text, milestoneId: milestone === null ? '' : String(milestone.id ?? '') });
             // ★★ t19（t7 第 2 轮必改 B）：多证据 legacy 通过也共用同一恢复序列。
             const multiRestartNote = multiWasWaitingBeforeAccept
                 ? await restoreAfterAcceptResolvesWait({ goalId, current, execCtx })
@@ -10027,14 +10129,16 @@ downgradeApproved = null,
             //   **不落完成**，记一条 owed 欠账（同里程碑去重）+ 返回里明示「请提示用户」。
             //   （当年的顾虑「fail-closed 会卡死工作流」由「记欠账 + 明示提示」解决：
             //     不挡路、不静默。debts 就在本闭包里，记账 await 不在挂载链上。）
+            // ★ 2026-12-19：关键读数只进失败告警 / 未评审欠账证据摘要，**不往会话正文（工具回执）塞**。
+            const singleReviewDetail = String(review?.reason ?? '').replace(/｜关键读数：[^｜]*$/u, '').trim();
             reviewNote = review?.verdict === 'disabled'
                 // ★ 2026-11-23 甲方案：审法=只用代码核对时，这条命令的退出码与输出已经由宿主验过，
                 //   直接算过 —— 不再写「未评审」，也不再记欠账。
                 ? `只用代码核对通过（${review?.reason || '未调模型'}）`
                 : review?.degraded
                 ? (review?.error
-                    ? `⚠ 验收员失效（${review?.reason || '未知原因'}）—— 这份证据**没有经过有效二审**`
-                    : `验收员未评审（${review?.reason || '未知原因'}）`)
+                    ? `⚠ 验收员失效（${singleReviewDetail || '未知原因'}）—— 这份证据**没有经过有效二审**`
+                    : `验收员未评审（${singleReviewDetail || '未知原因'}）`)
                 : `验收员通过${review?.reason ? `：${review.reason}` : ''}`;
             if (review?.degraded) {
                 const debt = await recordReviewerDownDebt({
@@ -10048,6 +10152,7 @@ downgradeApproved = null,
                     goalId,
                     `⚠ ${reviewNote} —— **请提示用户**：这条里程碑**不算完成**（没有写入账本）。`
                     + `已记一条欠账 ${debt.debtId || '(记账失败)'}（同一条里程碑只记一条，用 goal_note（action:"list"）查看）。`
+                    + '未评审≠被拒，不占补证次数；验收员恢复或修好后，同一份证据可以原样再交。'
                     + '换一条新证据、用户拍板（byUser）或验收员恢复后再交都行，这条不拦你继续干别的活。',
                     {
                         reviewerDown: true,
@@ -10088,6 +10193,8 @@ downgradeApproved = null,
         // ★★★ t70（F2）：这条真的补证通过了 ⇒ 把之前登记的 **open 偏差单结案**（closed）。
         //   （否则账本里会留一张与事实相反的 open 偏差单，到期还变成假逾期。）
         await closeDeviationsForAccept({ goalId, itemText: text, index: zeroIndex, milestone });
+        // ★ 2026-12-19：单条证据通过 ⇒ 同身份的过期 owed 欠账自动结清。
+        await settleExpiredAcceptDebts({ goalId, itemTitle: text, milestoneId: milestone === null ? '' : String(milestone.id ?? '') });
         // ★★ t19（t7 第 2 轮必改 B）：单条 legacy 证据通过也共用同一恢复序列。
         const singleRestartNote = singleWasWaitingBeforeAccept
             ? await restoreAfterAcceptResolvesWait({ goalId, current, execCtx })
@@ -10471,23 +10578,63 @@ downgradeApproved = null,
             };
         }
         // ★★ t83：验收没过就**不许宣布完成** —— 「goal_complete 认验收」的那一半。
-        //   口径（**保守**）：只有**带里程碑**的验收条会被卡。
-        //   · 旧式纯文本验收条没有里程碑 → 按从前口径不拦（老会话不许突然收不了尾）；
-        //   · 一条验收下面还有**未完成的里程碑** → 拒绝，并**逐条列出还差哪几个**；
+        // ★ 2026-12-19（复核方案 §4.5）：收尾闸与里程碑提醒/清单**同一把尺** ——
+        //   不再只看「带子里程碑的验收条」；**没有子验收条目的独立里程碑**也按同一份待办单元算
+        //   （collectPendingMilestoneItems：有子验收看子验收，没子验收整条算 1 条，已勾 / 已豁免不算）。
+        //   · 还有没勾的 → 拒绝，并**逐条列出还差哪几个**（与 v5 带子验收同一口径）；
         //   · 整条验收自己被勾上了 → 它的里程碑全算完成（勾整条 = 这条做到了）。
-        const acceptanceState = reduceAcceptanceState(await ledger.history(goalId), current.acceptance);
-        const pendingMilestones = [];
-        for (const item of acceptanceState.items) {
-            if (item.milestones.length === 0) continue;
-            if (item.checked) continue;
-            for (const one of item.milestones) {
-                if (one.checked) continue;
-                pendingMilestones.push({ item, milestone: one });
+        const completeHistory = await ledger.history(goalId);
+        const acceptanceState = reduceAcceptanceState(completeHistory, current.acceptance);
+        const completeOwners = contractMilestones(current);
+        const pendingUnits = collectPendingMilestoneItems(current, completeHistory);
+        const pendingMilestones = pendingUnits.map((unit) => {
+            const ownerIndex = completeOwners.findIndex((owner, index) => (
+                (String(owner?.id ?? '').trim() || `m${index + 1}`) === String(unit?.milestoneId ?? '')
+            ));
+            const owner = ownerIndex >= 0 ? completeOwners[ownerIndex] : null;
+            const stateItem = ownerIndex >= 0 ? acceptanceState.items[ownerIndex] : null;
+            if (String(unit?.kind ?? '') === 'acceptance') {
+                const children = Array.isArray(owner?.acceptance) ? owner.acceptance : [];
+                const childIndex = children.findIndex((child, index) => (
+                    (String(child?.id ?? '').trim() || `a${index + 1}`) === String(unit?.acceptanceId ?? '')
+                ));
+                const leaf = childIndex >= 0 ? stateItem?.milestones?.[childIndex] : null;
+                return {
+                    item: Number(stateItem?.index) || (ownerIndex + 1),
+                    itemTitle: String(stateItem?.title ?? owner?.title ?? ''),
+                    // ★ 与老路径同口径：id / 标题取 0.4.0 投影叶子（legacyId 优先）⇒ v5 带子验收行为不变。
+                    id: String(leaf?.id ?? unit?.acceptanceId ?? ''),
+                    title: String(leaf?.title ?? unit?.title ?? ''),
+                    // ★ 仅用于拒绝文案分措辞（是否提示 waive），不进返回/schema。
+                    kind: 'acceptance',
+                };
             }
-        }
+            return {
+                item: Number(stateItem?.index) || (ownerIndex + 1),
+                itemTitle: String(stateItem?.title ?? owner?.title ?? unit?.title ?? ''),
+                id: String(owner?.id ?? unit?.milestoneId ?? ''),
+                title: String(owner?.title ?? unit?.title ?? ''),
+                kind: 'milestone',
+            };
+        });
         if (pendingMilestones.length > 0) {
-            const lines = pendingMilestones.map(({ item, milestone }) =>
-                `- 第 ${item.index} 条「${item.title}」的里程碑 ${milestone.id}（${milestone.title}）还没完成`);
+            const lines = pendingMilestones.map((one) =>
+                `- 第 ${one.item} 条「${one.itemTitle}」的里程碑 ${one.id}（${one.title}）还没完成`);
+            // ★ 2026-12-19（t8/F-B）：waive 只对「带验收条目的里程碑」有效（零验收条目的独立里程碑
+            //   在 handleMilestoneWaive 里会被明确拒绝：没有可豁免的承诺）。拒绝文案按待办类型分措辞。
+            const hasChildPending = pendingMilestones.some((one) => one.kind === 'acceptance');
+            const hasBarePending = pendingMilestones.some((one) => one.kind !== 'acceptance');
+            const acceptHint = '用 goal_milestone（action:"accept"）逐条标完成：'
+                // ★★★ t191（N1）：**收尾闸也说同一条规则** —— 以前这里写「声明了判据（checks / judge）的免证据」，
+                //   可 judge=model 也声明了 judge ⇒ 把「要交」的老迁移件说成「免证据」，照做的模型必被拒。
+                + EVIDENCE_REQUIRED_RULE
+                + '（带 milestoneId 指明是哪一条）';
+            const waiveHint = hasChildPending && hasBarePending
+                ? '；带子验收条目的确实不做、用户同意豁免的用 goal_milestone（action:"waive"）并写清理由（需用户批准；'
+                    + 'waive 只适用于带验收条目的里程碑；独立里程碑不能用 waive，做不完就留着或用 goal_note（action:"add"）记一条未完结事项）'
+                : hasChildPending
+                ? '；确实不做、用户同意豁免的用 goal_milestone（action:"waive"）并写清理由（需用户批准；仅适用于带验收条目的里程碑）'
+                : '；独立里程碑（无子验收条目）不能用 waive，做不完就留着或用 goal_note（action:"add"）记一条未完结事项';
             // ★ 留痕（面板上查得到）：「尝试完成被拒 + 还差哪几个里程碑」。
             try {
                 const blockedAt = now();
@@ -10503,14 +10650,14 @@ downgradeApproved = null,
                         type: '',
                         content: `标完成被拒（验收还差 ${pendingMilestones.length} 个里程碑）`,
                         evidence: pendingMilestones
-                            .map(({ item, milestone }) => `${item.index}.${milestone.id}`)
+                            .map((one) => `${one.item}.${one.id}`)
                             .join(','),
                         status: 'open',
                         source: 'complete-blocked',
                         count: pendingMilestones.length,
-                        items: pendingMilestones.map(({ item, milestone }) => ({
-                            id: String(milestone.id ?? ''),
-                            label: `第 ${item.index} 条「${item.title}」的里程碑 ${milestone.title}`,
+                        items: pendingMilestones.map((one) => ({
+                            id: String(one.id ?? ''),
+                            label: `第 ${one.item} 条「${one.itemTitle}」的里程碑 ${one.title}`,
                         })),
                     },
                 });
@@ -10525,20 +10672,16 @@ downgradeApproved = null,
                 kind: 'complete',
                 revision: await ledger.currentRevision(goalId),
                 acceptance: acceptanceState.items,
-                pendingMilestones: pendingMilestones.map(({ item, milestone }) => ({
-                    item: item.index,
-                    itemTitle: item.title,
-                    id: milestone.id,
-                    title: milestone.title,
+                pendingMilestones: pendingMilestones.map((one) => ({
+                    item: one.item,
+                    itemTitle: one.itemTitle,
+                    id: one.id,
+                    title: one.title,
                 })),
                 openCount: pendingMilestones.length,
                 message: `这个目标还不能标完成：验收还没做完（还差 ${pendingMilestones.length} 个里程碑）。\n${lines.join('\n')}\n`
-                    + '用 goal_milestone（action:"accept"）逐条标完成：'
-                    // ★★★ t191（N1）：**收尾闸也说同一条规则** —— 以前这里写「声明了判据（checks / judge）的免证据」，
-                    //   可 judge=model 也声明了 judge ⇒ 把「要交」的老迁移件说成「免证据」，照做的模型必被拒。
-                    + EVIDENCE_REQUIRED_RULE
-                    + '（带 milestoneId 指明是哪一条），'
-                    + '再调用 goal_lifecycle（action:"complete"）。本次没有写入账本。',
+                    + acceptHint + waiveHint
+                    + '，再调用 goal_lifecycle（action:"complete"）。本次没有写入账本。',
             };
         }
         const at = now();

@@ -20,6 +20,7 @@ import {
   agentIdCandidates,
   buildGoalToolDefinitions,
   checkEvidenceCommand,
+  createDebtService,
   createNativeGoalSync,
   evidencePlaceholderReasonOf,
   goalIdOf,
@@ -47,6 +48,8 @@ import {
 // ★★★ t195：旧词「验收条件」的**注释豁免清单**已随那条守卫一起搬进
 //   test/behavior-contract-matrix.test.mjs（M5 那一节）—— 本文件不再留第二份。
 import { actionFromExecution, evaluateAction } from '../src/rules.js';
+// ★ 2026-12-19（t8/F-D/E/G）：别名归一、码点计数、加额触发口径的回归用例直接调 critic 纯函数。
+import { collectStream, excerptModelText, reviewMilestoneEvidence } from '../src/critic.js';
 
 /**
  * 假 goals 服务：**记录每一次调用**（调用序列就是本单要的证据）。
@@ -3093,15 +3096,37 @@ test('★★★ t83：验收条目下还有未完成里程碑时，goal_complete
   assert.equal(done.ok, true, `验收做完必须能收尾（实际：${done.message}）`);
 });
 
-test('★★★ t83：旧式验收条（没有里程碑）**不拦**收尾 —— 老会话不许突然关不掉', async () => {
+test('★★★ t83（2026-12-19 复核 §4.5）：旧式验收条落盘成独立里程碑后，未勾时收尾闸也拒绝并逐条列出；勾完才放行', async () => {
   const ledger = createLedger(memoryLedgerPort());
-  const definitions = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const definitions = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+  });
   const declare = definitions.find((d) => d.name === 'goal_lifecycle');
+  const accept = definitions.find((d) => d.name === 'goal_milestone');
   const complete = definitions.find((d) => d.name === 'goal_lifecycle');
   const exec = { agent: { session: { id: 's83e' } } };
   await declare.execute({ action: 'declare', objective: '老会话收尾', acceptance: ['跑通测试'] }, exec);
+  // ★ 旧式纯文本验收条落盘后 = 一条没有子验收条目的独立里程碑（m1）；
+  //   §4.5 起收尾闸与里程碑提醒/清单同一把尺：未勾 ⇒ 拒绝并列出，不再放行。
+  const blocked = await complete.execute({ action: 'complete', reason: '老会话照旧能收尾' }, exec);
+  assert.equal(blocked.ok, false, '★★ 未勾的独立里程碑必须挡住收尾');
+  assert.match(String(blocked.message), /验收还没做完/u, '★ 要按完整口径说清验收还没做完');
+  assert.match(String(blocked.message), /跑通测试/u, '★ 逐条列出还差哪一条（标题）');
+  assert.match(String(blocked.message), /m1/u, '★ 逐条列出还差哪一条（id）');
+  assert.match(String(blocked.message), /waive/u, '★ 写明可以 accept 或 waive');
+  assert.equal(blocked.pendingMilestones?.length, 1, '★ 结构化差额也要给出来');
+  assert.equal(blocked.pendingMilestones?.[0]?.id, 'm1');
+  const blockedHistory = await ledger.history('s83e');
+  assert.equal(blockedHistory.some((one) => one.kind === 'complete'), false, '★ 拒绝不许写完成记录');
+  assert.equal(blockedHistory.some((one) => one.kind === 'complete-blocked'), true, '★ 拒绝要留痕（complete-blocked）');
+
+  // 勾上这条独立里程碑 → 放行。
+  const accepted = await accept.execute({ action: 'accept', index: 1, evidence: 'node --test' }, exec);
+  assert.equal(accepted.ok, true, `按独立里程碑勾上必须成功（实际：${accepted.message}）`);
   const done = await complete.execute({ action: 'complete', reason: '老会话照旧能收尾' }, exec);
-  assert.equal(done.ok, true, `旧式验收条不该拦收尾（实际：${done.message}）`);
+  assert.equal(done.ok, true, `勾完之后必须能收尾（实际：${done.message}）`);
 });
 
 // ── 里程碑措辞：schema 说清「必须可验证」+ 声明期给提示（只提醒，不拦截）────
@@ -5716,4 +5741,253 @@ test('★★★ t191：rubric-only 且没有验收员 ⇒ 回执说「判据已�
 
 // ★★★ t195：这条守卫已**并入** test/behavior-contract-matrix.test.mjs ——
 //   矩阵「M3 goalId」那一节（+ 每个格子对返回值的 goalId 断言）
+// ══════════════════════════════════════════════════════════════════════════
+// t8 复审打回修复（t11 F-A..F-G）的回归用例
+// ══════════════════════════════════════════════════════════════════════════
+
+test('★★★ t8/F-A：reviewer-down 欠账自动结清后再次未评审 ⇒ 新记一条 open 欠账（新 id），回执 debtId 指新那条', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  let review = { verdict: 'pass', reason: '验收员返回的不是合法 JSON（空回复：模型什么也没回）', degraded: true };
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+    reviewEvidence: async () => review,
+  });
+  const exec = { agent: { session: { id: 't8-fa-down' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+  await call('goal_lifecycle', { action: 'declare', objective: 'F-A 去重只对未结', acceptance: ['跑通测试'] });
+
+  // ① 第一次未评审 ⇒ open 欠账 oldId。
+  const first = await call('goal_milestone', { action: 'accept', index: 1, evidence: 'node --version' });
+  assert.equal(first.ok, false);
+  assert.equal(first.reviewerDown, true);
+  const oldId = String(first.debtId ?? '');
+  assert.ok(oldId !== '', '★ 第一次未评审要有欠账 id');
+  const before = await call('goal_note', { action: 'list' });
+  const oldDebt = before.debts.find((one) => one.id === oldId);
+  assert.equal(oldDebt?.status, 'open');
+
+  // ② 后来通过 ⇒ oldId 自动结清为 done。
+  review = { verdict: 'pass', reason: '恢复了，证据够', degraded: false };
+  const passed = await call('goal_milestone', { action: 'accept', index: 1, evidence: 'node --test' });
+  assert.equal(passed.ok, true, `恢复后必须通过（实际：${passed.message}）`);
+  const settled = await call('goal_note', { action: 'list' });
+  assert.equal(settled.debts.find((one) => one.id === oldId)?.status, 'done', '★ 旧欠账已自动结清');
+
+  // ③ 再次未评审 ⇒ 不能复用已结清的 oldId；必须新记一条 open 欠账（新 id，同 check）。
+  review = { verdict: 'pass', reason: '验收员返回的不是合法 JSON（输出被上限截断（思考 9 字、正文 0 字））', degraded: true };
+  const again = await call('goal_milestone', { action: 'accept', index: 1, evidence: 'node --test --test-reporter=spec' });
+  assert.equal(again.ok, false);
+  assert.equal(again.reviewerDown, true);
+  const newId = String(again.debtId ?? '');
+  assert.ok(newId !== '', '★ 再次未评审回执必须带新的欠账 id');
+  assert.notEqual(newId, oldId, '★★ 回执 debtId 必须指向新欠账，不能指回已结清的旧欠账');
+  const after = await call('goal_note', { action: 'list' });
+  const oldAfter = after.debts.find((one) => one.id === oldId);
+  const newDebt = after.debts.find((one) => one.id === newId);
+  assert.equal(oldAfter?.status, 'done', '★ 旧欠账仍是 done 留痕');
+  assert.ok(newDebt, '★★ 欠账清单里必须有那条新欠账');
+  assert.equal(newDebt.status, 'open', '★★ 新欠账必须是 open');
+  assert.equal(newDebt.check, oldDebt.check, '★ 同身份 ⇒ 同 check');
+  assert.equal(after.debts.filter((one) => one.status === 'open').length, 1, '★ 恰有一条 open（新那条）');
+
+  // ④ 新 open 欠账照旧挡完成。
+  const blocked = await call('goal_lifecycle', { action: 'complete', reason: '收尾理由写得够长能过门槛' });
+  assert.equal(blocked.ok, false);
+  assert.match(String(blocked.message), /还有 1 条欠账没清/u, '★ 新的 open 欠账必须重新挡完成');
+});
+
+test('★★★ t8/F-A（同步）：milestone-lock 旧欠账已结清后再撞锁死 ⇒ 新记一条 open 欠账（新 id），不吞', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+    reviewEvidence: async () => ({ verdict: 'insufficient', reason: '缺可观察读数：还看不到行为断言', degraded: false }),
+  });
+  const exec = { agent: { session: { id: 't8-fa-lock' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+  await call('goal_lifecycle', {
+    action: 'declare', objective: 'F-A 锁死欠账重新记',
+    acceptance: [{ title: '第一条验收', milestones: [{ id: 'm1', title: '里程碑A' }] }],
+  });
+
+  // 3 次未过触发 milestone-lock（第 3 次仍失败）⇒ open 欠账 lock1。
+  for (const command of ['node --test a', 'node --test b', 'node --test c']) {
+    const failed = await call('goal_milestone', { action: 'accept', index: 1, milestone: 'm1', evidence: command });
+    assert.equal(failed.ok, false);
+  }
+  const firstList = await call('goal_note', { action: 'list' });
+  const lock1 = firstList.debts.find((one) => String(one.check ?? '').startsWith('milestone-lock:') && one.status === 'open');
+  assert.ok(lock1, '★ 第 3 次失败应记出 milestone-lock open 欠账');
+
+  // 手动结清旧欠账（模拟旧欠账已 done）。
+  const service = createDebtService({ ledger });
+  const settledOld = await service.settle({ sessionId: 't8-fa-lock', id: lock1.id, action: 'done', why: '手动清账' });
+  assert.equal(settledOld.ok, true);
+
+  // 再连续失败到阈值（settle 会打断连续计数 ⇒ 重新数 3 次才到锁死）：已结清的旧 check 不许吞掉新欠账。
+  for (const command of ['node --test d', 'node --test e', 'node --test f']) {
+    const again = await call('goal_milestone', { action: 'accept', index: 1, milestone: 'm1', evidence: command });
+    assert.equal(again.ok, false);
+  }
+  const secondList = await call('goal_note', { action: 'list' });
+  const locks = secondList.debts.filter((one) => String(one.check ?? '').startsWith('milestone-lock:'));
+  const oldAfter = locks.find((one) => one.id === lock1.id);
+  const newOpen = locks.find((one) => one.id !== lock1.id && one.status === 'open');
+  assert.equal(oldAfter?.status, 'done', '★ 旧锁死欠账仍是 done 留痕');
+  assert.ok(newOpen, '★★ 必须新记一条 open 的 milestone-lock 欠账（新 id）');
+  assert.equal(newOpen.check, lock1.check, '★ 同身份 ⇒ 同 check');
+  assert.equal(secondList.debts.filter((one) => one.status === 'open').length, 1, '★ 新欠账是唯一 open');
+});
+
+test('★★ t8/F-B：收尾拒绝文案按待办类型分措辞 —— 独立里程碑不提示可用 waive，带子验收才提示 waive', async () => {
+  // ① 只有独立里程碑（无子验收条目）。
+  {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't8-fb-bare' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    await call('goal_lifecycle', {
+      action: 'declare', objective: 'F-B 独立里程碑措辞',
+      milestones: [{ id: 'm1', title: '独立甲', acceptance: [] }],
+    });
+    const blocked = await call('goal_lifecycle', { action: 'complete', reason: '收尾理由写得够长能过门槛' });
+    assert.equal(blocked.ok, false);
+    const message = String(blocked.message ?? '');
+    assert.match(message, /goal_milestone（action:"accept"）/u, '★ 要说清用 accept 逐条补齐');
+    assert.match(message, /不能用 waive/u, '★ 独立里程碑必须点明不能用 waive');
+    assert.match(message, /做不完就留着/u, '★ 给「做不完就留着」的出路');
+    assert.match(message, /goal_note（action:"add"）/u, '★ 给记 note 的出路');
+    assert.doesNotMatch(message, /确实不做、用户同意豁免的用 goal_milestone/u, '★ 独立里程碑不许把 waive 说成可用动作');
+  }
+  // ② 带子验收条目的里程碑 ⇒ 才提示 waive。
+  {
+    const ledger = createLedger(memoryLedgerPort());
+    const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+    const exec = { agent: { session: { id: 't8-fb-child' } } };
+    const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+    await call('goal_lifecycle', {
+      action: 'declare', objective: 'F-B 带子验收措辞',
+      milestones: [{ id: 'm1', title: '带子验收', acceptance: [{ id: 'a1', claim: '甲' }] }],
+    });
+    const blocked = await call('goal_lifecycle', { action: 'complete', reason: '收尾理由写得够长能过门槛' });
+    assert.equal(blocked.ok, false);
+    const message = String(blocked.message ?? '');
+    assert.match(message, /确实不做、用户同意豁免的用 goal_milestone（action:"waive"）/u, '★ 带子验收才提示可用 waive');
+    assert.match(message, /仅适用于带验收条目的里程碑/u, '★ 写明 waive 的适用范围');
+    assert.doesNotMatch(message, /不能用 waive/u, '★ 带子验收不该说不许 waive');
+  }
+});
+
+test('★★ t8/F-D：finish.reason.kind 别名归一（max-tokens / max_tokens / length / max_output_tokens）并触发截断加额', async () => {
+  const direct = await collectStream((async function* () {
+    yield { type: 'finish', reason: { kind: 'max_output_tokens' } };
+  })());
+  assert.equal(direct.finishKind, 'max-tokens', '★ max_output_tokens 归一成 max-tokens');
+
+  for (const alias of ['max-tokens', 'max_tokens', 'length', 'max_output_tokens', 'MAX_OUTPUT_TOKENS']) {
+    const seen = [];
+    const llm = {
+      stream(options) {
+        seen.push(options);
+        return (async function* () {
+          yield { type: 'reasoning-delta', index: 0, text: '想' };
+          yield { type: 'finish', reason: { kind: alias } };
+        })();
+      },
+    };
+    const review = await reviewMilestoneEvidence({
+      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', llm,
+      logger: { warn() {}, info() {}, debug() {}, error() {} },
+    });
+    assert.equal(review.degraded, true, `★ ${alias}：截断仍归未评审`);
+    assert.ok(review.reason.includes('输出被上限截断'), `★ ${alias}：必须按截断报（实际：${review.reason}）`);
+    assert.ok(review.reason.includes('finish=max-tokens'), `★ ${alias}：读数里归一成 finish=max-tokens`);
+    assert.deepEqual(seen.map((one) => one.maxTokens), [2048, 4096], `★ ${alias}：第一次 2048、截断后第二次 4096`);
+  }
+});
+
+test('★★ t8/F-E：字数与摘录统一按码点计（emoji 不被 UTF-16 长度算成 2 字/切半）', async () => {
+  const emoji = '😀';
+  const excerpt = excerptModelText(emoji.repeat(10), 5);
+  assert.equal(excerpt, emoji.repeat(5) + '…', '★ 摘录按码点切 5 个，不切坏代理对');
+  assert.equal(Array.from(excerpt).length, 6, '★ 5 码点 + 1 省略号');
+  const collected = await collectStream((async function* () {
+    yield { type: 'reasoning-delta', index: 0, text: emoji.repeat(2) };
+    yield { type: 'text-delta', text: emoji.repeat(3) };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  })());
+  assert.equal(collected.reasoningChars, 2, '★ 思考字数按码点计（2 个 emoji = 2 字，不是 4）');
+  assert.equal(collected.text, emoji.repeat(3), '★ 正文内容原样');
+});
+
+test('★★ t8/F-F：验收通过但匹配不到同身份欠账时，日志点明「有同前缀但身份不同的欠账待人工确认」', async () => {
+  const warnings = [];
+  const ledger = createLedger(memoryLedgerPort());
+  let review = { verdict: 'pass', reason: '验收员返回的不是合法 JSON（空回复：模型什么也没回）', degraded: true };
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger,
+    logger: { warn: (m) => warnings.push(String(m)), info() {}, debug() {}, error() {} },
+    runEvidence: async () => ({ exitCode: 0, output: 'ok' }),
+    reviewEvidence: async () => review,
+  });
+  const exec = { agent: { session: { id: 't8-ff-log' } } };
+  const call = (name, args) => defs.find((one) => one.name === name).execute(args, exec);
+  await call('goal_lifecycle', { action: 'declare', objective: 'F-F 日志', acceptance: ['甲', '乙'] });
+  // 乙未评审 ⇒ 留一条 open reviewer-down 欠账（同前缀、不同身份）。
+  const downB = await call('goal_milestone', { action: 'accept', index: 2, evidence: 'node --version' });
+  assert.equal(downB.ok, false);
+  // 甲通过 ⇒ 甲没有同身份欠账可结；应留可读日志指出有同前缀但身份不同的欠账待人工确认。
+  review = { verdict: 'pass', reason: '够了', degraded: false };
+  const okA = await call('goal_milestone', { action: 'accept', index: 1, evidence: 'node --version' });
+  assert.equal(okA.ok, true, `甲通过必须成功（实际：${okA.message}）`);
+  const joined = warnings.join('\n');
+  assert.ok(joined.includes('验收通过但没匹配到同身份欠账'), '★ 匹配不到时要有日志');
+  assert.ok(joined.includes('有同前缀但身份不同的欠账待人工确认'), '★ 日志必须点明待人工确认');
+  assert.ok(joined.includes('reviewer-down:'), '★ 日志列出同前缀欠账身份');
+});
+
+test('★★ t8/F-G：加额只认 max-tokens 或明确 JSON 半截；非半截的坏 JSON 仍 2048 重试', async () => {
+  // ① 明确半截：没闭合的大括号 + 解析器明说「没有闭合（缺 }）」⇒ 第二次加额 4096。
+  {
+    const seen = [];
+    const llm = {
+      stream(options) {
+        seen.push(options);
+        return (async function* () {
+          yield { type: 'text-delta', text: '{"verdict":"pass","reason":"abc' };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        })();
+      },
+    };
+    const review = await reviewMilestoneEvidence({
+      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', llm,
+      logger: { warn() {}, info() {}, debug() {}, error() {} },
+    });
+    assert.equal(review.degraded, true);
+    assert.deepEqual(seen.map((one) => one.maxTokens), [2048, 4096], '★ 明确 JSON 半截 ⇒ 第二次加额 4096');
+  }
+  // ② 不是半截的坏 JSON（有未闭合括号但解析错误不是 end-of-input / 没有闭合）⇒ 不加额。
+  {
+    const seen = [];
+    const llm = {
+      stream(options) {
+        seen.push(options);
+        return (async function* () {
+          yield { type: 'text-delta', text: '{"a":{"b":1}' };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        })();
+      },
+    };
+    const review = await reviewMilestoneEvidence({
+      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', llm,
+      logger: { warn() {}, info() {}, debug() {}, error() {} },
+    });
+    assert.equal(review.degraded, true);
+    assert.deepEqual(seen.map((one) => one.maxTokens), [2048, 2048], '★ 非明确半截的坏 JSON 不加额（仍 2048 × 2）');
+  }
+});
 //   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）

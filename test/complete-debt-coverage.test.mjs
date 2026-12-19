@@ -78,9 +78,10 @@ test('★★ 168-② 验收**已经做完**：挂那条验收的欠账 → **不
             objective: '口径统一测试',
             allow: [],
             deny: [],
+            // ★ 2026-12-19（§4.5）：收尾闸也看独立里程碑 —— 这里只留本条用例要用的「第一条验收」，
+            //   并把它勾上（下面 accept 记录）⇒ 不再因为一条无关的未完成验收被拒。
             acceptance: [
                 { title: '第一条验收', milestones: [] },
-                { title: '第二条验收', milestones: [] },
             ],
         },
         by: 'human',
@@ -306,7 +307,8 @@ test('★ v5/P2-1：note 销掉之后 ⇒ complete 不再被它挡路', async ()
             objective: 'note 收尾闸',
             allow: [],
             deny: [],
-            acceptance: [{ title: '第一条验收', milestones: [] }],
+            // ★ 2026-12-19（§4.5）：本条只测 note 闸；不声明未勾的独立里程碑，免得被验收闸先挡。
+            acceptance: [],
         },
         by: 'human',
         reason: 'test fixture',

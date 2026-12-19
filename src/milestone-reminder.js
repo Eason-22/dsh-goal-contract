@@ -1,11 +1,12 @@
 /**
  * 里程碑更新提醒（`milestone-reminder`）—— **纯函数模块**（零 IO、确定性、坏输入不抛错）。
  *
- * ★ 口径（docs/requirements-simplify-20261217.md §2.4）：
+ * ★ 口径（2026-12-19 复核方案 §4.1 / §4.2 / §4.4）：
  *   · 证据只取助手给用户看的**最终回复正文**里的明确完成句；
  *   · 必须与当前**仍未勾选**的里程碑 / 验收条目有共有**实词**线索（泛词不算）；
  *   · 只提醒 active 且存在未勾项的目标；已勾 / 已豁免 / 已结案 / 非 active 一律不提；
- *   · 双冷却：距上次实际注入至少 24 个模型步 AND 至少 4 个 turn；
+ *   · 双冷却：距上次实际注入至少 24 个模型步 AND 至少 4 个 turn（冷却只延后，不丢弃）；
+ *   · 文案是软提醒（文案 B），由模型自己判断是否去查清单并提交验收；不点名任何条目；
  *   · 不自动勾选、不阻断、不写任何状态（落盘与接线在 src/index.js）。
  *
  * ★ 依赖：只 import ./rules.js 的线索纯函数 / 契约纯函数与 ./ledger.js 的归约纯函数；
@@ -33,16 +34,18 @@ export const MILESTONE_REMINDER_CLASS = 'milestone-reminder';
 export const MILESTONE_REMINDER_MIN_STEPS = 24;
 /** 冷却：至少 4 个 turn。 */
 export const MILESTONE_REMINDER_MIN_TURNS = 4;
-/** 一次文案最多提 2 条。 */
-export const MILESTONE_REMINDER_MAX_ITEMS = 2;
-/** 标题展示最多 40 码点。 */
-export const MILESTONE_REMINDER_TITLE_MAX = 40;
 /** 状态文件名（落在 <stateDir> 下）。 */
 export const MILESTONE_REMINDER_STATE_FILE = 'milestone-reminder.json';
-/** 状态文件版本。 */
-export const MILESTONE_REMINDER_STATE_VERSION = 1;
+/** 状态文件版本（v2：新增落盘的待发标记 / 未过提醒 / 未过事件水位；v1 可读）。 */
+export const MILESTONE_REMINDER_STATE_VERSION = 2;
 /** 文案抬头。 */
 export const MILESTONE_REMINDER_HEADLINE = '【里程碑更新提醒】';
+/** 未过提醒抬头。 */
+export const MILESTONE_FAILED_REMINDER_HEADLINE = '【里程碑未过提醒】';
+/** 里程碑更新提醒文案（逐字，软提醒：只提供线索，由模型自己判断）。 */
+export const MILESTONE_REMINDER_TEXT = `${MILESTONE_REMINDER_HEADLINE}检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就马上用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，让用户看到真实进度；如果还没完成，或这条提醒不对，直接忽略本条即可，不影响你继续做事。`;
+/** 里程碑未过提醒文案（逐字：新出现验收被拒或验收员未评审之后的下一个模型步注入一次）。 */
+export const MILESTONE_FAILED_REMINDER_TEXT = `${MILESTONE_FAILED_REMINDER_HEADLINE}你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。`;
 
 /** 句级「明确完成句」的正向完成表达（子串命中，按此表唯一口径；不得只靠再加泛词放宽）。 */
 export const MILESTONE_COMPLETION_MARKERS = Object.freeze([
@@ -266,11 +269,11 @@ export function isMilestoneReminderEligible(contract, entries) {
 
 /**
  * 句级匹配：对每个明确完成句与每个 pending 条目做共有实词线索匹配。
- * 返回命中条目（每项附 sentence / sharedClues / score），按 score 降序、最长共有线索码点数降序、
- * pending 原顺序升序排序，最多截取 MILESTONE_REMINDER_MAX_ITEMS 条；无命中 → []。
+ * 只回答「哪些未勾项被命中」：按 pending 原顺序返回全部命中项（每项附 best sentence / sharedClues），
+ * 不按分数排序、不截断（文案 B 不点名，命中条数只用于审计理由）；无命中 → []。
  *
  * @param {{replyText?: any, pending?: any[]}} [input]
- * @returns {Array<{key:string,kind:string,milestoneId:string,acceptanceId:string,title:string,sentence:string,sharedClues:string[],score:number}>}
+ * @returns {Array<{key:string,kind:string,milestoneId:string,acceptanceId:string,title:string,sentence:string,sharedClues:string[]}>}
  */
 export function matchPendingMilestones({ replyText, pending } = {}) {
     try {
@@ -278,8 +281,8 @@ export function matchPendingMilestones({ replyText, pending } = {}) {
         if (items.length === 0) return [];
         const sentences = extractCompletionSentences(replyText);
         if (sentences.length === 0) return [];
-        const candidates = [];
-        items.forEach((item, pendingIndex) => {
+        const out = [];
+        items.forEach((item) => {
             if (!item || typeof item !== 'object' || Array.isArray(item)) return;
             const key = String(item.key ?? '').trim();
             if (key === '') return;
@@ -290,37 +293,26 @@ export function matchPendingMilestones({ replyText, pending } = {}) {
                 const sentenceClues = contentCluesOf(sentence);
                 const shared = sentenceClues.filter((clue) => titleClues.has(clue));
                 if (shared.length === 0) return;
-                const score = shared.length;
                 const longest = shared.reduce((max, clue) => Math.max(max, Array.from(clue).length), 0);
                 const better = best === null
-                    || score > best.score
-                    || (score === best.score && longest > best.longest)
-                    || (score === best.score && longest === best.longest && sentenceIndex < best.sentenceIndex);
+                    || shared.length > best.shared.length
+                    || (shared.length === best.shared.length && longest > best.longest)
+                    || (shared.length === best.shared.length && longest === best.longest && sentenceIndex < best.sentenceIndex);
                 if (!better) return;
-                best = { sentence, sentenceIndex, shared, score, longest };
+                best = { sentence, sentenceIndex, shared, longest };
             });
             if (best === null) return;
-            candidates.push({
-                pendingIndex,
-                match: {
-                    key: String(item.key),
-                    kind: String(item.kind ?? ''),
-                    milestoneId: String(item.milestoneId ?? ''),
-                    acceptanceId: String(item.acceptanceId ?? ''),
-                    title: String(item.title ?? ''),
-                    sentence: best.sentence,
-                    sharedClues: best.shared,
-                    score: best.score,
-                },
-                longest: best.longest,
+            out.push({
+                key: String(item.key),
+                kind: String(item.kind ?? ''),
+                milestoneId: String(item.milestoneId ?? ''),
+                acceptanceId: String(item.acceptanceId ?? ''),
+                title: String(item.title ?? ''),
+                sentence: best.sentence,
+                sharedClues: best.shared,
             });
         });
-        candidates.sort((a, b) => (
-            (b.match.score - a.match.score)
-            || (b.longest - a.longest)
-            || (a.pendingIndex - b.pendingIndex)
-        ));
-        return candidates.slice(0, MILESTONE_REMINDER_MAX_ITEMS).map((one) => one.match);
+        return out;
     } catch {
         // degrade: 坏输入降级为空结果，不抛错
         return [];
@@ -353,48 +345,18 @@ export function milestoneReminderCoolingDown({ currentStep, currentTurn, lastInj
     }
 }
 
-function displayTitleOf(item) {
-    const raw = String(item?.title ?? '').trim();
-    const fallback = String(item?.milestoneId ?? '').trim()
-        || String(item?.acceptanceId ?? '').trim()
-        || '（未命名）';
-    const titleStr = raw !== '' ? raw : fallback;
-    const points = Array.from(titleStr);
-    if (points.length > MILESTONE_REMINDER_TITLE_MAX) {
-        return `${points.slice(0, MILESTONE_REMINDER_TITLE_MAX - 1).join('')}…`;
-    }
-    return titleStr;
-}
-
-function idsLabelOf(item) {
-    const milestoneId = String(item?.milestoneId ?? '');
-    if (String(item?.kind ?? '') === 'acceptance') {
-        return `milestoneId="${milestoneId}", acceptanceId="${String(item?.acceptanceId ?? '')}"`;
-    }
-    return `milestoneId="${milestoneId}"`;
-}
-
 /**
- * 生成注入文案（逐字模板）；matches 为空 → ''。只取排序后的前 2 条。
+ * 生成注入文案（文案 B，逐字，唯一一份）；无命中 → ''。不点名条目、不拼 milestoneId。
  *
  * @param {any} matches 命中条目数组。
  * @returns {string}
  */
 export function milestoneReminderText(matches) {
     try {
-        const list = Array.isArray(matches)
-            ? matches.filter((one) => one && typeof one === 'object' && !Array.isArray(one))
-            : [];
-        if (list.length === 0) return '';
-        const picked = list.slice(0, MILESTONE_REMINDER_MAX_ITEMS);
-        if (picked.length === 1) {
-            const item = picked[0];
-            return `${MILESTONE_REMINDER_HEADLINE}你刚才说的事已完成，但「${displayTitleOf(item)}」还没勾选：`
-                + `请核对后用 goal_milestone(action:"accept") 并附证据（${idsLabelOf(item)}）；不自动勾选，也不阻断。`;
-        }
-        const [first, second] = picked;
-        return `${MILESTONE_REMINDER_HEADLINE}你刚才说的事已完成，但「${displayTitleOf(first)}」和「${displayTitleOf(second)}」还没勾选：`
-            + `请逐条核对后用 goal_milestone(action:"accept") 并附证据（${idsLabelOf(first)}；${idsLabelOf(second)}）；不自动勾选，也不阻断。`;
+        const has = Array.isArray(matches)
+            && matches.some((one) => one && typeof one === 'object' && !Array.isArray(one)
+                && String(one.key ?? '').trim() !== '');
+        return has ? MILESTONE_REMINDER_TEXT : '';
     } catch {
         // degrade: 坏输入降级为空结果，不抛错
         return '';
@@ -407,10 +369,11 @@ function toNonNegativeNumber(value) {
 }
 
 /**
- * 规整落盘状态（坏形状回落 {version:1, sessions:{}}；只保留白名单键与非负有限数值）。
+ * 规整落盘状态（坏形状回落 `{version:2, sessions:{}}`；只保留白名单键与非负有限数值）。
+ * 旧 v1 状态可直接读：`stepSeq` / 冷却字段保留，新字段默认「没有待发、没有未过待提醒、水位未初始化(-1)」。
  *
  * @param {any} raw 读盘解析后的对象。
- * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number}>}}
+ * @returns {{version:number, sessions: Record<string, {stepSeq:number,lastInjectedStep:number,lastInjectedTurn:number,lastInjectedAt:number,pendingReminder:{at:number,step:number,turn:number}|null,pendingFailedReminder:boolean,acceptanceFailedWatermark:number}>}}
  */
 export function normalizeMilestoneReminderState(raw) {
     const empty = { version: MILESTONE_REMINDER_STATE_VERSION, sessions: {} };
@@ -425,12 +388,28 @@ export function normalizeMilestoneReminderState(raw) {
             if (sessionId === '' || sessionId === '__proto__' || sessionId === 'constructor' || sessionId === 'prototype') continue;
             const value = source[sessionId];
             if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+            const pendingRaw = value.pendingReminder;
+            const pendingReminder = pendingRaw && typeof pendingRaw === 'object' && !Array.isArray(pendingRaw)
+                ? {
+                    at: toNonNegativeNumber(pendingRaw.at),
+                    step: toNonNegativeNumber(pendingRaw.step),
+                    turn: toNonNegativeNumber(pendingRaw.turn),
+                }
+                : null;
+            const watermarkRaw = value.acceptanceFailedWatermark;
+            const acceptanceFailedWatermark = (typeof watermarkRaw === 'number'
+                && Number.isInteger(watermarkRaw) && watermarkRaw >= 0)
+                ? watermarkRaw
+                : -1;
             Object.defineProperty(sessions, sessionId, {
                 value: {
                     stepSeq: toNonNegativeNumber(value.stepSeq),
                     lastInjectedStep: toNonNegativeNumber(value.lastInjectedStep),
                     lastInjectedTurn: toNonNegativeNumber(value.lastInjectedTurn),
                     lastInjectedAt: toNonNegativeNumber(value.lastInjectedAt),
+                    pendingReminder,
+                    pendingFailedReminder: value.pendingFailedReminder === true,
+                    acceptanceFailedWatermark,
                 },
                 enumerable: true,
                 writable: true,

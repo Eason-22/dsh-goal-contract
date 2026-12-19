@@ -535,7 +535,8 @@ test('★★ t11 F-K：内容一字未改的重复 declare → 硬拒；已完�
   const defs = buildGoalToolDefinitions({ ledger, downgradeApproved: async () => true, confirmCompletion: __confirm });
   const declare = toolOf(defs, 'goal_lifecycle');
   const complete = toolOf(defs, 'goal_lifecycle');
-  const declared = await declare.execute({ action: 'declare', objective: '把面板做完', acceptance: ['跑通测试'] }, EXEC);
+  // ★ 2026-12-19（§4.5）：本条只测空转 declare 与已完成目标状态；不声明未勾的独立里程碑。
+  const declared = await declare.execute({ action: 'declare', objective: '把面板做完', acceptance: [] }, EXEC);
   assert.equal(declared.ok, true, `首次声明必须成功（实际：${declared.message}）`);
   await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);
   const done = await complete.execute({ action: 'complete', reason: '做完了，收工可以结案了' }, EXEC);

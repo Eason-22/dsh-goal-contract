@@ -46,6 +46,26 @@ test('★ 二审总预算：预算花完就停手，不再逐条路线重试（�
   assert.ok(elapsed < 5000, `总耗时必须被预算卡住（实测 ${elapsed}ms），不许等 4 次超时`);
 });
 
+test('★ 截断加额重试也要守 120 秒总预算：第一次截断就把预算花光 ⇒ 不再加额重试', async () => {
+  let calls = 0;
+  const llm = {
+    stream: () => (async function* generate() {
+      calls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      yield { type: 'reasoning-delta', index: 0, text: '思考占满' };
+      yield { type: 'finish', reason: { kind: 'max-tokens' } };
+    })(),
+  };
+  const review = await reviewMilestoneEvidence({
+    milestone: 'M1 能过', evidence: 'node --version', exitCode: 0, output: 'v22.11.0',
+    llm, config: { timeoutMs: 5000, budgetMs: 20, fallback: { provider: 'fb', model: 'fb-model' } },
+    logger: QUIET,
+  });
+  assert.equal(calls, 1, '★ 预算用完后截断也不再重试（不会从 2 次变更多）');
+  assert.equal(review.degraded, true, '★ 仍是未评审');
+  assert.match(String(review.reason), /预算/u, '★ 理由说清是总时长超预算');
+});
+
 test('★ 默认预算是有限值且不超过 120 秒（不许回到「最坏 4 次超时」）', () => {
   assert.ok(Number.isFinite(CRITIC_DEFAULT_BUDGET_MS), '默认预算必须是有限数字');
   assert.ok(
