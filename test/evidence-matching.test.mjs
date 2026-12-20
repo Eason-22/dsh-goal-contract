@@ -6,7 +6,8 @@
  * 但这条结论根本没被证明，里程碑却被错误置为已完成。
  *
  * 两层，样本全部取自**真实实现**，不另造一套桩：
- *   ① **验收员层**（纯内存，不 spawn）：真调 `reviewMilestoneEvidence` + 假 llm，
+ *   ① **验收员层**（纯内存，不 spawn）：真调 `reviewMilestoneEvidence` + 假「固定具名 reviewer 子代理」
+ *      （0.5.7 起唯一模型通道：`reviewer.review({ parent, prompt, signal })`；不再接受裸 llm.stream），
  *      覆盖「不匹配 → insufficient / 匹配 → pass / 拿不准 → insufficient」；
  *   ② **账本层**（要跑命令，可能 EPERM）：真调 `goal_accept`，验证 insufficient 时
  *      **账本里没有 accept 条目**（只有 reject 留痕）—— 这是「有牙齿」的证据。
@@ -29,20 +30,33 @@ import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 const QUIET = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
 
 /**
- * 假 llm：把「模型要说的话」原样吐出来，并回填它实际收到的用户提示词。
- * 桩写法照 `acceptance-reviewer.test.mjs`（同一套，不另造）。
+ * 假「每会话固定验收员子代理」（reviewer-agent 控制器形状）：把这一轮该回的文本原样交出，
+ * 并从整段 prompt（系统提示词 + '\n\n' + 用户提示词）里拆出它实际收到的 system / user。
+ * 0.5.7 起 `reviewMilestoneEvidence` 只走固定 reviewer 通道（不再接受裸 llm.stream）。
  */
-function fakeLlm(reply, seen = {}) {
+function fakeFixedReviewer(reply, seen = {}) {
     return {
-        stream: (request) => {
-            seen.system = String(request?.system ?? '');
-            seen.user = String(request?.messages?.[0]?.content?.[0]?.text ?? '');
-            return (async function* generate() {
-                const half = Math.ceil(reply.length / 2);
-                yield { type: 'text-delta', text: reply.slice(0, half) };
-                yield { type: 'text-delta', text: reply.slice(half) };
-                yield { type: 'finish', reason: { kind: 'stop' } };
-            })();
+        async review(request) {
+            const prompt = String(request?.prompt ?? '');
+            seen.prompt = prompt;
+            seen.requestKeys = request && typeof request === 'object' ? Object.keys(request).sort() : [];
+            const markers = ['\n\n这条里程碑的原文：', '\n\n这条验收条目的原文：', '\n\n这条验收要证明的是：'];
+            let cut = -1;
+            for (const marker of markers) {
+                const at = prompt.indexOf(marker);
+                if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+            }
+            seen.system = cut >= 0 ? prompt.slice(0, cut) : prompt;
+            seen.user = cut >= 0 ? prompt.slice(cut + 2) : '';
+            return {
+                ok: true, degraded: false, text: reply, stopReason: 'completed', error: null,
+                identity: {
+                    parentSessionId: 'test', childId: 'child-test', name: 'reviewer', label: '里程碑验收员',
+                    provider: 'spawn', presetId: 'dsh-goal-contract-reviewer',
+                    created: false, reused: true, coldRestore: true, persisted: true,
+                },
+                messageId: 'msg-test', transport: 'send', aborted: false,
+            };
         },
     };
 }
@@ -55,7 +69,7 @@ const isSandboxRefusal = (message) => /EPERM|沙箱|sandbox|不允许/u.test(Str
 // ── ① 验收员层：不匹配 → insufficient ─────────────────────────────────────
 test('★★ C3：里程碑要 A 文件，证据说的却是 B 文件 → 必须 insufficient（答非所问）', async () => {
     const seen = {};
-    const llm = fakeLlm(
+    const reviewer = fakeFixedReviewer(
         '{"verdict":"insufficient","reason":"答非所问：里程碑要的是 A 文件全绿，证据跑的是 B 文件"}',
         seen,
     );
@@ -65,8 +79,7 @@ test('★★ C3：里程碑要 A 文件，证据说的却是 B 文件 → 必须
         evidence: 'node --test src/b.test.mjs',
         exitCode: 0,
         output: '# pass 5\n# fail 0\nB 文件（src/b.test.mjs）5 条全绿',
-        llm,
-        config: {},
+        reviewer,
         logger: QUIET,
     });
 
@@ -76,19 +89,19 @@ test('★★ C3：里程碑要 A 文件，证据说的却是 B 文件 → 必须
     // 提示词里必须真的把「这一条里程碑」和「这份证据」都递过去，否则验收员无从判断匹配性
     assert.match(seen.user, /A 文件/u, '★ 递过去的提示词要含该条里程碑原文');
     assert.match(seen.user, /src\/b\.test\.mjs/u, '★ 递过去的提示词要含证据命令原文');
+    assert.deepEqual(seen.requestKeys, ['parent', 'prompt'], '★ 经固定 reviewer 子代理通道：只收 parent + 整段 prompt');
 });
 
 // ── ② 验收员层：匹配 → pass ────────────────────────────────────────────────
 test('★★ C3：证据确实点名该条里程碑的文件与读数 → pass（反证：不能一律 insufficient）', async () => {
-    const llm = fakeLlm('{"verdict":"pass","reason":"证据跑的正是 A 文件，12 条全绿，直接支持该条"}');
+    const reviewer = fakeFixedReviewer('{"verdict":"pass","reason":"证据跑的正是 A 文件，12 条全绿，直接支持该条"}');
 
     const review = await reviewMilestoneEvidence({
         milestone: MILESTONE,
         evidence: 'node --test src/a.test.mjs',
         exitCode: 0,
         output: '# pass 12\n# fail 0\nsrc/a.test.mjs 全绿',
-        llm,
-        config: {},
+        reviewer,
         logger: QUIET,
     });
 
@@ -98,7 +111,7 @@ test('★★ C3：证据确实点名该条里程碑的文件与读数 → pass�
 
 // ── ③ 验收员层：拿不准 → 必须 insufficient（偏严格）────────────────────────
 test('★★ C3 反证：证据只沾一点边（拿不准）→ 必须 insufficient，不许默认放过', async () => {
-    const llm = fakeLlm('{"verdict":"insufficient","reason":"只看到目录列表，看不到 12 条测试结果，拿不准"}');
+    const reviewer = fakeFixedReviewer('{"verdict":"insufficient","reason":"只看到目录列表，看不到 12 条测试结果，拿不准"}');
 
     const review = await reviewMilestoneEvidence({
         milestone: MILESTONE,
@@ -106,8 +119,7 @@ test('★★ C3 反证：证据只沾一点边（拿不准）→ 必须 insuffic
         // 提到了文件名，但没有「12 条全绿」这个读数 —— 正是「拿不准」的形状
         output: 'src/a.test.mjs\nsrc/b.test.mjs',
         exitCode: 0,
-        llm,
-        config: {},
+        reviewer,
         logger: QUIET,
     });
 

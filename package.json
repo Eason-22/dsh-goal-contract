@@ -1,6 +1,6 @@
 {
   "name": "dsh-goal-contract",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "type": "module",
   "description": "DSH plugin: goal contract, audit ledger and reviewer for AI agents. Forbidden paths are refused, promises become debts, questions are parked without blocking. Only repeated text is hard-stopped; tool failures, loops and idling get soft reminders.",
   "license": "MIT",

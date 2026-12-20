@@ -456,7 +456,7 @@ import {
 import {
   createCriticGate,
   resolveCriticConfig,
-  // ★ 二审「单次超时」的上限（面板那个输入框与服务端校验都用它）。
+  // ★ 轻量二审「单次超时」的上限（面板那个输入框与服务端校验都用它；仅作用于仍保留保护的轻量二审，里程碑验收员不设自动超时）。
   CRITIC_TIMEOUT_MAX_MS,
   // ★★ t23：路由抽取（目标卡抽取）那一路配置 —— **独立于二审**（面板「路由抽取模型」）。
   resolveRouteExtractConfig,
@@ -467,6 +467,16 @@ import {
   reviewAskDecision,
   signalFingerprint,
 } from './critic.js';
+// ★★ 2026-12-20（用户拍板 · A 方案）：里程碑验收员 = 每会话固定的具名 reviewer 子代理。
+//   这里只做接线：控制器（reviewer-agent.js）负责首建 / 复用同一 childId / 重载冷恢复 / 零工具隔离；
+//   本文件负责按插件加载周期持有控制器、把「每会话身份」持久化到 stateDir、并把它接进 reviewEvidence。
+import {
+  createReviewerAgentController,
+  reviewerStoreKey,
+  REVIEWER_AGENT_LABEL,
+  REVIEWER_PRESET_ID,
+  REVIEWER_PROVIDER_NAME,
+} from './reviewer-agent.js';
 /** 插件名。组合层（cordis.patch.yml）里的包名与此对应。 */
 /**
  * 2026-11-13：往会话里注入「系统说的话」时，消息必须带稳定 id。
@@ -2093,7 +2103,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.6';
+export const PLUGIN_VERSION = '0.5.7';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -2127,7 +2137,7 @@ export const PLUGIN_VERSION = '0.5.6';
 //   2. critic.enabled（布尔，默认 false —— 默认只用代码核对，不调任何模型）
 //   3. critic.provider（字符串，默认 deepseek-account）
 //   4. critic.model（字符串，默认 deepseek-flash）
-//   5. critic.timeoutMs（数字，默认 120000 —— 2026-12-04 用户拍板「120 秒」）
+//   5. critic.timeoutMs（数字，默认 120000 —— 2026-12-04 用户拍板「120 秒」；仅作用于漂移软信号 / 审批越界问句卡等仍保留保护的轻量二审，里程碑验收员不设自动超时）
 //   ★ `critic.rounds`（二审节流）**已下线**（2026-12-04「去掉冷静期」）：判定不看它，
 //     留在设置页只会让人以为「改它有用」⇒ 从 schema 里删掉（老配置里的键被宿主悄悄丢掉，不报错）。
 
@@ -2578,7 +2588,8 @@ export function readCriticOverride(stateDir, { logger = console } = {}) {
     }
     const rounds = Number(parsed.rounds);
     if (Number.isFinite(rounds) && Math.floor(rounds) === rounds && rounds > 0) out.rounds = rounds;
-    // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框存的值（2026-12-04 加）。
+    // ★ 轻量二审（漂移软信号 / 审批越界问句卡）的**单次超时**（毫秒）—— 面板上那个「超时」输入框存的值（2026-12-04 加）。
+    //   仅作用于仍保留保护的轻量二审；里程碑验收员不设自动超时，不受它限制。
     //   合法范围：正数（≤ 600000 = 10 分钟；再大没有意义 —— 单次调用挂住那么久只会把会话卡死）。
     const timeoutMs = Number(parsed.timeoutMs);
     if (Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= CRITIC_TIMEOUT_MAX_MS) {
@@ -2646,7 +2657,8 @@ export function writeCriticOverride(stateDir, patch, { logger = console } = {}) 
     }
     const rounds = Number(patch?.rounds);
     if (Number.isFinite(rounds) && Math.floor(rounds) === rounds && rounds > 0) payload.rounds = rounds;
-    // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+    // ★ 轻量二审（漂移软信号 / 审批越界问句卡）的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+    //   仅作用于仍保留保护的轻量二审；里程碑验收员不设自动超时，不受它限制。
     //   合法范围：正数且 ≤ CRITIC_TIMEOUT_MAX_MS（10 分钟）；不合法 ⇒ **不写这个键**（沿用现值）。
     const timeoutMs = Number(patch?.timeoutMs);
     if (Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= CRITIC_TIMEOUT_MAX_MS) {
@@ -3063,7 +3075,7 @@ export const Config = schemastery.object({
         timeoutMs: schemastery.number()
             .default(120000)
             .volatile()
-            .description('二审复核的超时（毫秒）；超时按「不评审」处理。默认 120 秒（个别模型特别啰嗦，70 秒不够它思考）'),
+            .description('其他仍保留保护的轻量二审（漂移软信号复核 / 审批越界问句卡复核）的单次超时（毫秒）；超时按「未评审」处理。里程碑验收员（标准证据 / 冻结 rubric）不设自动超时与总时长预算，不受此项限制（用户主动取消仍会中止并按未评审处理）。默认 120 秒'),
         // ★ `rounds`（二审节流）**已从 schema 里删掉**（2026-12-04，用户拍板「去掉冷静期」）：
         //   节流去掉后这个数**不参与任何判定**，留在设置页只会让人以为「改它有用」。
         //   老配置里还有这个键 ⇒ 宿主按 schema 校验时**悄悄丢掉**它（unknown keys are stripped），
@@ -5713,6 +5725,98 @@ function writeGoalCreateReminderState(stateDir, state, { logger = console } = {}
     }
 }
 
+/** 里程碑验收员固定身份（父会话 → 同一个 reviewer 子代理 childId）的持久化文件名。 */
+export const REVIEWER_AGENT_STATE_FILE = 'reviewer-agent.json';
+
+/**
+ * 里程碑验收员的**文件型身份存储**（跨插件重载 / 重启保存「这个父会话的 reviewer 是谁」）。
+ *
+ * ★ 形状：`<stateDir>/reviewer-agent.json` → `{ version: 1, reviewers: { "<reviewerStoreKey(父会话id)>": record } }`。
+ *   record 由 reviewer-agent.js 控制器在拿到 childId 的**那一刻**写入；之后每轮评审先 load
+ *   找回同一个 childId（不驻留时由宿主冷恢复同一个子代理），**不会**因为内存丢了就新建一个。
+ * ★ 读失败（文件损坏 / 形状不对）直接抛错 —— 控制器会如实返回 degraded（未评审），
+ *   **绝不**当成「没有记录」去悄悄新建另一个 reviewer。
+ * ★ 写用同目录临时文件 + rename（覆盖式）；rename 不被允许时退回同步直写。全程同步，
+ *   不存在「读-改-写」之间被另一个 await 插队的丢更新。
+ *
+ * @param {string} stateDir 插件状态目录（为空则无法持久化：load 永远 null，save 抛错 → 未评审）。
+ * @param {{logger?: any}} [options]
+ * @returns {{load:(parentSessionId:string)=>object|null, save:(parentSessionId:string, record:object)=>void, delete:(parentSessionId:string)=>void}}
+ */
+export function createReviewerAgentFileStore(stateDir, { logger = console } = {}) {
+    const dir = typeof stateDir === 'string' ? stateDir.trim() : '';
+    const file = dir === '' ? '' : path.join(dir, REVIEWER_AGENT_STATE_FILE);
+    const readRecords = () => {
+        if (file === '') return {};
+        let raw = '';
+        try {
+            raw = fs.readFileSync(file, 'utf8');
+        } catch (error) {
+            if (error?.code === 'ENOENT') return {};
+            throw error;
+        }
+        if (raw.trim() === '') return {};
+        let parsed;
+        try {
+            parsed = JSON.parse(raw);
+        } catch (error) {
+            throw new Error(`验收员身份状态文件 JSON 解析失败：${error?.message ?? error}`);
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('验收员身份状态文件形状不对（应为对象）');
+        }
+        const records = parsed.reviewers;
+        if (records === undefined) return {};
+        if (!records || typeof records !== 'object' || Array.isArray(records)) {
+            throw new Error('验收员身份状态文件的 reviewers 字段形状不对（应为对象）');
+        }
+        return { ...records };
+    };
+    const writeRecords = (records) => {
+        if (file === '') throw new Error('未配置 stateDir，无法持久化验收员身份');
+        fs.mkdirSync(dir, { recursive: true });
+        const text = `${JSON.stringify({ version: 1, reviewers: records }, null, 2)}\n`;
+        const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+        try {
+            fs.writeFileSync(temp, text, 'utf8');
+            fs.renameSync(temp, file);
+        } catch (error) {
+            try { fs.rmSync(temp, { force: true }); } catch (cleanupError) {
+                // degrade: 临时文件清理失败不影响下面退回同步直写
+                void cleanupError;
+            }
+            // 某些文件系统不允许覆盖式 rename → 退回同步直写（仍无 await 插队，不丢并发）。
+            try {
+                fs.writeFileSync(file, text, 'utf8');
+            } catch (writeError) {
+                logger?.warn?.(`[dsh-goal-contract] 验收员身份状态文件写入失败：${writeError?.message ?? writeError}`);
+                throw writeError;
+            }
+            void error;
+        }
+        return records;
+    };
+    return {
+        load(parentSessionId) {
+            const records = readRecords();
+            const key = reviewerStoreKey(parentSessionId);
+            return Object.prototype.hasOwnProperty.call(records, key) ? records[key] : null;
+        },
+        save(parentSessionId, record) {
+            const records = readRecords();
+            records[reviewerStoreKey(parentSessionId)] = { ...record };
+            writeRecords(records);
+        },
+        delete(parentSessionId) {
+            const records = readRecords();
+            const key = reviewerStoreKey(parentSessionId);
+            if (!Object.prototype.hasOwnProperty.call(records, key)) return;
+            delete records[key];
+            writeRecords(records);
+        },
+    };
+}
+
 export function apply(ctx, config = {}) {
   const logger = ctx?.logger ?? console;
   // ★ 配置里的可写叶子在宿主那边是「易失盒子」（{ get() }），**不是值本身** ——
@@ -7949,7 +8053,8 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
             ? patch.model.trim()
             : criticState.model;
         const rounds = patch?.rounds === undefined ? criticState.rounds : Number(patch.rounds);
-        // ★ 二审的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+        // ★ 轻量二审（漂移软信号 / 审批越界问句卡）的**单次超时**（毫秒）—— 面板上那个「超时」输入框（2026-12-04 加）。
+        //   仅作用于仍保留保护的轻量二审；里程碑验收员不设自动超时，不受它限制。
         //   没传 ⇒ 沿用当前值；传了但不是正数 / 超过上限 ⇒ 当没改（沿用当前值）。
         const timeoutRaw = patch?.timeoutMs === undefined ? Number(criticState.timeoutMs) : Number(patch.timeoutMs);
         const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 && timeoutRaw <= CRITIC_TIMEOUT_MAX_MS
@@ -8003,9 +8108,137 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         service.criticConfig = criticState;
         logger.info?.(
             `[${name}] 二审设置已更新（模型：${provider || criticState.provider}/${model}`
-            + `${reasoningEffort ? ` · 思考强度 ${reasoningEffort}` : ''} · 单次超时 ${Math.round(timeoutMs / 1000)} 秒）`,
+            + `${reasoningEffort ? ` · 思考强度 ${reasoningEffort}` : ''} · 轻量二审单次超时 ${Math.round(timeoutMs / 1000)} 秒（里程碑验收员不设自动超时））`,
         );
         return criticState;
+    };
+
+    // ── ★★ 2026-12-20（用户拍板 · A 方案）：里程碑验收员 = 每会话固定的具名 reviewer 子代理 ──────
+    //
+    //   口径（与冻结基线一致）：
+    //     · 每个插件加载周期**只持有一个控制器**（按需创建一次；绝不每次验收新建控制器）。
+    //     · critic 配置的 provider/model/reasoningEffort 只在**首次创建**子代理时经 agentOptions 交给宿主；
+    //       同一会话之后一直发消息给同一个 childId（宿主不驻留时冷恢复同一个子代理）——换模型 = 换人，不做。
+    //     · 身份记录（父会话 → childId/name/…）落到 stateDir 的 reviewer-agent.json；重载后先按它找回原人；
+    //       记录损坏 / 旧会话不可恢复 / subagents 服务缺失 ⇒ reviewMilestoneEvidence 如实返回 degraded（未评审），
+    //       由 tools.js 走原有未评审欠账 —— 绝不静默新建顶替，也绝不回退到裸 llm.stream。
+    //     · 配置路由真的变了才换控制器（旧控制器先 dispose：注销预设/守卫；持久化身份不动，
+    //       已有会话仍冷恢复原来的 child，新会话才按新路由首建）。
+    //     · 不给验收员传 maxTokens、不设自动 timeout/budget；只透传调用方（工具 exec）的取消 signal。
+    const reviewerAgentStore = createReviewerAgentFileStore(diagnosticDir, { logger });
+    let reviewerAgentController = null;
+    let reviewerAgentControllerRouteKey = '';
+    let reviewerAgentControllerChain = Promise.resolve();
+    const reviewerRouteOf = (state) => {
+        const provider = typeof state?.provider === 'string' ? state.provider.trim() : '';
+        const model = typeof state?.model === 'string' ? state.model.trim() : '';
+        const reasoningEffort = typeof state?.reasoningEffort === 'string' ? state.reasoningEffort.trim() : '';
+        return { provider, model, reasoningEffort, key: `${provider}\u0000${model}\u0000${reasoningEffort}` };
+    };
+    const reviewerAgentOptionsOf = (route) => ({
+        ...(route.provider === '' ? {} : { provider: route.provider }),
+        ...(route.model === '' ? {} : { model: route.model }),
+        ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
+    });
+    const disposeReviewerAgentController = async () => {
+        const current = reviewerAgentController;
+        reviewerAgentController = null;
+        reviewerAgentControllerRouteKey = '';
+        if (current && typeof current.dispose === 'function') {
+            try {
+                await current.dispose();
+            } catch (error) {
+                // degrade: 释放控制器失败只记日志，不影响插件卸载
+                logger?.warn?.(`[${name}] 释放里程碑验收员子代理控制器失败：${error?.message ?? error}`);
+            }
+        }
+    };
+    const ensureReviewerAgentController = () => {
+        const run = async () => {
+            const route = reviewerRouteOf(criticState);
+            if (reviewerAgentController !== null && reviewerAgentControllerRouteKey === route.key) {
+                return { controller: reviewerAgentController, route, error: null };
+            }
+            if (reviewerAgentController !== null) await disposeReviewerAgentController();
+            const agentOptions = reviewerAgentOptionsOf(route);
+            try {
+                const controller = createReviewerAgentController({
+                    ctx,
+                    store: reviewerAgentStore,
+                    logger,
+                    provider: REVIEWER_PROVIDER_NAME,
+                    presetId: REVIEWER_PRESET_ID,
+                    label: REVIEWER_AGENT_LABEL,
+                    ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
+                });
+                reviewerAgentController = controller;
+                reviewerAgentControllerRouteKey = route.key;
+                return { controller, route, error: null };
+            } catch (error) {
+                const message = String(error?.message ?? error);
+                logger?.warn?.(`[${name}] 里程碑验收员子代理控制器初始化失败：${message}`);
+                return { controller: null, route, error: message };
+            }
+        };
+        const next = reviewerAgentControllerChain.then(run, run);
+        reviewerAgentControllerChain = next.then(() => undefined, () => undefined);
+        return next;
+    };
+    // 插件卸载 / 重载：释放控制器（解绑零工具守卫 + 注销自己的零工具预设）。控制器自身也挂了
+    // ctx.effect 兜底；这里再挂一层，保证按需创建（晚于 apply）的控制器同样会被清理。
+    if (typeof ctx?.effect === 'function') {
+        try {
+            ctx.effect(() => () => disposeReviewerAgentController(), 'dsh-goal-contract: reviewer agent');
+        } catch (error) {
+            // degrade: 自动清理挂钩失败只记日志
+            logger?.warn?.(`[${name}] 里程碑验收员子代理自动清理挂钩失败：${error?.message ?? error}`);
+        }
+    }
+    /**
+     * reviewEvidence 的真正实现（放在挂载主链之外，主链里只留一条不含 await 的转发）。
+     * @param {object} payload 工具层传来的评审材料（键集不变量由 tools/report-isolation 测试钉住）。
+     * @param {{parent?: any, signal?: AbortSignal|null}} [callContext] 当前工具执行上下文里的 parent Agent 等。
+     */
+    const runMilestoneReviewEvidence = async (payload = {}, callContext = {}) => {
+        const routeNow = reviewerRouteOf(criticState);
+        if (criticState?.enabled === false) {
+            // ★★ 2026-11-23 甲方案（用户拍板）：**关掉二审 = 只用代码核对**，不是「未评审」。
+            //   返回 verdict='disabled' 让 tools.js 分开处理；不调用任何模型 / 子代理。
+            return {
+                verdict: 'disabled',
+                reason: '审法设为「只用代码核对」：这次没有调用任何模型',
+            };
+        }
+        const ready = await ensureReviewerAgentController();
+        if (ready.controller === null) {
+            return {
+                verdict: 'pass',
+                reason: `验收员子代理不可用（${ready.error || '控制器未就绪'}），这份证据没有经过有效评审`,
+                degraded: true,
+                model: routeNow.model,
+                provider: routeNow.provider,
+            };
+        }
+        const payloadObject = payload && typeof payload === 'object' ? payload : {};
+        const signal = payloadObject.signal ?? callContext?.signal ?? null;
+        const parent = callContext?.parent ?? payloadObject.parent ?? null;
+        return reviewMilestoneEvidence({
+            milestone: payloadObject.milestone,
+            acceptanceTitle: payloadObject.acceptanceTitle,
+            evidence: payloadObject.evidence,
+            exitCode: payloadObject.exitCode,
+            output: payloadObject.output,
+            contract: payloadObject.contract,
+            // ★ 固定具名验收员（每会话同一个 childId）—— 唯一的模型通道（不再走裸 llm.stream）。
+            reviewer: ready.controller,
+            parent,
+            route: { provider: routeNow.provider, model: routeNow.model },
+            logger,
+            sessionId: payloadObject.sessionId,
+            submittedEvidence: payloadObject.submittedEvidence,
+            reviewHistory: payloadObject.reviewHistory,
+            ...(signal ? { signal } : {}),
+        });
     };
     const sessionRounds = new Map();
     // ★★ t35：sessionId **可选**（默认空串 = 不带这个键）—— opencode-go 这类
@@ -9356,46 +9589,15 @@ const rememberAction = (sessionId, execution) => {
         //   证明不了「跑通的命令证明了这条结论」。实测过这个洞：
         //   拿「查某个字段存在」的命令去标「行为正确」的里程碑，退出码确实是 0。
         //
-        //   ★ 它跟软漂移二审**共用同一套模型配置**（provider/model/timeoutMs），
-        //     但**人格与口径不同**：验收员是「拿不准就说不够」，有牙齿（说不够就退回补证）。
+        //   ★ 它跟软漂移二审**共用同一套模型配置**（provider/model），但不再使用它们的 timeoutMs——
+        //     里程碑验收员不设自动超时 / 总时长预算、不传 maxTokens（0.5.7 起）；
+        //     人格与口径也不同：验收员是「拿不准就说不够」，有牙齿（说不够就退回补证）。
         //   ★ 配置关掉二审（critic.enabled=false）时，验收员也不跑 —— 那就退化成「只验退出码」，
         //     返回里会如实写「未评审」，不假装验过。
-        reviewEvidence: async ({ milestone, evidence, exitCode, output, contract, sessionId = '', submittedEvidence = '', reviewHistory = [] } = {}) => {
-          if (criticState?.enabled === false) {
-            // ★ 2026-11-23 甲方案（用户拍板）：**关掉二审 = 只用代码核对**，不是「未评审」。
-            //   返回 verdict='disabled' 让 tools.js 分开处理：
-            //   纯机器可核的证据（命令 / 文件 / 记录）直接过；带语义断言的退回换证据。
-            //   ★ 不再返回 degraded —— degraded 会触发「记未评审欠账 + 里程碑不算完成」，
-            //     那正是用户抱怨「关掉也没省事」的那一半。
-            return {
-              verdict: 'disabled',
-              reason: '审法设为「只用代码核对」：这次没有调用任何模型',
-            };
-          }
-          // ★ 取 llm 必须走 serviceOf：Cordis 的注入式服务**不能直接 `ctx.llm` 访问**，
-          //   那样会抛 `cannot get property "llm" without inject`。
-          //   2026-11-06 真机踩过（同文件里 runCritic 早就是正确写法，我没照着抄）。
-          const llm = serviceOf(ctx, 'llm');
-          // ★★ 2026-11-07：**这里不许再出现 await** —— 挂载主链守卫（rules.test.mjs）
-          //   用文本扫描把整段「warmup → done」都算作挂载链，任何 await 都会被判
-          //   「fiber 会 inactive」。所以「验收员失效要留痕」这件事挪到
-          //   `tools.js` 的 acceptMilestone 里做（那里不在挂载链上）。
-          return reviewMilestoneEvidence({
-            milestone,
-            evidence,
-            exitCode,
-            output,
-            contract,
-            llm,
-            config: criticState,
-            logger,
-            // ★★ t35：会话 id 透传给验收员（opencode-go 缺它就报 MissingSessionID）。
-            sessionId,
-            // ★★★ t36：冻结判据评审要看的「提交的证据原文」与「前几轮评审记录」也透传下去（默认空，老调用方不受影响）。
-            submittedEvidence,
-            reviewHistory,
-          });
-        },
+        // ★★ 2026-12-20（用户拍板 · A 方案）：里程碑验收员改走「每会话固定具名 reviewer 子代理」
+        //   （实现在 runMilestoneReviewEvidence，位于挂载主链之外）。这里只转发、不含 await
+        //   （挂载主链守卫 rules.test.mjs 要求）；payload 键集保持不变，parent Agent 走第二参数。
+        reviewEvidence: (payload, callContext) => runMilestoneReviewEvidence(payload, callContext),
         onToolsRegistered: (count) => {
           service.toolsRegistered = count > 0;
           if (count <= 0) {

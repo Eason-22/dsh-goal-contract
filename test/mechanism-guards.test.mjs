@@ -225,6 +225,11 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '规则面留下的旧判定函数：真机走新版检测器，这些只被测试直接读；清理归「旧死代码」单',
     },
     {
+        file: 'src/reviewer-agent.js',
+        names: ['createMemoryReviewerStore'],
+        why: '验收员控制器单测用的内存 store：真机由 index.js 注入文件 store（createReviewerAgentFileStore），这个只被测试直接用；清理归「旧死代码」单',
+    },
+    {
         file: 'src/tools.js',
         names: ['lastRootAgentDegradeRecord'],
         why: '降级记录的读出口径：真机写进账本后由面板读，这个导出只被测试直接调；清理归「旧死代码」单',

@@ -497,7 +497,7 @@ async function checkScopeNeedsApproval() {
  *     注入未过提醒一次、推进水位且不改更新提醒冷却。
  */
 async function checkMilestoneReminder() {
-    const EXPECTED_TEXT = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就马上用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，让用户看到真实进度；如果还没完成，或这条提醒不对，直接忽略本条即可，不影响你继续做事。';
+    const EXPECTED_TEXT = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。';
     const EXPECTED_FAILED_TEXT = '【里程碑未过提醒】你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。';
     const pending = [{
         key: 'm1:a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '面板收成两列',
