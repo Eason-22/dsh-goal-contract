@@ -104,25 +104,6 @@ export const CRITIC_DEFAULT_TIMEOUT_MS = 120000;
  *    这里 / `src/state-route.js` / `src/client.js` —— 面板是独立打包的单文件，没有 import）。 */
 export const CRITIC_TIMEOUT_MAX_MS = 600000;
 
-/** ★ 二审的**总时长预算**（毫秒）：主路线 + 兜底路线 + 各自重试，加起来不许超过它。
- *  为什么必须单独有一个总预算：单次调用超时、路线最多 2 条、每条最多重试 1 次
- *  → 最坏 = 单次超时 × 4；用户报障「二审老把别的会话卡死」走的就是这条最坏路径。
- *  到预算就**立刻**降级成「未评审」（goal_accept 照常记欠账、提示用户），不许继续等。
- *
- *  ★★★ 2026-12-04：单次超时从 7 万改成 12 万后，**预算必须跟着重算**（不改就等于白改）——
- *   代码里每次尝试只等 `min(单次超时, 预算剩余)`：
- *   预算 9 万 < 单次超时 12 万 ⇒ 第一次尝试最多只等 9 万 ⇒ **12 万这个超时永远等不到**，
- *   用户要的「给啰嗦模型更多时间」根本不会发生。
- *  ⇒ 现在的取法：**120 秒 = 单次超时 × 1**。
- *   · 保证「主路线那一次」能等满 120 秒（用户要的就是这个）；
- *   · **不许**再乘 2 或乘 4：`test/reviewer-budget.test.mjs` 有一条守卫钉死
- *     「默认预算 ≤ 120 秒」—— 那条守卫生的就是「二审老把别的会话卡死」这个报障，
- *     整次评审最多占住会话 **2 分钟**，到点立刻降级成「未评审」（fail-open）。
- *   · 兜底路线仍然用得上：它是为「主路线 429 / 返回格式错（**几秒就失败**）」准备的 ——
- *     主路线快速失败时预算还剩一大截，兜底那次照样能等满 120 秒。
- *     （模型一直不回答时兜底也一样会挂 ⇒ 不值当为它再留一份预算。） */
-export const CRITIC_DEFAULT_BUDGET_MS = 120000;
-
 /** 评审结论的三个取值。 */
 export const CRITIC_VERDICTS = Object.freeze(['none', 'soft', 'hard']);
 
@@ -194,8 +175,8 @@ export function resolveCriticConfig(config = {}) {
         //   强度**不跟着主路线继承** —— 兜底可能是另一个模型，强度不一定认。
         fallback: resolveCriticRoute(source.fallback, { provider, model, reasoningEffort: '' }),
         timeoutMs: positive(source.timeoutMs, CRITIC_DEFAULT_TIMEOUT_MS),
-        // ★ 总预算：整次评审（含兜底与重试）最多花多久，超了就按「未评审」降级。
-        budgetMs: positive(source.budgetMs, CRITIC_DEFAULT_BUDGET_MS),
+        // ★ 里程碑验收员不设自动超时 / 总预算（2026-12-20 用户拍板）；这里不再产出 budgetMs。
+        //   timeoutMs 仍供软信号二审、问句卡审批二审使用。
         // ★ `rounds` **已下线**（2026-12-04，用户拍板「去掉冷静期」）：判定一个字都不看它。
         //   留着这个字段只是为了老配置 / 老断言读出来不报错（形状照旧）。
         rounds: Math.floor(positive(source.rounds, CRITIC_DEFAULT_ROUNDS)),
@@ -951,9 +932,6 @@ export function buildReviewerSystemPrompt(contract) {
         '',
         '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
         '{"assertions":[{"断言":"原文短语（≤20 字）","过":true|false}],"verdict":"pass|insufficient|needs-human","reason":"判 insufficient 说清缺哪条可观察读数；判 needs-human 说清这条为什么只能由人定"}',
-        '',
-        '★ reason **控制在 40 个字以内**：太长会把 JSON 截断，那份证据就只能按「未评审」处理，',
-        '反而帮不上忙。宁可短，也要把 JSON 完整给出来。',
     ].join('\n');
 }
 
@@ -986,10 +964,8 @@ export function parentAcceptanceTitle(contract, milestoneTitle) {
  * ★ 故意**不喂**模型的自我陈述（「我已经做完了」「测试全过了」）——
  *   那些是不可核对的自我评价，喂进去只会让它被说服。
  *
- * ★★ 输出必须**两头都留**（2026-11-06 真机踩过）：只留末尾时，测试名全在开头、
- *   末尾只剩「tests/pass/fail」汇总 —— 验收员因此看不到任何一条测试名，
- *   两次都判「证据不够，缺 XXX 的证据」，而那些测试明明就在输出里。
- *   截断策略决定了它能不能看见证据，这是语义问题，不是性能问题。
+ * ★★ 2026-12-20（用户拍板）：验收员看**完整输出** —— 不再头尾裁剪、不写「中间省略」。
+ *   以前只留头尾时，夹在中间的断言 / 测试名整段被吞掉；输入上限已全部取消。
  *
  * ★★ t85（F-1）：**里程碑自己的原文** + **它所属的验收条**（上下文）一起给。
  *   以前这里只有一行「这条验收条件的原文」，而传进来的其实是**父条目标题** ——
@@ -1010,16 +986,6 @@ export function buildReviewerUserPrompt({
     output = '',
 } = {}) {
     const raw = String(output ?? '');
-    const BUDGET = 3000;
-    const HEAD = 1400;
-    const TAIL = 1400;
-    let clipped;
-    if (raw.length <= BUDGET) {
-        clipped = raw;
-    } else {
-        const omitted = raw.length - HEAD - TAIL;
-        clipped = `${raw.slice(0, HEAD)}\n…（中间省略 ${omitted} 字）…\n${raw.slice(-TAIL)}`;
-    }
     // ★ 两层契约：里程碑原文 ≠ 父条目标题 → 两行都给（二审要靠上下文判断这条证据够不够）。
     //   父条从**契约**里反查（契约早就在传参里带着），不用新增字段。
     //   扁平契约（老式字符串数组）查不到父条 → 保持从前那一行，行为逐字不变。
@@ -1035,8 +1001,8 @@ export function buildReviewerUserPrompt({
         `提交的证据命令：${evidence}`,
         `宿主执行的真实退出码：${exitCode}`,
         '',
-        '命令的真实输出（过长时只省略中间，开头与结尾都保留）：',
-        clipped.trim() === '' ? '(无输出)' : clipped,
+        '命令的真实输出（完整原文）：',
+        raw.trim() === '' ? '(无输出)' : raw,
         '',
         '请判断：上面这条证据，是否足以证明「这条验收条目已经完成」？',
     ].join('\n');
@@ -1074,14 +1040,6 @@ export const REVIEW_PARSE_FAILURES = Object.freeze({
 
 /** 模型原文摘录进 reason 的**长度上限**（超出以省略号结尾）。 */
 export const REVIEW_RAW_EXCERPT_MAX = 240;
-
-/**
- * 里程碑验收员的输出上限（2026-12-19：800 ⇒ 2048）。
- * ★ 只动这一路：软信号二审仍是 400、提问判定仍是 200。
- */
-export const REVIEWER_MAX_TOKENS = 2048;
-/** 截断类失败后同路线加额重试的**上限**（封顶 4096，不再无限抬）。 */
-export const REVIEWER_MAX_TOKENS_BOOSTED = 4096;
 
 /**
  * 剥掉模型爱加的代码围栏（```json … ```）。
@@ -1416,40 +1374,23 @@ export function executableReviewerReason(review, options = {}) {
 
 
 /**
- * 拼降级时给用户看的 reason（**原因 + 模型原文摘录**）。
+ * 让固定具名的里程碑验收员子代理看一份证据，回答「够不够证明这条里程碑」。
  *
- * ★ 为什么必须带原文：只说「返回的不是合法 JSON」时，用户**看不到模型到底返回了什么**
- *   ⇒ 既没法排障，也没法判断是换模型、换提示词还是改证据。
- * ★ 摘录有长度上限（excerptModelText）且压成一行 ⇒ 不会把账本记录撑爆。
- *
- * ★ 2026-12-19：`readings`（关键读数：路线/第几次/耗时/maxTokens/finish/思考字数/正文字数/原文摘录上限）
- *   附在最后 —— 它们随 reason 进**未评审欠账的证据摘要**（goal_note list 看得到），不另加字段/UI。
- *
- * @param {{triedFallback?: boolean, lastFailure?: string, lastRaw?: string, readings?: string}} input
- * @returns {string} 降级原因。
- */
-function degradedReviewReason({ triedFallback = false, lastFailure = '', lastRaw = '', readings = '' } = {}) {
-    const cause = String(lastFailure || '').trim() || '返回的不是合法 JSON';
-    const head = triedFallback
-        ? `验收员主路线与兜底路线都没给出有效结论（最后失败：${cause}），这份证据没有经过有效评审`
-        : `验收员${cause}，这份证据没有经过有效评审`;
-    const excerpt = excerptModelText(lastRaw);
-    const base = excerpt === '' ? head : `${head}；模型最后返回：${excerpt}`;
-    const detail = String(readings ?? '').trim();
-    return detail === '' ? base : `${base}｜关键读数：${detail}`;
-}
-
-/**
- * 让验收员看一份证据，回答「够不够证明这条里程碑」。
- *
- * ★ 失败时的分寸（**这条最容易做错，写清楚**）：
- *   没有 llm / 模型调用失败 / 返回不是合法 JSON 时，返回 `degraded:true` 且
- *   `verdict:'pass'` —— **不阻断**，但调用方必须把「二审没跑成」如实说出来。
- *   理由：硬证据（退出码）已经是最强那一层；二审是软层，
- *   软层坏掉不该让整个功能不可用，但**绝不能假装它跑过了**。
+ * ★★ 2026-12-20（用户拍板 · A 方案）：里程碑验收员 = **每个会话固定的具名子代理**
+ *   （name=reviewer；生命周期见 reviewer-agent.js 控制器）。本函数只负责：
+ *   ① 拼好验收员提示词（全文证据，不裁剪；冻结 rubric 那一路走 buildRubricReviewPrompt）；
+ *   ② 把这一轮交给固定验收员（controller.review({ parent, prompt, signal })）；
+ *   ③ 解析它的结论、按三档 verdict + degraded 语义返回。
+ *   它**自己不再调用 llm.stream**：没有「裸模型」第二条路，也不在失败时换模型兜底
+ *   （换模型 = 换人，违反「每次同一人」）。子代理服务缺失 / 创建失败 / 冷恢复失败 /
+ *   非合法 JSON / 被取消 ⇒ 一律 degraded（未评审），由上层走原有欠账逻辑、不落完成。
+ *   ★ 这里不传 maxTokens、不设自动超时/总时长预算：controller 只响应调用方显式传入的
+ *     signal（用户主动取消）；provider 自身物理上限（截断/拒答）如实记未评审，绝不伪装 pass。
  *
  * @param {{milestone?: string, acceptanceTitle?: string, evidence?: string, exitCode?: number, output?: string,
- *          contract?: object|null, llm?: any, config?: object, logger?: any}} input
+ *          contract?: object|null, reviewer?: {review: Function}|Function|null, parent?: any,
+ *          route?: {provider?: string, model?: string}|null, logger?: any, signal?: AbortSignal|null,
+ *          sessionId?: string, submittedEvidence?: string, reviewHistory?: any[]}} input
  * @returns {Promise<{verdict: string, reason: string, degraded: boolean, model: string, provider: string}>}
  */
 export async function reviewMilestoneEvidence({
@@ -1459,275 +1400,141 @@ export async function reviewMilestoneEvidence({
     exitCode = -1,
     output = '',
     contract = null,
-    llm = null,
-    config = {},
+    // ★★ 固定验收员子代理（reviewer-agent 控制器或同形状 { review }）—— 唯一模型通道。
+    reviewer = null,
+    // ★★ 当前活着的调用方 Agent（控制器内部取树根定位父会话）。
+    parent = null,
+    // ★ 仅用于结果标注（沿用旧返回键集）：critic 配置的 provider/model。
+    route = null,
     logger = console,
-    // ★★ t35：当前会话 id（**可选**）—— opencode-go 这类 provider 缺了它会报 MissingSessionID。
+    // ★★ t35：当前会话 id（保留参数以兼容调用方；固定验收员是具名子代理，不再靠它调 provider）。
     sessionId = '',
     // ★★★ t36：冻结 rubric 路径专用 —— 调用方提交的证据原文 + 前几轮评审记录（默认空：老调用方不受影响）。
     submittedEvidence = '',
     reviewHistory = [],
+    // ★★ 外部用户取消信号（可选）。插件自己不设自动超时；只响应这里的显式取消。
+    signal = null,
 } = {}) {
+    void sessionId;
     // ★ v5（0.5.0）：契约副本上带了 `reviewRubric` ⇒ 这一路走「**冻结 rubric**」的评审口径
-    //   （只判声明时冻结的那几条、拒绝必须带序号）。没有它 ⇒ 走 0.4.0 的老口径（一字不变）。
+    //   （只判声明时冻结的那几条、拒绝必须带序号）。没有它 ⇒ 走 0.4.0 的老口径（提示词不变）。
     const rubricSpec = readReviewRubricSpec(contract);
-    // ★ 空串 = 不带这个键（与 reasoningEffort 同一口径：别给 provider 传空串）。
-    const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-    const provider = typeof config.provider === 'string' && config.provider.trim() !== ''
-        ? config.provider.trim()
-        : CRITIC_DEFAULT_PROVIDER;
-    const model = typeof config.model === 'string' && config.model.trim() !== ''
-        ? config.model.trim()
-        : CRITIC_DEFAULT_MODEL;
-    const reasoningEffort = typeof config.reasoningEffort === 'string'
-        ? config.reasoningEffort.trim()
-        : '';
-    const timeoutMs = Number.isFinite(Number(config.timeoutMs)) && Number(config.timeoutMs) > 0
-        ? Number(config.timeoutMs)
-        : CRITIC_DEFAULT_TIMEOUT_MS;
-
-    // ★ 总预算（2026-11-23，用户报障「二审老把别的会话卡死」）：
-    //   单次超时 × 路线数 × 每条重试次数 = 最坏 4 次；整次验收没有总预算 ⇒ 会话被拖住。
-    //   这里给整次验收一个**硬预算**（默认 = 单次超时 = 120 秒）：到点立刻停手、
-    //   按「未评审」降级，会话继续往下走。
-    //   ★ 2026-12-04：单次超时改成 120 秒 ⇒ 预算也改成 120 秒（**必须 ≥ 单次超时**，
-    //     否则第一次尝试就被砍到「预算剩余」，那个超时永远等不到）。
-    const budgetMs = Number.isFinite(Number(config.budgetMs)) && Number(config.budgetMs) > 0
-        ? Number(config.budgetMs)
-        : CRITIC_DEFAULT_BUDGET_MS;
-    const deadline = Date.now() + budgetMs;
-    let budgetHit = false;
-
-    // ★ 兜底路线（2026-11-23 加）：主路线调不通、或两次都没回合法 JSON 时，换 config.fallback 再走一轮。
-    //   与 reviewSoftSignal 同一口径：没配、或兜底与主路线完全相同 → 不重复走同一条。
-    //   为什么必须加：真机实测主路线 429 / 输出不是 JSON 时，原来的实现直接降级成「未评审 → 照常放行」，
-    //   等于这条证据根本没被二审过；兜底能让限流与偶发格式失败不再吃掉整次评审。
-    const fallbackRoute = resolveCriticRoute(config.fallback, { provider, model, reasoningEffort: '' });
-    const fallbackDiffers = fallbackRoute.provider !== provider
-        || fallbackRoute.model !== model
-        || fallbackRoute.reasoningEffort !== reasoningEffort;
-    const routes = fallbackDiffers
-        ? [{ provider, model, reasoningEffort }, fallbackRoute]
-        : [{ provider, model, reasoningEffort }];
+    const provider = typeof route?.provider === 'string' && route.provider.trim() !== '' ? route.provider.trim() : '';
+    const model = typeof route?.model === 'string' && route.model.trim() !== '' ? route.model.trim() : '';
+    // ★ 外部取消信号：只认真正的 AbortSignal 形状；拿不到就当没有（绝不因此造一个自动超时）。
+    const externalSignal = signal && typeof signal === 'object'
+        && typeof signal.aborted === 'boolean'
+        && typeof signal.addEventListener === 'function'
+        ? signal
+        : null;
 
     // ★ 返回值的键集是被 acceptance-reviewer.test.mjs 写死的**安全不变量**（只许「够不够 + 谁审的」，
-    //   任何能改验收条件的字段都不许出现）——别为了省事往里加字段；兜底与否看 model/provider 即可。
-    const degraded = (reason, route) => ({
+    //   任何能改验收条件的字段都不许出现）——别为了省事往里加字段。
+    const degraded = (reason) => ({
         verdict: 'pass',
         reason,
         degraded: true,
-        model: route?.model ?? model,
-        provider: route?.provider ?? provider,
+        model,
+        provider,
     });
 
-    if (!llm || typeof llm.stream !== 'function') {
-        logger?.warn?.('[dsh-goal-contract] 没有 llm 服务，里程碑证据未做二审（照常记账，但会标注未评审）');
-        return degraded('宿主没有 llm 服务，这份证据没有经过验收员评审', routes[0]);
+    if (externalSignal?.aborted) {
+        return degraded('评审已被取消（调用方中止了这次验收），这份证据没有经过有效评审');
+    }
+    const runReview = typeof reviewer === 'function'
+        ? reviewer
+        : (reviewer && typeof reviewer.review === 'function' ? (request) => reviewer.review(request) : null);
+    if (runReview === null) {
+        logger?.warn?.('[dsh-goal-contract] 没有可用的固定验收员子代理，里程碑证据未做二审（照常记账，但会标注未评审）');
+        return degraded('宿主没有可用的固定验收员子代理（subagents 服务缺失或控制器未就绪），这份证据没有经过验收员评审');
     }
 
-    let parsed = null;
-    let usedFallback = false;
-    let lastFailure = '';
-    // ★ t85：最后一次失败的**模型原文**（降级时摘录进 reason ⇒ 用户看得见它到底返回了什么）。
-    let lastRaw = '';
-    let lastRoute = routes[0];
-    let triedFallback = false;
-    // ★ 2026-12-19：关键读数（随失败告警与未评审欠账证据摘要留痕；不加返回值字段、不加 UI）。
-    let attemptCount = 0;
-    let lastReadings = '';
-    for (let routeIndex = 0; routeIndex < routes.length && !parsed && !budgetHit; routeIndex += 1) {
-        const route = routes[routeIndex];
-        lastRoute = route;
-        const routeName = routeIndex === 0 ? '主路线' : '兜底路线';
-        if (routeIndex > 0) {
-            triedFallback = true;
-            usedFallback = true;
-            logger?.warn?.(`[dsh-goal-contract] 主验收路线不可用，改走兜底路线：${route.provider}/${route.model}`);
-        }
-        // ★ 2026-12-19：每条路线的额度独立 —— 第一次 2048；若遇「到上限/被截断/思考占满」，
-        //   这条路线第二次自动加额到 4096（封顶，不无限抬）。普通非法 JSON 不加额。
-        let attemptMaxTokens = REVIEWER_MAX_TOKENS;
-        // ★ 2026-11-07（欠账 d56）：**每一条路线解析失败重试一次**。
-        //   解析器本身已证明健壮，所以「不是合法 JSON」只可能是模型偶发没按格式回；
-        //   两次都失败说明不是偶发，该换下一条路线，最后由兜底结论如实降级。
-        for (let attempt = 0; attempt < 2 && !parsed && !budgetHit; attempt += 1) {
-            // ★ 每次尝试前先看总预算还剩多少；剩多少等多少，绝不让单次调用把预算撑破。
-            const remaining = deadline - Date.now();
-            if (remaining <= 0) {
-                budgetHit = true;
-                lastFailure = `二审总时长超过 ${budgetMs >= 1000 ? `${Math.round(budgetMs / 1000)} 秒` : `${budgetMs} 毫秒`}预算`;
-                logger?.warn?.(`[dsh-goal-contract] ${lastFailure}，停止重试，按「未评审」降级`);
-                break;
-            }
-            const attemptTimeout = Math.min(timeoutMs, remaining);
-            const controller = typeof AbortController === 'function' ? new AbortController() : null;
-            const timer = controller ? setTimeout(() => controller.abort(), attemptTimeout) : null;
-            attemptCount += 1;
-            const attemptNo = attemptCount;
-            const usedMaxTokens = Math.min(REVIEWER_MAX_TOKENS_BOOSTED, attemptMaxTokens);
-            const callStartedAt = Date.now();
-            let text = '';
-            try {
-                const stream = llm.stream({
-                    provider: route.provider,
-                    model: route.model,
-                    ...(route.reasoningEffort === '' ? {} : { reasoningEffort: route.reasoningEffort }),
-                    // ★★ t35：会话 id —— **只有非空才带**（严格校验的 provider 才需要它）。
-                    ...(sid === '' ? {} : { sessionId: sid }),
-                    system: rubricSpec ? RUBRIC_REVIEW_SYSTEM : buildReviewerSystemPrompt(contract),
-                    messages: [{
-                        role: 'user',
-                        content: [{
-                            type: 'text',
-                            text: rubricSpec
-                                ? buildRubricReviewPrompt({
-                                    claim: rubricSpec.claim,
-                                    rubric: rubricSpec.rubric,
-                                    checkSummary: evidence,
-                                    output,
-                                    // ★★★ t36：把提交的证据原文与同一验收条目最近几轮评审记录一起交给评审员。
-                                    submittedEvidence,
-                                    reviewHistory,
-                                })
-                                : buildReviewerUserPrompt({
-                                    milestone,
-                                    acceptanceTitle,
-                                    contract,
-                                    evidence,
-                                    exitCode,
-                                    output,
-                                }),
-                        }],
-                    }],
-                    temperature: 0,
-                    // ★ 2048（2026-12-19 从 800 抬上来）：800 时思考一多就把 JSON 从中间切断。
-                    maxTokens: usedMaxTokens,
-                    signal: controller?.signal,
-                });
-                const collected = await collectStream(stream);
-                const elapsedMs = Date.now() - callStartedAt;
-                const textChars = Array.from(String(collected.text ?? '')).length;
-                const reasoningChars = Number.isFinite(Number(collected.reasoningChars))
-                    ? Number(collected.reasoningChars)
-                    : 0;
-                const finishKind = typeof collected.finishKind === 'string' ? collected.finishKind : '';
-                const readings = `路线=${routeName}（${route.provider}/${route.model}）；第${attemptNo}次；`
-                    + `耗时=${elapsedMs}ms；maxTokens=${usedMaxTokens}；finish=${finishKind || '(无 finish 帧)'}；`
-                    + `思考=${reasoningChars}字；正文=${textChars}字；原文摘录上限=${REVIEW_RAW_EXCERPT_MAX}字`;
-                lastReadings = readings;
-                if (collected.error) {
-                    lastFailure = `调用失败：${collected.error}`;
-                    lastRaw = collected.text;
-                    logger?.warn?.(
-                        `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`
-                        + `｜关键读数：${readings}`,
-                    );
-                    // ★ t85：**与解析失败同一条链** —— 本路线重试一次，再换兜底路线。
-                    //   （原来这里是 break ⇒ 调用失败只调一次就放弃，跟解析失败不对称。）
-                    continue;
-                }
-                text = collected.text;
-                // ★ t85：解析失败**分四种原因**（空回复 / 被截断 / 形状不对 / 结论词不在白名单），
-                //   不再一律报「不是合法 JSON」—— 用户要能据此排障。
-                // ★ 2026-12-19：分类看**宿主给的结束原因**（finishKind）——
-                //   到上限（max-tokens）且正文空/不合法 ⇒ 报「输出被上限截断（思考 X 字、正文 Y 字）」
-                //   （正文为空再说「思考占满了额度」），**不再叫「空回复：模型什么也没回」**；
-                //   正常 stop 空正文才叫空回复；被中止（aborted）按中止说。
-                //   这些仍归「未评审」，绝不放行。
-                const outcome = rubricSpec ? parseRubricVerdictDetailed(text) : parseReviewerVerdictDetailed(text);
-                if (outcome.ok) {
-                    parsed = outcome;
-                } else {
-                    const allowed = rubricSpec ? RUBRIC_VERDICTS : REVIEWER_VERDICTS;
-                    if (finishKind === 'max-tokens') {
-                        lastFailure = '返回的不是合法 JSON（输出被上限截断（思考 '
-                            + `${reasoningChars} 字、正文 ${textChars} 字）`
-                            + `${textChars === 0 ? '，思考占满了额度' : ''}）`;
-                    } else if (finishKind === 'aborted') {
-                        lastFailure = '返回的不是合法 JSON（被中止：输出中途停住，思考 '
-                            + `${reasoningChars} 字、正文 ${textChars} 字）`;
-                    } else {
-                        lastFailure = describeParseFailure(outcome.failure, allowed);
-                    }
-                    lastRaw = text;
-                    // ★ 降级时必须留原文：否则事后只看到「不是合法 JSON」，查不出模型到底回了什么。
-                    logger?.warn?.(
-                        `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）第 ${attempt + 1} 次${lastFailure}`
-                        + `（明细：${outcome.detail}；原文前 300 字）：`
-                        + Array.from(String(text ?? '')).slice(0, 300).join('')
-                        + `｜关键读数：${readings}`,
-                    );
-                    // ★ 2026-12-19（t8/F-G）：加额触发口径**只有两种**（不把一切解析失败都算截断）：
-                    //   ① finishKind === 'max-tokens'（宿主明确说到上限；别名已在 collectStream 归一）；
-                    //   ② 明确的 JSON 半截：解析器判 TRUNCATED、原文确实还有未闭合的 `{`，且错误是
-                    //      JSON.parse 的 end-of-input（或解析器明确说「没有闭合（缺 }）」）。
-                    //   其余普通非法 JSON / 形状不对 / 结论词不在白名单 ⇒ 仍按原次数与 2048 重试、不加额。
-                    let unclosedBraceDepth = 0;
-                    for (const ch of String(text ?? '')) {
-                        if (ch === '{') unclosedBraceDepth += 1;
-                        else if (ch === '}') unclosedBraceDepth -= 1;
-                    }
-                    const detailText = String(outcome.detail ?? '');
-                    const explicitHalfJson = outcome.failure === REVIEW_PARSE_FAILURES.TRUNCATED
-                        && unclosedBraceDepth > 0
-                        && (/end of (?:JSON )?input/iu.test(detailText) || detailText.includes('没有闭合'));
-                    const truncated = finishKind === 'max-tokens' || explicitHalfJson;
-                    if (truncated) {
-                        attemptMaxTokens = Math.min(
-                            REVIEWER_MAX_TOKENS_BOOSTED,
-                            Math.max(REVIEWER_MAX_TOKENS, usedMaxTokens) * 2,
-                        );
-                    }
-                }
-            } catch (error) {
-     // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
-                lastFailure = `调用失败：${String(error?.message ?? error)}`;
-                lastRaw = '';
-                const elapsedMs = Date.now() - callStartedAt;
-                lastReadings = `路线=${routeName}（${route.provider}/${route.model}）；第${attemptNo}次；`
-                    + `耗时=${elapsedMs}ms；maxTokens=${usedMaxTokens}；finish=(抛出异常)；`
-                    + `思考=0字；正文=0字；原文摘录上限=${REVIEW_RAW_EXCERPT_MAX}字`;
-                logger?.warn?.(
-                    `[dsh-goal-contract] 验收员（${route.provider}/${route.model}）${lastFailure}`
-                    + `｜关键读数：${lastReadings}`,
-                );
-                // ★ t85：**抛异常也走重试 + 兜底**（原来这里是 break ⇒ 只调一次就放弃）。
-                continue;
-            } finally {
-                if (timer) clearTimeout(timer);
-            }
-        }
+    // ★ 提示词一次拼好：系统提示词 + 用户提示词（全文证据，不裁剪），整段作为这一轮输入发给固定 reviewer。
+    const system = rubricSpec ? RUBRIC_REVIEW_SYSTEM : buildReviewerSystemPrompt(contract);
+    const user = rubricSpec
+        ? buildRubricReviewPrompt({
+            claim: rubricSpec.claim,
+            rubric: rubricSpec.rubric,
+            checkSummary: evidence,
+            output,
+            // ★★★ t36：把提交的证据原文与同一验收条目最近几轮评审记录一起交给评审员。
+            submittedEvidence,
+            reviewHistory,
+        })
+        : buildReviewerUserPrompt({
+            milestone,
+            acceptanceTitle,
+            contract,
+            evidence,
+            exitCode,
+            output,
+        });
+    const prompt = `${system}\n\n${user}`;
+    const identityText = (runIdentity) => {
+        if (!runIdentity || typeof runIdentity !== 'object') return '';
+        const flags = [
+            runIdentity.created === true ? '首次创建' : '',
+            runIdentity.reused === true ? '复用同一子代理' : '',
+            runIdentity.coldRestore === true ? '冷恢复' : '',
+        ].filter((one) => one !== '').join('、');
+        return `${runIdentity.name || 'reviewer'}（childId=${runIdentity.childId || '(无)'}${flags === '' ? '' : `，${flags}`}）`;
+    };
+    let run = null;
+    try {
+        run = await runReview({
+            parent,
+            prompt,
+            ...(externalSignal ? { signal: externalSignal } : {}),
+        });
+    } catch (error) {
+        // degrade: 调用固定验收员抛错 ⇒ 未评审（绝不改走裸 llm.stream 或新建顶替）
+        const message = String(error?.message ?? error);
+        logger?.warn?.(`[dsh-goal-contract] 里程碑验收员调用出错：${message}`);
+        return degraded(`验收员子代理调用出错（${message}），这份证据没有经过有效评审`);
     }
-
-    if (!parsed) {
+    const who = identityText(run?.identity);
+    if (!run || run.ok !== true || run.degraded === true) {
+        const cause = typeof run?.error === 'string' && run.error.trim() !== ''
+            ? run.error.trim()
+            : '验收员子代理没有给出有效结果';
+        const aborted = run?.aborted === true || externalSignal?.aborted === true;
+        logger?.warn?.(`[dsh-goal-contract] 里程碑验收员${who === '' ? '' : ` ${who}`}未完成评审：${cause}`);
+        return degraded(aborted
+            ? `评审已被取消（${cause}），这份证据没有经过有效评审`
+            : `验收员子代理未完成评审（${cause}），这份证据没有经过有效评审`);
+    }
+    const text = typeof run.text === 'string' ? run.text : '';
+    const outcome = rubricSpec ? parseRubricVerdictDetailed(text) : parseReviewerVerdictDetailed(text);
+    if (!outcome.ok) {
+        const allowed = rubricSpec ? RUBRIC_VERDICTS : REVIEWER_VERDICTS;
+        const failure = describeParseFailure(outcome.failure, allowed);
+        const excerpt = excerptModelText(text);
         logger?.warn?.(
-            `[dsh-goal-contract] 验收员${triedFallback ? '（主路线与兜底路线都试过）' : ''}没能给出有效结论：`
-            + `${lastFailure || '未知原因'}（照常记账，但标注未评审）`
-            + `${lastReadings === '' ? '' : `｜关键读数：${lastReadings}`}`,
+            `[dsh-goal-contract] 里程碑验收员${who === '' ? '' : ` ${who}`}${failure}（明细：${outcome.detail}；原文前 300 字）：`
+            + Array.from(String(text ?? '')).slice(0, 300).join(''),
         );
         return degraded(
-            degradedReviewReason({ triedFallback, lastFailure, lastRaw, readings: lastReadings }),
-            lastRoute,
+            `验收员${failure}，这份证据没有经过有效评审`
+            + `${excerpt === '' ? '' : `；模型最后返回：${excerpt}`}`,
         );
     }
-
     logger?.info?.(
-        `[dsh-goal-contract] 里程碑验收员完成：verdict=${parsed.verdict}（${lastRoute.provider}/${lastRoute.model}`
-        + `${usedFallback ? '，兜底路线' : ''}）`
-        + `${parsed.reason ? ` · ${parsed.reason}` : ''}`,
+        `[dsh-goal-contract] 里程碑验收员完成：verdict=${outcome.verdict}（${provider || '(未知)'}/${model || '(未知)'}）`
+        + `${who === '' ? '' : ` · ${who}`}`
+        + `${outcome.reason ? ` · ${outcome.reason}` : ''}`,
     );
     // ★ v5（冻结 rubric 那一路）：结论词统一成老口径的三档（fail → insufficient），
     //   并且**把 rubric 序号写进 reason** —— 拒绝必须带序号（带不出就是不可执行）。
-    const finalVerdict = rubricSpec && parsed.verdict === 'fail' ? 'insufficient' : parsed.verdict;
+    const finalVerdict = rubricSpec && outcome.verdict === 'fail' ? 'insufficient' : outcome.verdict;
     const finalReason = rubricSpec
-        ? markRubricReason(Array.isArray(parsed.failed) ? parsed.failed : [], parsed.reason)
-        : parsed.reason;
+        ? markRubricReason(Array.isArray(outcome.failed) ? outcome.failed : [], outcome.reason)
+        : outcome.reason;
     return {
         verdict: finalVerdict,
         reason: finalReason,
         degraded: false,
-        model: lastRoute.model,
-        provider: lastRoute.provider,
+        model,
+        provider,
     };
 }
 
@@ -2184,16 +1991,12 @@ const RUBRIC_REVIEW_SYSTEM = [
     '- 必须逐条判断，给出不过的序号（failed）；只允许引用冻结判据清单里的序号，不得新增、改写或合并判据。',
     '',
     '只回一段 JSON，不要任何别的文字、不要代码块围栏：',
-    '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"不超过 40 字"}',
+    '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"理由"}',
 ].join('\n');
 
-/** ★★★ t36：喂给评审员的历史最多取最近几轮（同一验收条目的 reject 结论）。 */
-export const RUBRIC_REVIEW_HISTORY_LIMIT = 3;
-/** ★★★ t36：历史里「当时的证据（记录里存的那份）」最多保留多少字符（当前这次提交的证据原文不截断）。 */
-export const RUBRIC_HISTORY_EVIDENCE_MAX = 240;
-
 /**
- * ★★★ t36：从账本 history 里取出**同一验收条目最近几轮的 reject 结论**（给评审员看，钉住跨次一致性）。
+ * ★★★ t36：从账本 history 里取出**同一验收条目的全部 reject 结论**（给评审员看，钉住跨次一致性）。
+ * ★★ 2026-12-20（用户拍板）：**不再截断**——轮数不设上限、当时的证据保留全文（不截成 240 字）。
  *
  * ★ 只复用已有记录、不造第二份真相：
  *   - 序号：**目前 reject 记录里没有结构化 `failedRubric` 字段**（写入侧只在 `reason` 里打
@@ -2206,10 +2009,10 @@ export const RUBRIC_HISTORY_EVIDENCE_MAX = 240;
  *   - 首轮（无历史 / 没有同条目的 reject）⇒ 返回空数组（不伪造）。
  *
  * @param {any[]} history 账本条目（按时间正序）。
- * @param {{ acceptanceId?: string, limit?: number }} [options]
- * @returns {{ failedRubric: number[], reason: string, evidenceSummary: string, at: number }[]} 按时间正序、最多 limit 条
+ * @param {{ acceptanceId?: string }} [options]
+ * @returns {{ failedRubric: number[], reason: string, evidenceSummary: string, at: number }[]} 按时间正序、**全量**
  */
-export function rubricReviewHistoryOf(history, { acceptanceId = '', limit = RUBRIC_REVIEW_HISTORY_LIMIT } = {}) {
+export function rubricReviewHistoryOf(history, { acceptanceId = '' } = {}) {
     const list = Array.isArray(history) ? history : [];
     const id = String(acceptanceId ?? '').trim();
     if (id === '') return [];
@@ -2228,10 +2031,8 @@ export function rubricReviewHistoryOf(history, { acceptanceId = '', limit = RUBR
         const failedRubric = Array.isArray(structured)
             ? structured.map((one) => Number(one)).filter((one) => Number.isFinite(one) && one > 0)
             : rubricNumbersFromText(rawReason);
-        const evidenceRaw = String(entry.accept?.evidence ?? entry.evidence ?? '').trim();
-        const evidenceSummary = evidenceRaw.length > RUBRIC_HISTORY_EVIDENCE_MAX
-            ? `${evidenceRaw.slice(0, RUBRIC_HISTORY_EVIDENCE_MAX)}…`
-            : evidenceRaw;
+        // ★★ 2026-12-20：当时的证据保留**完整原文**（字段名 evidenceSummary 沿用既有形状，不再截断）。
+        const evidenceSummary = String(entry.accept?.evidence ?? entry.evidence ?? '').trim();
         matched.push({
             failedRubric,
             reason: rawReason,
@@ -2239,16 +2040,13 @@ export function rubricReviewHistoryOf(history, { acceptanceId = '', limit = RUBR
             at: Number(entry.at ?? 0) || 0,
         });
     }
-    const max = Number.isFinite(Number(limit)) && Number(limit) > 0
-        ? Math.floor(Number(limit))
-        : RUBRIC_REVIEW_HISTORY_LIMIT;
-    return matched.slice(-max);
+    return matched;
 }
 
 /**
  * 评审员要看的材料（**只给冻结的 rubric**，一条不多）—— ★★★ t36 起还包含：
  *   · 调用方本次提交的 `submittedEvidence` 原文（goal_milestone accept 的 evidence；缺省时用契约里那条的 evidence）；
- *   · `reviewHistory`：同一验收条目最近几轮 reject 结论（failedRubric 序号 + 当时的理由 + 当时的证据（记录里存的那份））。
+ *   · `reviewHistory`：同一验收条目**全部** reject 结论（failedRubric 序号 + 当时的理由 + 当时的证据（记录里存的那份，全文））。
  *     首轮没有历史就**不输出这一节**（不伪造）。
  *
  * @param {{claim?: string, rubric?: string[], checkSummary?: string, output?: string,
@@ -2288,7 +2086,7 @@ export function buildRubricReviewPrompt({
     if (history.length > 0) {
         parts.push(
             '',
-            '前几次评审记录（同一验收条目的最近几轮结论，只作跨次一致性参考；**按时间从早到晚**，最后一条是最近一次；不存在的轮次不要编造）：',
+            '前几次评审记录（同一验收条目的全部历史结论，只作跨次一致性参考；**按时间从早到晚**，最后一条是最近一次；不存在的轮次不要编造）：',
         );
         history.forEach((one, index) => {
             const nums = Array.isArray(one.failedRubric)
@@ -2321,7 +2119,7 @@ export function buildRubricReviewPrompt({
         '  给不出序号 = 你的结论不可执行（宿主会当它没跑成，按「不可执行」处理）。',
         '',
         '只回一段 JSON：',
-        '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"不超过 40 字"}',
+        '{"verdict":"pass|fail|needs-human","failed":[1,3],"reason":"理由"}',
     );
     return parts.join('\n');
 }
@@ -2549,6 +2347,8 @@ export async function judgeContractAcceptance({ acceptance = null, deps = {}, hi
                 reviewRubric: { id: acceptanceId, claim, rubric },
             },
             sessionId: typeof deps.sessionId === 'string' ? deps.sessionId : '',
+            // ★★ 2026-12-20：外部用户取消信号（有才带；没有就不多这个键）。
+            ...(deps.signal ? { signal: deps.signal } : {}),
         })
         : { verdict: 'unreviewed', reason: '没有评审入口', degraded: true };
 

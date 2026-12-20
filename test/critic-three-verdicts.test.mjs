@@ -28,18 +28,25 @@ import {
 } from '../src/critic.js';
 
 const QUIET = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
-// 内联假 llm：吐回固定回复，并把**实际收到的 system / user 提示词**记下来
-//（照 acceptance-reviewer.test.mjs 口径：故意拆成两段，真实流本来就是分段来的）。
+// 内联假「固定验收员子代理」：吐回固定回复，并把**实际收到的 system / user 提示词**记下来
+//（0.5.7 起整段 prompt = system + '\n\n' + user 交给同一固定 reviewer；照 acceptance-reviewer.test.mjs 口径）。
 const fakeLlm = (reply, seen = {}) => ({
-    stream: (request) => {
-        seen.system = String(request?.system ?? '');
-        seen.user = String(request?.messages?.[0]?.content?.[0]?.text ?? '');
-        return (async function* generate() {
-            const half = Math.ceil(reply.length / 2);
-            yield { type: 'text-delta', text: reply.slice(0, half) };
-            yield { type: 'text-delta', text: reply.slice(half) };
-            yield { type: 'finish', reason: { kind: 'stop' } };
-        })();
+    async review(request) {
+        const prompt = String(request?.prompt ?? '');
+        const markers = ['\n\n这条里程碑的原文：', '\n\n这条验收条目的原文：', '\n\n这条验收要证明的是：'];
+        let cut = -1;
+        for (const marker of markers) {
+            const at = prompt.indexOf(marker);
+            if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+        }
+        seen.prompt = prompt;
+        seen.system = cut >= 0 ? prompt.slice(0, cut) : prompt;
+        seen.user = cut >= 0 ? prompt.slice(cut + 2) : '';
+        return {
+            ok: true, degraded: false, text: reply, stopReason: 'completed', error: null,
+            identity: { childId: 'child-test', name: 'reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+            messageId: 'msg-test', transport: 'send', aborted: false,
+        };
     },
 });
 
@@ -130,7 +137,7 @@ test('★ 行为：模型判出 needs-human 时，二审如实透传这一档（
         evidence: 'echo 看起来还行',
         exitCode: 0,
         output: '看起来还行',
-        llm: fakeLlm('{"verdict":"needs-human","reason":"好不好看只能人来定"}', seen),
+        reviewer: fakeLlm('{"verdict":"needs-human","reason":"好不好看只能人来定"}', seen),
         config: {},
         logger: QUIET,
     });

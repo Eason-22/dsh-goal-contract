@@ -2247,7 +2247,7 @@ async function runEvidenceSentinel(ledgerText) {
  * @param {Function|null} [deps.userSpokeAtLookup] 用户最近发话的时刻（毫秒）。
  * @param {string} [deps.goalId] 当前目标 id。
  * @param {Function} [deps.now] 取当前时刻。
- * @returns {Promise<{results: Array<{kind: string, label: string, passed: boolean, reason: string, exitCode: number, env: boolean}>, outputs: Array<{label: string, text: string, truncated: boolean}>, envFailed: boolean, allPassed: boolean}>}
+ * @returns {Promise<{results: Array<{kind: string, label: string, passed: boolean, reason: string, exitCode: number, env: boolean}>, outputs: Array<{label: string, text: string, fullText?: string, truncated: boolean}>, envFailed: boolean, allPassed: boolean}>}
  */
 export async function verifyEvidenceItems(items, deps = {}) {
     const {
@@ -2292,7 +2292,8 @@ export async function verifyEvidenceItems(items, deps = {}) {
                     exitCode: -1,
                     env: true,
                 });
-                outputs.push({ label: item.label, text: out.text, truncated: out.truncated === true });
+                // ★★ 2026-12-20：text 仍是给主模型回执的截断版；fullText 是给验收员的完整 stdout/stderr。
+                outputs.push({ label: item.label, text: out.text, fullText: out.fullText, truncated: out.truncated === true });
                 continue;
             }
             const timedOut = run.timedOut === true;
@@ -2308,7 +2309,7 @@ export async function verifyEvidenceItems(items, deps = {}) {
                 exitCode: Number.isFinite(Number(run.exitCode)) ? Number(run.exitCode) : -1,
                 env: false,
             });
-            outputs.push({ label: item.label, text: out.text, truncated: out.truncated === true });
+            outputs.push({ label: item.label, text: out.text, fullText: out.fullText, truncated: out.truncated === true });
             continue;
         }
         if (item.kind === 'file') {
@@ -8610,9 +8611,15 @@ downgradeApproved = null,
                 readFile,
                 recordText: () => JSON.stringify(history ?? []),
                 workspaceRoot,
-                review: typeof reviewEvidence === 'function' ? reviewEvidence : null,
+                // ★★ 2026-12-20：固定验收员子代理要当前活着的调用方 Agent（parent）定位父会话——
+                //   走 reviewEvidence 的第二参数（不改 payload 键集；report-isolation 口径不变）。
+                review: typeof reviewEvidence === 'function'
+                    ? (payload) => reviewEvidence(payload, { parent: execCtx?.agent ?? null })
+                    : null,
                 contract: current,
                 sessionId: goalId,
+                // ★★ 2026-12-20：外部用户取消信号（exec.signal）一路透传到验收员。
+                signal: execCtx?.signal ?? null,
             };
             // 逐条子条目判定（每条独立判；第一条没过的就决定这次的结果）。
             const judged = [];
@@ -9460,13 +9467,20 @@ downgradeApproved = null,
                             return item.command || item.path || item.kind;
                         }).join('；'),
                         exitCode: 0,
+                        // ★★ 2026-12-20（用户拍板）：验收员看**完整输出**（fullText 为原始 stdout/stderr 全文）；
+                        //   主模型失败回执仍用截断后的 text（防灌爆），两条路各取所需。
                         output: verified.outputs.map((one, index) => {
                             const item = normalized.items[index] ?? {};
                             const target = item.command || item.path || item.kind;
-                            return `[${item.kind}] ${target}\n${one.text}`;
+                            return `[${item.kind}] ${target}\n${one.fullText ?? one.text}`;
                         }).join('\n'),
                         contract: current,
                         sessionId: goalId,
+                        // ★★ 2026-12-20：外部用户取消信号（exec.signal）透传给验收员；没有就不带这个键。
+                        ...(execCtx?.signal ? { signal: execCtx.signal } : {}),
+                    }, {
+                        // ★★ 当前父 Agent 走第二参数交给固定验收员子代理（payload 键集保持原样）。
+                        parent: execCtx?.agent ?? null,
                     });
                 } catch (error) {
                     review = {
@@ -9762,12 +9776,19 @@ downgradeApproved = null,
                     milestone: milestone?.title || text,
                     evidence,
                     exitCode: run.exitCode,
-                    output: run.output,
+                    // ★★ 2026-12-20（用户拍板）：验收员看**完整输出**（原始 stdout/stderr 全文）；
+                    //   主模型失败回执仍用上面截断后的 evidenceOutput（防灌爆）。
+                    output: evidenceOutput.fullText,
                     contract: current,
                     // ★★ t35：会话 id 透传给验收员 —— opencode-go 这类 provider
                     //   **严格校验** sessionId，缺了就报 MissingSessionID。
                     //   ★ 用本文件统一口径 `goalIdOf(execCtx)` 的结果（目标永远跟会话走）。
                     sessionId: goalId,
+                    // ★★ 2026-12-20：外部用户取消信号（exec.signal）透传；没有就不带这个键。
+                    ...(execCtx?.signal ? { signal: execCtx.signal } : {}),
+                }, {
+                    // ★★ 当前父 Agent 走第二参数交给固定验收员子代理（payload 键集保持原样）。
+                    parent: execCtx?.agent ?? null,
                 });
             } catch (error) {
                 // 二审自己崩了不该让正确的工作白做 —— 按「未评审」放行并**如实标注**。
@@ -14022,12 +14043,15 @@ export function truncateEvidenceOutput(text, limit = EVIDENCE_OUTPUT_LIMIT) {
  * 把一次证据执行的结果整理成「回给调用方的真实输出块」。
  *
  * ★ 三类失败（证据真失败 / 环境性失败 / 超时）**都用它**，回传形状一致：
- *   `{ stdout, stderr, truncated, text }` —— `text` 是拼好的、可直接放进拒绝理由的段落。
+ *   `{ stdout, stderr, truncated, text }` —— `text` 是拼好的、可直接放进拒绝理由的段落（**给主模型**，
+ *   保留原来的防灌爆截断：每路 ≤ {@link EVIDENCE_OUTPUT_LIMIT} 字，截了会写明省略字数）。
+ * ★★ 2026-12-20（用户拍板）：另带 `fullStdout / fullStderr / fullText` —— **原始全文**，
+ *   只给验收员（里程碑二审）看；主模型回执不用它，避免超长日志把主会话窗口撑爆。
  * ★ 注入的执行器可能只给 `output`（没有分开的 stdout / stderr）：退回用 `output`，
  *   但**绝不假装有输出**（真的空就明说「(无输出)」）。
  *
  * @param {{stdout?: unknown, stderr?: unknown, output?: unknown}} run 执行结果。
- * @returns {{stdout: string, stderr: string, truncated: boolean, text: string}}
+ * @returns {{stdout: string, stderr: string, truncated: boolean, text: string, fullStdout: string, fullStderr: string, fullText: string}}
  */
 export function evidenceOutputOf(run = {}) {
     const hasSplit = typeof run?.stdout === 'string' || typeof run?.stderr === 'string';
@@ -14041,7 +14065,14 @@ export function evidenceOutputOf(run = {}) {
         `stdout：${stdout === '' ? '(无输出)' : stdout}`,
         `stderr：${stderr === '' ? '(无输出)' : stderr}`,
     ].join('\n');
-    return { stdout, stderr, truncated: out.truncated || err.truncated, text };
+    // ★★ 给验收员的完整原文：不截断、不写「中间省略」。
+    const fullStdout = String(rawOut).trim();
+    const fullStderr = String(rawErr).trim();
+    const fullText = [
+        `stdout：${fullStdout === '' ? '(无输出)' : fullStdout}`,
+        `stderr：${fullStderr === '' ? '(无输出)' : fullStderr}`,
+    ].join('\n');
+    return { stdout, stderr, truncated: out.truncated || err.truncated, text, fullStdout, fullStderr, fullText };
 }
 
 /**

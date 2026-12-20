@@ -180,15 +180,24 @@ test('★ settings-disabled-states ③：只用代码核对 → 超时置灰（�
     const hint = pick(nodes, 'critic-timeout-hint');
     assert.ok(hint, '★ 旁边要有一句灰字说明为什么不能改');
     assert.match(textOf(hint).join(''), /仅『加上大模型复核』时生效/, '★ 灰字写明「仅『加上大模型复核』时生效」');
+    // ★ 0.5.7：超时只作用于仍保留保护的轻量二审，不能再写成所有复核都会超时。
+    const unit = pick(nodes, 'critic-timeout-unit');
+    assert.ok(unit, '★ 超时单位说明要在');
+    const unitText = textOf(unit).join('');
+    assert.match(unitText, /仅软信号 \/ 越界等轻量二审/, '★ 写清超时只作用于漂移软信号 / 审批越界等轻量二审');
+    assert.match(unitText, /里程碑验收员无自动超时/, '★ 写清里程碑验收员不受这个超时限制');
+    assert.doesNotMatch(unitText, /单次复核最多等多久/, '★ 不再笼统说成所有复核都会超时');
 });
 
 // ── ④ 大模型复核模式 → 超时可输入（对照组）──────────────────────────────────
-test('★ settings-disabled-states ④：加上大模型复核 → 超时可输入（对照组）', () => {
+test('★ settings-disabled-states ④：加上大模型复核 → 超时可输入（对照组；范围说明仍只指轻量二审）', () => {
     const nodes = renderSettings(criticOf({ enabled: true }));
     const timeout = pick(nodes, 'critic-timeout');
     assert.ok(timeout, '★ 超时输入框在');
     assert.notEqual(timeout.props.disabled, true, '★ 大模型复核模式下超时**可输入**');
     assert.equal(pick(nodes, 'critic-timeout-hint'), undefined, '★ 可用时旁边不再挂那句「仅…时生效」');
+    const unitText = textOf(pick(nodes, 'critic-timeout-unit')).join('');
+    assert.match(unitText, /里程碑验收员无自动超时/, '★ 可输入时也明确不作用于里程碑验收员');
 });
 
 // ── ⑤ 兜底模型：同第 1、2 条 ───────────────────────────────────────────────

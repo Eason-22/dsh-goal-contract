@@ -46,7 +46,7 @@ import { stripCueStopWords } from '../src/rules.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(MODULE_DIR, '..');
-const COPY_B = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就马上用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，让用户看到真实进度；如果还没完成，或这条提醒不对，直接忽略本条即可，不影响你继续做事。';
+const COPY_B = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。';
 const FAILED_COPY = '【里程碑未过提醒】你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。';
 // 旧硬断言 / 旧拼接 / 旧设计名字只用拼出来的字符串检查，测试文件本身不留旧名字面量。
 const OLD_HARD_ASSERTION = '你刚才说的事' + '已完成';
@@ -124,7 +124,8 @@ test('常量：类名 / 冷却阈值 / 状态文件名与版本 2 / 抬头与两
     assert.equal(MILESTONE_REMINDER_STATE_VERSION, 2, '★ 状态版本升档到 2（旧 v1 可读）');
     assert.equal(MILESTONE_REMINDER_HEADLINE, '【里程碑更新提醒】');
     assert.equal(MILESTONE_FAILED_REMINDER_HEADLINE, '【里程碑未过提醒】');
-    assert.equal(MILESTONE_REMINDER_TEXT, COPY_B, '★ 里程碑提醒文案逐字等于文案 B');
+    assert.equal(Array.from(COPY_B).length, 179, '★ 新版里程碑提醒文案共 179 个 Unicode 码点');
+    assert.equal(MILESTONE_REMINDER_TEXT, COPY_B, '★ 里程碑提醒文案逐字等于新版文案 2');
     assert.equal(MILESTONE_FAILED_REMINDER_TEXT, FAILED_COPY, '★ 未过提醒文案逐字');
     assert.equal(MILESTONE_REMINDER_TEXT.includes(OLD_HARD_ASSERTION), false, '★ 不再出现旧硬断言');
     assert.equal(MILESTONE_REMINDER_TEXT.includes(OLD_ID_LABEL), false, '★ 不拼 milestoneId');
@@ -746,11 +747,12 @@ test('milestoneReminderText：命中 1 条 / 2 条 / 多条都逐字等于文案
     assert.equal(milestoneReminderText([null, 3, {}]), '', '★ 没有有效命中对象 → 空串');
 });
 
-test('文案 B：逐字包含软提醒三要素（自己判断 / list 查看未勾项 / accept 提交验收 / 可忽略）', () => {
+test('文案 B：逐字为新版文案 2（179 码点；自己判断 / 及时 list 查看未勾项 / accept 提交验收 / 不要把里程碑留到最后一次性勾选）', () => {
     assert.ok(COPY_B.startsWith('【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：'));
-    assert.ok(COPY_B.includes('goal_milestone(action:"list") 查看未勾项'));
+    assert.ok(COPY_B.includes('就及时用 goal_milestone(action:"list") 查看未勾项'));
     assert.ok(COPY_B.includes('goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收'));
-    assert.ok(COPY_B.includes('直接忽略本条即可，不影响你继续做事。'));
+    assert.ok(COPY_B.includes('坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。'));
+    assert.equal(Array.from(MILESTONE_REMINDER_TEXT).length, 179, '★ 新版文案逐字 179 个 Unicode 码点');
     assert.ok(FAILED_COPY.startsWith('【里程碑未过提醒】你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。'));
     assert.ok(FAILED_COPY.includes('goal_milestone(action:"list") 看未勾项：能补证的继续补证'));
     assert.ok(FAILED_COPY.includes('不要把没过的说成已完成。'));

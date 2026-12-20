@@ -43,7 +43,7 @@ export const MILESTONE_REMINDER_HEADLINE = '【里程碑更新提醒】';
 /** 未过提醒抬头。 */
 export const MILESTONE_FAILED_REMINDER_HEADLINE = '【里程碑未过提醒】';
 /** 里程碑更新提醒文案（逐字，软提醒：只提供线索，由模型自己判断）。 */
-export const MILESTONE_REMINDER_TEXT = `${MILESTONE_REMINDER_HEADLINE}检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就马上用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，让用户看到真实进度；如果还没完成，或这条提醒不对，直接忽略本条即可，不影响你继续做事。`;
+export const MILESTONE_REMINDER_TEXT = `${MILESTONE_REMINDER_HEADLINE}检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。`;
 /** 里程碑未过提醒文案（逐字：新出现验收被拒或验收员未评审之后的下一个模型步注入一次）。 */
 export const MILESTONE_FAILED_REMINDER_TEXT = `${MILESTONE_FAILED_REMINDER_HEADLINE}你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。`;
 

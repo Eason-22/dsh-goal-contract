@@ -260,14 +260,16 @@ test('★★ t35：二审传了 sessionId → llm.stream 收到它；没传就�
   assert.equal(without.degraded, false, '★ 没有 sessionId 也照常出结论（不抛错、不降级）');
 });
 
-test('★★ t35：验收员（里程碑证据）同样带 sessionId；没传就不带这个键', async () => {
+test('★★ 0.5.7 改写：固定验收员（里程碑证据）只收 parent + prompt；sessionId 不再透传给模型调用', async () => {
   const calls = [];
-  const llm = {
-    stream: (options) => {
-      calls.push(options);
-      return (async function* generator() {
-        yield { type: 'text-delta', index: 0, text: '{"verdict":"pass","reason":"证据充分"}' };
-      }());
+  const reviewer = {
+    async review(request) {
+      calls.push(request);
+      return {
+        ok: true, degraded: false, text: '{"verdict":"pass","reason":"证据充分"}', stopReason: 'completed', error: null,
+        identity: { childId: 'child-1', name: 'reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+        messageId: 'm1', transport: 'send', aborted: false,
+      };
     },
   };
   const withId = await reviewMilestoneEvidence({
@@ -276,12 +278,16 @@ test('★★ t35：验收员（里程碑证据）同样带 sessionId；没传就
     evidence: 'exit 0',
     exitCode: 0,
     contract: CONTRACT,
-    llm,
+    reviewer,
+    route: { provider: 'p', model: 'm' },
     sessionId: 'session-abc-123',
     logger: { warn() {}, info() {} },
   });
-  assert.equal(calls[0].sessionId, 'session-abc-123', '★ 验收员也要带上会话 id');
-  assert.equal(withId.degraded, false, '★ 带了 sessionId 照常出结论（不降级）');
+  assert.deepEqual(Object.keys(calls[0]).sort(), ['parent', 'prompt'],
+    '★ 固定验收员这一轮只收 parent + prompt（旧 llm.stream 的 sessionId / maxTokens 透传已随裸调用删除）');
+  assert.equal(withId.degraded, false, '★ 照常出结论（不降级）');
+  assert.equal(withId.provider, 'p');
+  assert.equal(withId.model, 'm');
 
   const without = await reviewMilestoneEvidence({
     milestone: '甲-1',
@@ -289,10 +295,11 @@ test('★★ t35：验收员（里程碑证据）同样带 sessionId；没传就
     evidence: 'exit 0',
     exitCode: 0,
     contract: CONTRACT,
-    llm,
+    reviewer,
+    route: { provider: 'p', model: 'm' },
     logger: { warn() {}, info() {} },
   });
-  assert.equal('sessionId' in calls[1], false, '★ 没传就不带这个键（不是 undefined、不是空串）');
+  assert.deepEqual(Object.keys(calls[1]).sort(), ['parent', 'prompt'], '★ 没传 sessionId 时请求形状也不变');
   assert.equal(without.degraded, false, '★ 没有 sessionId 也照常出结论（不抛错、不降级）');
 });
 

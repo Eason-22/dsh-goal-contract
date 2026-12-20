@@ -15,8 +15,6 @@ import {
     REVIEWER_VERDICTS,
     REVIEW_PARSE_FAILURES,
     REVIEW_RAW_EXCERPT_MAX,
-    RUBRIC_HISTORY_EVIDENCE_MAX,
-    RUBRIC_REVIEW_HISTORY_LIMIT,
     buildReviewerSystemPrompt,
     buildReviewerUserPrompt,
     buildRubricReviewPrompt,
@@ -64,40 +62,73 @@ async function declaredWithJudgment(acceptance) {
 const QUIET = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
 
 /**
- * 造一个假 llm：把模型该说的话原样吐出来，并记下**它实际收到什么**。
+ * 造一个假「每会话固定验收员子代理」（controller 形状）：把这一轮该回的话原样交出，
+ * 并记下**它实际收到什么**。请求形状 = controller.review({ parent, prompt, signal? })，
+ * prompt = 系统提示词 + '\n\n' + 用户提示词（固定验收员拿到的是整段 prompt）。
  *
- * @param {string} reply 模型要「说」的内容。
- * @param {{system?: string, user?: string}} seen 用来回填实际收到的提示词。
- * @returns {{stream: Function}}
+ * @param {string} reply 验收员这一轮要「回」的文本（JSON 或坏格式都行）。
+ * @param {{system?: string, user?: string}} seen 用来回填实际收到的提示词与请求键。
+ * @returns {{review: Function}}
  */
-function fakeLlm(reply, seen = {}) {
+function fakeFixedReviewer(reply, seen = {}) {
     return {
-        stream: (request) => {
-            seen.system = String(request?.system ?? '');
-            seen.user = String(request?.messages?.[0]?.content?.[0]?.text ?? '');
+        async review(request) {
+            const prompt = String(request?.prompt ?? '');
+            seen.prompt = prompt;
+            seen.parent = request?.parent;
+            seen.signal = request?.signal;
+            seen.requestKeys = request && typeof request === 'object' ? Object.keys(request).sort() : [];
             seen.maxTokens = request?.maxTokens;
-            seen.temperature = request?.temperature;
-            return (async function* generate() {
-                // 故意拆成两段：真实的流本来就是分段来的，一次吐完测不出拼接逻辑。
-                const half = Math.ceil(reply.length / 2);
-                yield { type: 'text-delta', text: reply.slice(0, half) };
-                yield { type: 'text-delta', text: reply.slice(half) };
-                yield { type: 'finish', reason: { kind: 'stop' } };
-            })();
+            seen.hasMaxTokensKey = Boolean(request && Object.prototype.hasOwnProperty.call(request, 'maxTokens'));
+            const markers = ['\n\n这条里程碑的原文：', '\n\n这条验收条目的原文：', '\n\n这条验收要证明的是：'];
+            let cut = -1;
+            for (const marker of markers) {
+                const at = prompt.indexOf(marker);
+                if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+            }
+            seen.system = cut >= 0 ? prompt.slice(0, cut) : prompt;
+            seen.user = cut >= 0 ? prompt.slice(cut + 2) : '';
+            return {
+                ok: true, degraded: false, text: reply, stopReason: 'completed', error: null,
+                identity: {
+                    parentSessionId: 'test-parent', childId: 'child-test', name: 'reviewer', label: '里程碑验收员',
+                    provider: 'spawn', presetId: 'dsh-goal-contract-reviewer',
+                    created: false, reused: true, coldRestore: true, persisted: true,
+                },
+                messageId: 'msg-test', transport: 'send', aborted: false,
+            };
+        },
+    };
+}
+
+/** 造一个「会计数/可抛错」的假固定验收员（按调用序号回预设回复）。 */
+function countingFixedReviewer(replies, { throwOn = null } = {}) {
+    const calls = [];
+    return {
+        calls,
+        async review(request) {
+            calls.push(request);
+            if (throwOn && throwOn(calls.length)) throw new Error('上游 503 unavailable');
+            const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
+            return {
+                ok: true, degraded: false, text: reply, stopReason: 'completed', error: null,
+                identity: { parentSessionId: 'test-parent', childId: 'child-test', name: 'reviewer', label: '里程碑验收员', provider: 'spawn', presetId: 'dsh-goal-contract-reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+                messageId: 'msg-test', transport: 'send', aborted: false,
+            };
         },
     };
 }
 
 test('★ 行为：喂一段与验收条件无关的证据，验收员返回 insufficient（不是 pass）', async () => {
     const seen = {};
-    const llm = fakeLlm('{"verdict":"insufficient","reason":"证据是版本号，证明不了浮窗行为"}', seen);
+    const reviewer = fakeFixedReviewer('{"verdict":"insufficient","reason":"证据是版本号，证明不了浮窗行为"}', seen);
 
     const review = await reviewMilestoneEvidence({
         milestone: '浮窗出现后约 3 秒自动关闭，也能手动关',
         evidence: 'node --version',
         exitCode: 0,
         output: 'v22.11.0',
-        llm,
+        reviewer,
         config: {},
         logger: QUIET,
     });
@@ -114,7 +145,7 @@ test('★ 行为：它实际收到的材料里，有验收条件原文、证据�
         evidence: 'node --version',
         exitCode: 0,
         output: 'v22.11.0',
-        llm: fakeLlm('{"verdict":"pass","reason":"够"}', seen),
+        reviewer: fakeFixedReviewer('{"verdict":"pass","reason":"够"}', seen),
         config: {},
         logger: QUIET,
     });
@@ -131,24 +162,43 @@ test('★ 行为：它实际收到的材料里，有验收条件原文、证据�
     assert.match(seen.user ?? '', /node --version/u, '★ 必须看到证据命令本身');
     assert.match(seen.user ?? '', /v22\.11\.0/u, '★ 必须看到命令的真实输出');
     assert.match(seen.user ?? '', /退出码：0/u, '★ 必须看到真实退出码');
-    assert.equal(seen.temperature, 0, '判定类调用必须 temperature 0（可复现）');
-    assert.ok(Number(seen.maxTokens) >= 800, '★ maxTokens 必须给足（300 会截断 JSON，真机踩过）');
+    // ★★ 0.5.7：模型调用改由每会话固定的 reviewer 子代理完成 —— 传给它的只有 parent + 整段 prompt；
+    //   不再传 maxTokens / timeout / budget / temperature（不设输出上限、不设自动超时/预算）。
+    assert.deepEqual(seen.requestKeys, ['parent', 'prompt'], '★ 固定验收员这一轮只收到 parent + prompt（没有 maxTokens/timeout/budget）');
+    assert.equal(seen.hasMaxTokensKey, false, '★ 验收员调用不再传 maxTokens（不设输出上限）');
+    assert.equal(seen.maxTokens, undefined, '★ 没有 2048/4096 之类的输出上限');
+    assert.equal(seen.requestKeys.includes('signal'), false, '★ 没有外部取消信号时不传 signal（不自建 AbortController）');
 });
 
-test('★ 行为：长输出必须**两头都留** —— 只留末尾会把测试名全截掉（真机踩过）', () => {
+test('★ 行为：任意长度输出**全文原样**送入 —— 头、中、尾全保留，不再裁剪或写「中间省略」', () => {
     const head = 'TEST-NAME-AT-THE-TOP：这是最重要的那条断言';
     const middle = 'x'.repeat(8000);
     const tail = 'tests 79 / pass 79 / fail 0';
+    const output = `${head}${middle}${tail}`;
     const prompt = buildReviewerUserPrompt({
         milestone: '某条验收',
         evidence: 'node --test',
         exitCode: 0,
-        output: `${head}${middle}${tail}`,
+        output,
     });
 
     assert.ok(prompt.includes(head), '★ 开头必须保留（测试名、关键断言都在开头）');
+    assert.ok(prompt.includes(middle), '★ 中间整段都在（不再只留头尾）');
     assert.ok(prompt.includes(tail), '★ 结尾也要保留（汇总信息）');
-    assert.match(prompt, /中间省略 \d+ 字/u, '省略的部分要明确标出来，不能假装输出就这么多');
+    assert.ok(prompt.includes(output), '★ 输出原文完整进入 prompt（一字不少）');
+    assert.doesNotMatch(prompt, /中间省略/u, '★ 不再裁剪、不再写「中间省略」');
+});
+
+test('★ 行为：超长输出（几万字）也原样全文送验收员，不截断不省略', () => {
+    const huge = `HEAD-MARKER-${'Q'.repeat(60000)}-MIDDLE-MARKER-${'R'.repeat(60000)}-TAIL-MARKER`;
+    const prompt = buildReviewerUserPrompt({
+        milestone: '某条验收',
+        evidence: 'node --test',
+        exitCode: 0,
+        output: huge,
+    });
+    assert.ok(prompt.includes(huge), '★ 超长输出全文都在 prompt 里');
+    assert.doesNotMatch(prompt, /中间省略|省略 \d+ 字/u);
 });
 
 test('★ 行为：拒绝证据时它不能自己编 —— 返回不合法的形状一律按"未评审"处理', async () => {
@@ -164,7 +214,7 @@ test('★ 行为：拒绝证据时它不能自己编 —— 返回不合法的�
             evidence: 'echo ok',
             exitCode: 0,
             output: 'ok',
-            llm: fakeLlm(reply),
+            reviewer: fakeFixedReviewer(reply),
             config: {},
             logger: QUIET,
         });
@@ -173,19 +223,19 @@ test('★ 行为：拒绝证据时它不能自己编 —— 返回不合法的�
     }
 });
 
-test('★ 行为：没有 llm 服务时降级放行，但如实说「没经过评审」', async () => {
+test('★ 行为：没有可用的固定验收员子代理时降级放行，但如实说「没经过评审」', async () => {
     const review = await reviewMilestoneEvidence({
         milestone: '某条验收',
         evidence: 'echo ok',
         exitCode: 0,
         output: 'ok',
-        llm: null,
+        reviewer: null,
         config: {},
         logger: QUIET,
     });
     assert.equal(review.degraded, true);
     assert.equal(review.verdict, 'pass', '没有二审时不该阻断确定性证据');
-    assert.match(review.reason, /没有经过验收员评审|没有 llm/u);
+    assert.match(review.reason, /没有经过验收员评审|没有可用的固定验收员/u);
 });
 
 test('★ 解析器：只认三种结论，围栏与前后杂字都能剥掉', () => {
@@ -214,7 +264,7 @@ test('★ 行为：不得否决用户的验收条件 —— 它只能要求补�
         evidence: 'echo ok',
         exitCode: 0,
         output: 'ok',
-        llm: fakeLlm('{"verdict":"pass","reason":"够"}', seen),
+        reviewer: fakeFixedReviewer('{"verdict":"pass","reason":"够"}', seen),
         config: {},
         logger: QUIET,
     });
@@ -238,11 +288,13 @@ test('★ 行为：不得否决用户的验收条件 —— 它只能要求补�
     );
 });
 
-test('★ 人格：验收员与漂移评审员必须是两套提示词，不能共用', () => {
+test('★ 人格：验收员与漂移评审员必须是两套提示词，不能共用；旧的 40 字截断说明已删', () => {
     const reviewer = buildReviewerSystemPrompt(null);
     assert.match(reviewer, /里程碑验收员/u);
     assert.doesNotMatch(reviewer, /目标漂移评审员/u, '★ 不许混用漂移评审员的人格');
-    assert.match(reviewer, /40 个字以内/u, '理由要短，否则 JSON 会被截断');
+    assert.match(reviewer, /"verdict":"pass\|insufficient\|needs-human"/u, '★ 三档 verdict 的 JSON 形状不变');
+    assert.doesNotMatch(reviewer, /40 个字以内|不超过 40 字/u, '★ 旧输出上限时代的 reason 限长说明已删');
+    assert.doesNotMatch(reviewer, /太长会把 JSON 截断/u, '★ 因输出上限而来的「会被截断」话术已删');
 });
 
 // ── t85（F-1）：两层契约的原文必须**真的**看得见 ─────────────────────────────
@@ -294,7 +346,7 @@ test('★ 行为：二审要同时看见**里程碑自己的原文**与**它所�
         evidence: 'node --test',
         exitCode: 0,
         output: 'tests 1 / pass 1 / fail 0',
-        llm: fakeLlm('{"verdict":"pass","reason":"够"}', seen),
+        reviewer: fakeFixedReviewer('{"verdict":"pass","reason":"够"}', seen),
         config: {},
         logger: QUIET,
     });
@@ -1534,30 +1586,8 @@ test('★★ F7②：读侧遇到**非数组**的 contains / absent ⇒ 判失�
 //   也看不到模型到底返回了什么（原文只进了日志前 300 字）。
 //   另有一处链路不对称：调用**抛异常**只调 1 次就放弃，解析失败却重试 + 兜底。
 
-/**
- * 造一个**会数调用次数**的假 llm（按顺序吐预设回复；命中 throwOn 的路线直接抛错）。
- *
- * @param {string[]} replies 依次吐出的回复（用完就重复最后一条）。
- * @param {{throwOn?: (provider: string) => boolean}} [options]
- * @returns {{calls: string[], stream: Function}}
- */
-function countingLlm(replies, { throwOn = null } = {}) {
-    const calls = [];
-    return {
-        calls,
-        stream({ provider } = {}) {
-            calls.push(provider ?? 'default');
-            if (throwOn && throwOn(provider)) throw new Error('上游 503 unavailable');
-            const reply = replies[Math.min(calls.length - 1, replies.length - 1)];
-            return (async function* generate() {
-                yield { type: 'text-delta', text: reply };
-            })();
-        },
-    };
-}
-
-/** 跑一次验收员评审（公共参数省得每条用例抄一遍）。 */
-function reviewOnce(reply, { llm = null, contract = null, config = {} } = {}) {
+/** 跑一次验收员评审（公共参数省得每条用例抄一遍；固定验收员子代理通道）。 */
+function reviewOnce(reply, { reviewer = null, contract = null } = {}) {
     return reviewMilestoneEvidence({
         milestone: '某条验收',
         acceptanceTitle: '验收',
@@ -1565,8 +1595,8 @@ function reviewOnce(reply, { llm = null, contract = null, config = {} } = {}) {
         exitCode: 0,
         output: 'pass 1',
         contract,
-        llm: llm ?? countingLlm([reply]),
-        config,
+        reviewer: reviewer ?? fakeFixedReviewer(reply),
+        route: { provider: 'p', model: 'm' },
         logger: QUIET,
     });
 }
@@ -1691,7 +1721,7 @@ test('★★ t85：原文里的**换行与围栏**被压成一行（reason 不�
     assert.ok(!review.reason.includes('```'), '★ 围栏标记不许进 reason');
 });
 
-test('★★ t85：调用次数钉死（有效 1 次 / 解析失败 2 次 / 主+兜底 4 次 / 抛异常 2 次与 4 次）', async () => {
+test('★★ 0.5.7 改写：固定验收员每次验收只发一轮 —— 有效 1 次 / 非 JSON 1 次 / 抛错 1 次；不重试、不换模型兜底', async () => {
     const base = {
         milestone: '某条验收',
         acceptanceTitle: '验收',
@@ -1700,84 +1730,91 @@ test('★★ t85：调用次数钉死（有效 1 次 / 解析失败 2 次 / 主+
         output: 'pass 1',
         logger: QUIET,
     };
-    const twoRoutes = { provider: 'p', model: 'm', fallback: { provider: 'f', model: 'fm' } };
-
     // ① 有效 ⇒ 1 次且不降级。
     {
-        const llm = countingLlm(['{"verdict":"pass","reason":"够"}']);
-        const review = await reviewMilestoneEvidence({ ...base, llm });
-        assert.equal(llm.calls.length, 1, '★ 有效结论不许重试（省 token）');
+        const reviewer = countingFixedReviewer(['{"verdict":"pass","reason":"够"}']);
+        const review = await reviewMilestoneEvidence({ ...base, reviewer, route: { provider: 'p', model: 'm' } });
+        assert.equal(reviewer.calls.length, 1, '★ 有效结论只发一轮');
         assert.equal(review.degraded, false);
         assert.equal(review.verdict, 'pass');
     }
-    // ② 解析失败 ⇒ 2 次（重试一次）。
+    // ② 非 JSON ⇒ 仍只 1 次（旧式「同路线重试一次」已随裸 llm 路径删除）；直接未评审。
     {
-        const llm = countingLlm(['不是 JSON']);
-        const review = await reviewMilestoneEvidence({ ...base, llm });
-        assert.equal(llm.calls.length, 2, '★ 解析失败重试一次');
+        const reviewer = countingFixedReviewer(['不是 JSON']);
+        const review = await reviewMilestoneEvidence({ ...base, reviewer, route: { provider: 'p', model: 'm' } });
+        assert.equal(reviewer.calls.length, 1, '★ 非 JSON 不再重试：直接如实未评审');
         assert.equal(review.degraded, true);
+        assert.match(review.reason, /不是合法 JSON/u);
     }
-    // ③ 主+兜底 ⇒ 4 次。
+    // ③ 抛错 ⇒ 1 次（不重试、不换兜底路线），未评审。
     {
-        const llm = countingLlm(['不是 JSON']);
-        const review = await reviewMilestoneEvidence({ ...base, llm, config: twoRoutes });
-        assert.equal(llm.calls.length, 4, '★ 两条路线 × 每条两次 = 4 次');
+        const reviewer = countingFixedReviewer(['never'], { throwOn: () => true });
+        const review = await reviewMilestoneEvidence({ ...base, reviewer, route: { provider: 'p', model: 'm' } });
+        assert.equal(reviewer.calls.length, 1, '★ 抛错也只发一轮：不重试、不换模型');
         assert.equal(review.degraded, true);
+        assert.match(review.reason, /调用出错.*上游 503 unavailable/u);
+        assert.match(review.reason, /没有经过有效评审/u);
     }
-    // ④ 抛异常（单路线）⇒ 2 次（**原来只调 1 次就放弃**）。
+    // ④ 即便旧调用方传了 config.fallback，也不会换第二条路线：固定验收员只走配置里的那个模型（route 仅用于标注）。
     {
-        const llm = countingLlm(['never'], { throwOn: () => true });
-        const review = await reviewMilestoneEvidence({ ...base, llm });
-        assert.equal(llm.calls.length, 2, '★ 抛异常也必须重试一次（不许只调一次就放弃）');
-        assert.equal(review.degraded, true);
-        assert.match(review.reason, /调用失败：上游 503 unavailable/u);
-    }
-    // ⑤ 抛异常（主+兜底）⇒ 4 次（与解析失败同一条链）。
-    {
-        const llm = countingLlm(['never'], { throwOn: () => true });
-        const review = await reviewMilestoneEvidence({ ...base, llm, config: twoRoutes });
-        assert.equal(llm.calls.length, 4, '★ 抛异常也必须走「重试 + 兜底」同一条链');
+        const reviewer = countingFixedReviewer(['不是 JSON']);
+        const review = await reviewMilestoneEvidence({
+            ...base, reviewer, route: { provider: 'p', model: 'm' },
+            config: { provider: 'p', model: 'm', fallback: { provider: 'f', model: 'fm' } },
+        });
+        assert.equal(reviewer.calls.length, 1, '★ 不再有兜底路线：换模型 = 换人');
         assert.equal(review.degraded, true);
     }
 });
 
-test('★★ t85：主+兜底 4 次时的降级文案**逐字**钉死（原因 + 原文摘录）', async () => {
-    const llm = countingLlm(['不是 JSON']);
+test('★★ 0.5.7 改写：固定验收员未完成（run.ok=false）时把它的 error 原文带进 degraded 理由，不伪装通过', async () => {
+    const reviewer = {
+        calls: 0,
+        async review() {
+            this.calls += 1;
+            return {
+                ok: false, degraded: true, text: '{"verdict":"pass","reason":"半截"}', stopReason: 'error',
+                error: '冷恢复/继续验收员子代理失败（不会新建第二个 reviewer）：子代理会话已不可恢复',
+                identity: { parentSessionId: 'p', childId: 'child-1', name: 'reviewer', label: '里程碑验收员', provider: 'spawn', presetId: 'dsh-goal-contract-reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+                messageId: null, transport: 'send', aborted: false,
+            };
+        },
+    };
     const review = await reviewMilestoneEvidence({
-        milestone: '某条验收',
-        acceptanceTitle: '验收',
-        evidence: 'node --test',
-        exitCode: 0,
-        output: 'pass 1',
-        llm,
-        config: { provider: 'p', model: 'm', fallback: { provider: 'f', model: 'fm' } },
-        logger: QUIET,
+        milestone: '某条验收', evidence: 'node --test', exitCode: 0, output: 'pass 1',
+        reviewer, route: { provider: 'p', model: 'm' }, logger: QUIET,
     });
-    assert.equal(llm.calls.length, 4);
-    assert.equal(review.degraded, true);
-    assert.match(
-        review.reason,
-        /^验收员主路线与兜底路线都没给出有效结论（最后失败：返回的不是合法 JSON（形状不对：要的是 \{verdict:…\} 这个对象）），这份证据没有经过有效评审；模型最后返回：不是 JSON｜关键读数：路线=兜底路线（f\/fm）；第4次；耗时=\d+ms；maxTokens=2048；finish=\(无 finish 帧\)；思考=0字；正文=7字；原文摘录上限=240字$/u,
-        '★ 降级文案逐字钉死（2026-12-19 起末尾带关键读数）',
-    );
+    assert.equal(reviewer.calls, 1);
+    assert.equal(review.degraded, true, '★ 失败 run 的 text 即使看着像 pass 也绝不当成有效结论');
+    assert.equal(review.verdict, 'pass', '★ degraded 口径不变（形状兼容；调用方按未评审记账）');
+    assert.match(review.reason, /验收员子代理未完成评审/u);
+    assert.match(review.reason, /子代理会话已不可恢复/u);
+    assert.match(review.reason, /没有经过有效评审/u);
+    assert.deepEqual(Object.keys(review).sort(), ['degraded', 'model', 'provider', 'reason', 'verdict'], '★ 返回键集不变量不变');
 });
 
-test('★★ t85：抛异常但兜底成功 ⇒ 用兜底的结论（不降级）', async () => {
-    const llm = countingLlm(['{"verdict":"pass","reason":"兜底答的"}'], { throwOn: (p) => p === 'p' });
+test('★★ 0.5.7 改写：固定验收员链路不再把 sessionId / maxTokens / 兜底 route 透传给模型；只有 parent + prompt（可选 signal）', async () => {
+    const calls = [];
+    const reviewer = {
+        async review(request) {
+            calls.push(request);
+            return { ok: true, degraded: false, text: '{"verdict":"pass","reason":"够"}', stopReason: 'completed', error: null, identity: null, messageId: 'm1', transport: 'create', aborted: false };
+        },
+    };
     const review = await reviewMilestoneEvidence({
-        milestone: '某条验收',
-        acceptanceTitle: '验收',
-        evidence: 'node --test',
-        exitCode: 0,
-        output: 'pass 1',
-        llm,
-        config: { provider: 'p', model: 'm', fallback: { provider: 'f', model: 'fm' } },
+        milestone: '甲-1', acceptanceTitle: '甲', evidence: 'exit 0', exitCode: 0,
+        reviewer, parent: { id: 'lead-x' }, route: { provider: 'p', model: 'm' },
+        sessionId: 'session-abc-123',
+        config: { provider: 'p', model: 'm', fallback: { provider: 'f', model: 'fm' }, timeoutMs: 1, budgetMs: 1 },
         logger: QUIET,
     });
-    assert.equal(llm.calls.length, 3, '★ 主路线抛错 → 重试一次 → 换兜底（兜底一次就成）');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(Object.keys(calls[0]).sort(), ['parent', 'prompt'], '★ 固定验收员请求只有 parent + prompt（不传 maxTokens/timeout/budget/sessionId）');
+    assert.equal(calls[0].parent.id, 'lead-x', '★ 调用方 Agent 原样传给固定验收员');
+    assert.ok(calls[0].prompt.includes('甲-1') && calls[0].prompt.includes('exit 0'), '★ 完整 prompt（验收条目 + 证据）交给固定验收员');
     assert.equal(review.degraded, false);
-    assert.equal(review.provider, 'f');
-    assert.equal(review.reason, '兜底答的');
+    assert.equal(review.provider, 'p');
+    assert.equal(review.model, 'm');
 });
 
 test('★★ t85：验收员挂掉时**不落完成**这条闸不许被放宽（失败面收口 ≠ 放宽口径）', async () => {
@@ -2009,21 +2046,30 @@ async function t36Declare(ledger) {
     assert.equal(declared.ok, true, `声明必须成功（实际：${declared.message}）`);
 }
 
-/** 拦 prompt 的假评审：每次记录 llm 实际收到的 system/user，按给定序列回复。 */
-function t36CannedLlm(replies, captures) {
+/** 拦 prompt 的假固定验收员：每次从整段 prompt 拆出 system/user 记录下来，按给定序列回复。 */
+function t36CannedReviewer(replies, captures) {
     let i = 0;
     return {
-        stream: (request) => {
+        async review(request) {
+            const prompt = String(request?.prompt ?? '');
+            const markers = ['\n\n这条里程碑的原文：', '\n\n这条验收条目的原文：', '\n\n这条验收要证明的是：'];
+            let cut = -1;
+            for (const marker of markers) {
+                const at = prompt.indexOf(marker);
+                if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+            }
             captures.push({
-                system: String(request?.system ?? ''),
-                user: String(request?.messages?.[0]?.content?.[0]?.text ?? ''),
+                prompt,
+                system: cut >= 0 ? prompt.slice(0, cut) : prompt,
+                user: cut >= 0 ? prompt.slice(cut + 2) : '',
             });
             const reply = replies[Math.min(i, replies.length - 1)];
             i += 1;
-            return (async function* generate() {
-                yield { type: 'text-delta', text: reply };
-                yield { type: 'finish', reason: { kind: 'stop' } };
-            })();
+            return {
+                ok: true, degraded: false, text: reply, stopReason: 'completed', error: null,
+                identity: { parentSessionId: 'test-parent', childId: 'child-test', name: 'reviewer', label: '里程碑验收员', provider: 'spawn', presetId: 'dsh-goal-contract-reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+                messageId: 'msg-test', transport: 'send', aborted: false,
+            };
         },
     };
 }
@@ -2032,14 +2078,14 @@ const T36_CFG = { provider: 'p', model: 'm', timeoutMs: 5000, budgetMs: 5000 };
 
 test('★★★ t36 反证①：提交的证据原文出现在评审员输入里（真调 reviewMilestoneEvidence，拦 prompt 验证）', async () => {
     const captures = [];
-    const llm = t36CannedLlm(['{"verdict":"pass","reason":"证据已回应两条判据"}'], captures);
+    const reviewer = t36CannedReviewer(['{"verdict":"pass","reason":"证据已回应两条判据"}'], captures);
     await reviewMilestoneEvidence({
         milestone: '点导出能出文件',
         evidence: '',
         exitCode: 0,
         output: '',
         contract: { reviewRubric: { id: 'a1', claim: '点导出能出文件', rubric: ['导出命令真的被执行并成功', '输出里能读到导出文件的路径'] } },
-        llm,
+        reviewer,
         config: T36_CFG,
         logger: QUIET,
         submittedEvidence: 'SUB-1：运行 node src/export.js 退出码 0，stdout=exported C:/tmp/out.csv',
@@ -2162,11 +2208,11 @@ test('★★★ t36 反证③：一致性规则写进评审员 system 与 user �
     // 通过真实评审调用抓 system（RUBRIC_REVIEW_SYSTEM 未导出 —— 用 fakeLlm 拿实物）。
     return (async () => {
         const captures = [];
-        const llm = t36CannedLlm(['{"verdict":"pass","reason":"ok"}'], captures);
+        const reviewer = t36CannedReviewer(['{"verdict":"pass","reason":"ok"}'], captures);
         await reviewMilestoneEvidence({
             milestone: '点导出能出文件', evidence: '', exitCode: 0, output: '',
             contract: { reviewRubric: { id: 'a1', claim: '点导出能出文件', rubric: ['判据一'] } },
-            llm, config: T36_CFG, logger: QUIET,
+            reviewer, config: T36_CFG, logger: QUIET,
             submittedEvidence: '证据',
             reviewHistory: [{ failedRubric: [1], reason: '【rubric 1】缺可观察读数', evidenceSummary: '旧证据' }],
         });
@@ -2184,7 +2230,7 @@ test('★★★ t36 反证③：一致性规则写进评审员 system 与 user �
         await reviewMilestoneEvidence({
             milestone: '点导出能出文件', evidence: '', exitCode: 0, output: '',
             contract: { reviewRubric: { id: 'a1', claim: '点导出能出文件', rubric: ['判据一'] } },
-            llm: t36CannedLlm(['{"verdict":"pass","reason":"ok"}'], captures2), config: T36_CFG, logger: QUIET,
+            reviewer: t36CannedReviewer(['{"verdict":"pass","reason":"ok"}'], captures2), config: T36_CFG, logger: QUIET,
             submittedEvidence: '证据',
         });
         assert.equal(captures2[0].user.includes('前几次评审记录'), false, '★ 首轮无历史 ⇒ 不出现「前几次评审记录」（不伪造）');
@@ -2219,8 +2265,8 @@ test('★★★ t36 反证⑤：没提交证据时行为与现在一致（fail �
     assert.ok(String(result.message).includes('【rubric 1】'), '★ 拒绝理由带序号');
 });
 
-test('★★★ t36 历史最多取最近 3 轮（按时间从早到晚，越旧越早被丢），首轮/无匹配返回空', async () => {
-    // 走真链路三轮拒 + 第四轮看历史：应只带最近 3 条 reject（3 条全在 N=3 内）。
+test('★★★ 历史**全量**给评审员（不再只取最近 3 轮；按时间从早到晚）', async () => {
+    // 走真链路：前 4 轮都拒，第 5 轮看历史 —— 应带全部 4 条 reject（第 1 轮也不再被丢）。
     const ledger = createLedger(memoryLedgerPort());
     await t36Declare(ledger);
     const seen = [];
@@ -2240,13 +2286,14 @@ test('★★★ t36 历史最多取最近 3 轮（按时间从早到晚，越旧
             evidence: `第${i}轮提交的证据-${i}`,
         }, T36_EXEC);
     }
-    // 第 5 轮之前有 4 条 reject → 最多取最近 3 条（第 2/3/4 轮），第 1 轮被丢。
     const hist = seen[4].reviewHistory;
-    assert.equal(hist.length, RUBRIC_REVIEW_HISTORY_LIMIT, `最多取 ${RUBRIC_REVIEW_HISTORY_LIMIT} 轮（实际 ${hist.length}）`);
+    assert.equal(hist.length, 4, `★ 4 条 reject 全部保留（实际 ${hist.length}）`);
     assert.ok(hist.every((one) => String(one.reason).includes('第')), '每条都有理由');
-    assert.ok(hist.some((one) => String(one.reason).includes('第2轮也没过')), '第二轮在历史里');
-    assert.ok(hist.some((one) => String(one.reason).includes('第4轮也没过')), '第四轮（最近一次）在历史里');
-    assert.equal(hist.some((one) => String(one.reason).includes('第1轮也没过')), false, '第一轮被最近的 3 条挤掉');
+    for (const round of [1, 2, 3, 4]) {
+        assert.ok(hist.some((one) => String(one.reason).includes(`第${round}轮也没过`)), `★ 第${round}轮在历史里`);
+    }
+    assert.ok(String(hist[0].reason).includes('第1轮也没过'), '★ 最早一条排在最前（按时间从早到晚）');
+    assert.ok(String(hist[3].reason).includes('第4轮也没过'), '★ 最近一次排在最后');
 });
 
 test('★★★ t36 历史解析兜底：reject 记录没有结构化 failedRubric 字段时从 reason 的【rubric …】标记解析', () => {
@@ -2271,25 +2318,25 @@ test('★★★ t36 历史解析兜底：reject 记录没有结构化 failedRubr
     assert.deepEqual(rubricReviewHistoryOf([{ kind: 'declare' }], { acceptanceId: 'a1' }), []);
 });
 
-test('★★★ t39 O1：RUBRIC_HISTORY_EVIDENCE_MAX=240 —— ≥241 字的证据摘要截断到 240 + 「…」；≤240 不截断', () => {
-    assert.equal(RUBRIC_HISTORY_EVIDENCE_MAX, 240, '证据摘要上限常量是 240');
+test('★★★ 历史证据保留**完整原文**（不再截成 240 字、不加省略号）；旧上限常量已删', async () => {
+    const criticModule = await import('../src/critic.js');
+    assert.equal('RUBRIC_HISTORY_EVIDENCE_MAX' in criticModule, false, '★ RUBRIC_HISTORY_EVIDENCE_MAX 已删');
+    assert.equal('RUBRIC_REVIEW_HISTORY_LIMIT' in criticModule, false, '★ RUBRIC_REVIEW_HISTORY_LIMIT 已删');
     const long = 'A'.repeat(300);
     const outLong = rubricReviewHistoryOf([
         { kind: 'reject', accept: { acceptance: 'a1', evidence: long }, reason: '【rubric 1】太长' },
     ], { acceptanceId: 'a1' });
     const summary = outLong[0].evidenceSummary;
-    assert.equal(summary.length, RUBRIC_HISTORY_EVIDENCE_MAX + 1, '摘要 = 240 字 + 省略号（241 字符）');
-    assert.equal(summary, `${'A'.repeat(240)}…`, '截断到前 240 字符并加「…」');
-    assert.equal(summary.endsWith('…'), true, '结尾带省略号');
-    // 边界：正好 240 不截断；241 截成 240+…
+    assert.equal(summary, long, '★ 300 字证据原样保留，不截断不加省略号');
+    assert.equal(summary.endsWith('…'), false, '★ 不再有截断省略号');
     const exact = rubricReviewHistoryOf([
         { kind: 'reject', accept: { acceptance: 'a1', evidence: 'B'.repeat(240) }, reason: '【rubric 1】刚好' },
     ], { acceptanceId: 'a1' });
-    assert.equal(exact[0].evidenceSummary, 'B'.repeat(240), '正好 240 字不截断（无省略号）');
+    assert.equal(exact[0].evidenceSummary, 'B'.repeat(240), '240 字原样保留');
     const over = rubricReviewHistoryOf([
         { kind: 'reject', accept: { acceptance: 'a1', evidence: 'C'.repeat(241) }, reason: '【rubric 1】超一字' },
     ], { acceptanceId: 'a1' });
-    assert.equal(over[0].evidenceSummary, `${'C'.repeat(240)}…`, '241 字 ⇒ 240 + 「…」');
+    assert.equal(over[0].evidenceSummary, 'C'.repeat(241), '★ 241 字也原样保留（不再 240 + 「…」）');
 });
 
 test('★★★ t39 O2：历史节文案不名不副实 —— 用「当时的证据（记录里存的那份）」，不称旧记录为「当时提交的证据摘要」', () => {

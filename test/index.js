@@ -156,8 +156,14 @@ import './contract-freshness.test.mjs';
 import './contract-trace.test.mjs';
 import './reviewer-parse.test.mjs';
 import './reviewer-retry.test.mjs';
-// ★ 2026-12-19（复核 §4.3）：验收员 2048 额度 / 思考字数与 finish 原因 / 截断识别 / 关键读数留痕。
+// ★ 2026-12-19（复核 §4.3）：思考字数与 finish 原因 / 截断识别 / 关键读数留痕。
+// ★★ 0.5.7（t3）：验收员不设输出/超时上限 —— 全文输入、不传 maxTokens、外部取消/降级仍算未评审。
 import './reviewer-truncation.test.mjs';
+import './reviewer-unbounded.test.mjs';
+// ★★ 0.5.7（t4）：固定具名验收员（每会话同一人、可冷恢复）—— 垫片登记由 t19 统一落，避免并行冲突。
+import './reviewer-agent.test.mjs';
+// ★★ 0.5.7（t5）：固定验收员接入里程碑验收路径的集成用例（t19 补登进垫片）。
+import './reviewer-agent-integration.test.mjs';
 import './critic-fallback.test.mjs';
 // ★★ 2026-12-03：二审三档（pass / insufficient / needs-human）+「连续 2 次不够就转人档」。
 //   不加这一行 = 这两个文件不在验收命令里，测试全绿只是假绿灯（本文件末尾自检会抓）。
@@ -357,7 +363,7 @@ import './ideas-on-complete.test.mjs';
 // ★ #85 补充：收尾时把「后来已经做过了」的那批另列一区（只标注，不销账）。
 //   ★ 垫片自检要求目录里每份 *.test.mjs 都被本文件引用，否则新用例根本不在验收命令里。
 import './queue-done-hints.test.mjs';
-// ★ 二审总时长预算：预算用完立刻降级，别把会话拖住（用户报障）。
+// ★★ 0.5.7：里程碑验收员不设自动超时/总时长预算（慢模型仍走完；外部取消才中止并降级）；旧路径 timeoutMs 仍生效。
 import './reviewer-budget.test.mjs';
 // ★ #98 同步按钮按「目标生命周期」显示（已完成 / 已暂停 / 推进中）。
 import './sync-goal-lifecycle.test.mjs';

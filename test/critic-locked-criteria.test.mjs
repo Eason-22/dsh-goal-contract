@@ -15,15 +15,25 @@ import assert from 'node:assert/strict';
 import { buildReviewerSystemPrompt, parseReviewerVerdict, reviewMilestoneEvidence } from '../src/critic.js';
 
 const QUIET = { warn: () => {}, info: () => {}, error: () => {}, debug: () => {} };
-// 内联假 llm：吐回固定回复，并把**实际收到的 system 提示词**记下来（照 acceptance-reviewer.test.mjs 口径）。
+// 内联假「固定验收员子代理」：吐回固定回复，并把**实际收到的 system / user 提示词**记下来
+//（0.5.7 起整段 prompt = system + '\n\n' + user 交给同一固定 reviewer；照 acceptance-reviewer.test.mjs 口径）。
 const fakeLlm = (reply, seen = {}) => ({
-    stream: (request) => {
-        seen.system = String(request?.system ?? '');
-        seen.user = String(request?.messages?.[0]?.content?.[0]?.text ?? '');
-        return (async function* generate() {
-            yield { type: 'text-delta', text: reply };
-            yield { type: 'finish', reason: { kind: 'stop' } };
-        })();
+    async review(request) {
+        const prompt = String(request?.prompt ?? '');
+        const markers = ['\n\n这条里程碑的原文：', '\n\n这条验收条目的原文：', '\n\n这条验收要证明的是：'];
+        let cut = -1;
+        for (const marker of markers) {
+            const at = prompt.indexOf(marker);
+            if (at >= 0 && (cut < 0 || at < cut)) cut = at;
+        }
+        seen.prompt = prompt;
+        seen.system = cut >= 0 ? prompt.slice(0, cut) : prompt;
+        seen.user = cut >= 0 ? prompt.slice(cut + 2) : '';
+        return {
+            ok: true, degraded: false, text: reply, stopReason: 'completed', error: null,
+            identity: { childId: 'child-test', name: 'reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+            messageId: 'msg-test', transport: 'send', aborted: false,
+        };
     },
 });
 
@@ -34,7 +44,7 @@ test('★ 判据锁契约：提示词写死「只许用契约里的判据」—�
         evidence: 'node --version',
         exitCode: 0,
         output: 'v22.11.0',
-        llm: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":true}],"verdict":"pass","reason":"够"}', seen),
+        reviewer: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":true}],"verdict":"pass","reason":"够"}', seen),
         config: {},
         logger: QUIET,
     });
@@ -49,7 +59,7 @@ test('★ 判据锁契约+一条一断言：提示词写死「一次列全各断
         evidence: 'node --version',
         exitCode: 0,
         output: 'v22.11.0',
-        llm: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":true}],"verdict":"pass","reason":"够"}', seen),
+        reviewer: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":true}],"verdict":"pass","reason":"够"}', seen),
         config: {},
         logger: QUIET,
     });
@@ -65,7 +75,7 @@ test('★ 不得新增要求：提示词写死「不得新增要求」——判 
         evidence: 'node --version',
         exitCode: 0,
         output: 'v22.11.0',
-        llm: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":false}],"verdict":"insufficient","reason":"缺自动关读数"}', seen),
+        reviewer: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":false}],"verdict":"insufficient","reason":"缺自动关读数"}', seen),
         config: {},
         logger: QUIET,
     });
@@ -96,7 +106,7 @@ test('★ 对照：带 assertions 的新格式照旧解析 verdict/reason，返�
         evidence: 'node --version',
         exitCode: 0,
         output: 'v22.11.0',
-        llm: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":true}],"verdict":"pass","reason":"够"}', {}),
+        reviewer: fakeLlm('{"assertions":[{"断言":"3 秒自动关","过":true}],"verdict":"pass","reason":"够"}', {}),
         config: {},
         logger: QUIET,
     });
@@ -119,7 +129,7 @@ test('★ 验收不把技术判断推给用户：契约写「用户确认」时�
         evidence: 'node --test test/incremental.test.mjs',
         exitCode: 0,
         output: 'ok 3 tests',
-        llm: fakeLlm('{"assertions":[{"断言":"增量做完了","过":true}],"verdict":"pass","reason":"退出码 0"}', seen),
+        reviewer: fakeLlm('{"assertions":[{"断言":"增量做完了","过":true}],"verdict":"pass","reason":"退出码 0"}', seen),
         config: {},
         logger: QUIET,
     });

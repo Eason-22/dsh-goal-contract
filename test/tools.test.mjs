@@ -48,7 +48,8 @@ import {
 // ★★★ t195：旧词「验收条件」的**注释豁免清单**已随那条守卫一起搬进
 //   test/behavior-contract-matrix.test.mjs（M5 那一节）—— 本文件不再留第二份。
 import { actionFromExecution, evaluateAction } from '../src/rules.js';
-// ★ 2026-12-19（t8/F-D/E/G）：别名归一、码点计数、加额触发口径的回归用例直接调 critic 纯函数。
+// ★ 2026-12-19（t8/F-D/E/G）：别名归一、码点计数的回归用例直接调 critic 纯函数；
+//   2026-12-20（0.5.7）起验收员不传 maxTokens、无截断加额，F-D/G 断言「每次调用都不带 maxTokens、截断仍 degraded」。
 import { collectStream, excerptModelText, reviewMilestoneEvidence } from '../src/critic.js';
 
 /**
@@ -5880,31 +5881,45 @@ test('★★ t8/F-B：收尾拒绝文案按待办类型分措辞 —— 独立�
   }
 });
 
-test('★★ t8/F-D：finish.reason.kind 别名归一（max-tokens / max_tokens / length / max_output_tokens）并触发截断加额', async () => {
+test('★★ t8/F-D（0.5.7 迁移到固定 reviewer 通道）：finish.reason.kind 别名归一（collectStream 层）；截断仍报未评审，固定验收员只发一轮且不传 maxTokens', async () => {
   const direct = await collectStream((async function* () {
     yield { type: 'finish', reason: { kind: 'max_output_tokens' } };
   })());
   assert.equal(direct.finishKind, 'max-tokens', '★ max_output_tokens 归一成 max-tokens');
 
   for (const alias of ['max-tokens', 'max_tokens', 'length', 'max_output_tokens', 'MAX_OUTPUT_TOKENS']) {
+    // ① 别名归一发生在 collectStream（软信号二审等旧路径仍用它）：五种写法都归一成 finishKind=max-tokens。
+    const normalized = await collectStream((async function* () {
+      yield { type: 'reasoning-delta', index: 0, text: '想' };
+      yield { type: 'finish', reason: { kind: alias } };
+    })());
+    assert.equal(normalized.finishKind, 'max-tokens', `★ ${alias}：别名统一归一成 finishKind=max-tokens`);
+
+    // ② 固定验收员这一路：provider 物理截断（子代理 stopReason=max-tokens）⇒ 未评审（degraded），
+    //    只发一轮（不再有截断加额重试），请求里没有 maxTokens（不设输出上限）。
     const seen = [];
-    const llm = {
-      stream(options) {
-        seen.push(options);
-        return (async function* () {
-          yield { type: 'reasoning-delta', index: 0, text: '想' };
-          yield { type: 'finish', reason: { kind: alias } };
-        })();
+    const truncatedReviewer = {
+      async review(request) {
+        seen.push(request);
+        return {
+          ok: false, degraded: true, text: '', stopReason: 'max-tokens',
+          error: '验收员子代理未正常完成（stopReason=max-tokens）',
+          identity: { parentSessionId: 'test', childId: 'child-1', name: 'reviewer', label: '里程碑验收员', provider: 'spawn', presetId: 'dsh-goal-contract-reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+          messageId: 'msg-1', transport: 'send', aborted: false,
+        };
       },
     };
     const review = await reviewMilestoneEvidence({
-      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', llm,
+      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', reviewer: truncatedReviewer,
       logger: { warn() {}, info() {}, debug() {}, error() {} },
     });
     assert.equal(review.degraded, true, `★ ${alias}：截断仍归未评审`);
-    assert.ok(review.reason.includes('输出被上限截断'), `★ ${alias}：必须按截断报（实际：${review.reason}）`);
-    assert.ok(review.reason.includes('finish=max-tokens'), `★ ${alias}：读数里归一成 finish=max-tokens`);
-    assert.deepEqual(seen.map((one) => one.maxTokens), [2048, 4096], `★ ${alias}：第一次 2048、截断后第二次 4096`);
+    assert.equal(review.verdict, 'pass', `★ ${alias}：degraded 形状不变（调用方按未评审记账）`);
+    assert.ok(review.reason.includes('stopReason=max-tokens'), `★ ${alias}：必须按截断报（实际：${review.reason}）`);
+    assert.ok(review.reason.includes('没有经过有效评审'), `★ ${alias}：如实说没经过有效评审`);
+    assert.equal(seen.length, 1, `★ ${alias}：固定验收员只发一轮（没有截断重试/加额）`);
+    assert.equal('maxTokens' in seen[0], false, `★ ${alias}：验收员调用不再传 maxTokens（没有 2048/4096 输出上限）`);
+    assert.deepEqual(Object.keys(seen[0]).sort(), ['parent', 'prompt'], `★ ${alias}：固定验收员只收 parent + prompt`);
   }
 });
 
@@ -5949,44 +5964,36 @@ test('★★ t8/F-F：验收通过但匹配不到同身份欠账时，日志点�
   assert.ok(joined.includes('reviewer-down:'), '★ 日志列出同前缀欠账身份');
 });
 
-test('★★ t8/F-G：加额只认 max-tokens 或明确 JSON 半截；非半截的坏 JSON 仍 2048 重试', async () => {
-  // ① 明确半截：没闭合的大括号 + 解析器明说「没有闭合（缺 }）」⇒ 第二次加额 4096。
-  {
+test('★★ t8/F-G（0.5.7 迁移到固定 reviewer 通道）：明确 JSON 半截与非半截的坏 JSON 都只发一轮、不传 maxTokens，且仍 degraded/未评审', async () => {
+  // ① 明确半截（没闭合的大括号）；② 另一种坏 JSON（有未闭合括号、解析错误不是 end-of-input）。
+  //    固定验收员回 ok 但正文不是合法结论 ⇒ 仍 degraded/未评审；只发一轮（不再重试），请求无 maxTokens。
+  for (const [label, badReply, expectPattern] of [
+    ['明确 JSON 半截', '{"verdict":"pass","reason":"abc', /被 token 截断/u],
+    ['非半截的坏 JSON', '{"a":{"b":1}', /不是合法 JSON/u],
+  ]) {
     const seen = [];
-    const llm = {
-      stream(options) {
-        seen.push(options);
-        return (async function* () {
-          yield { type: 'text-delta', text: '{"verdict":"pass","reason":"abc' };
-          yield { type: 'finish', reason: { kind: 'stop' } };
-        })();
+    const reviewer = {
+      async review(request) {
+        seen.push(request);
+        return {
+          ok: true, degraded: false, text: badReply, stopReason: 'completed', error: null,
+          identity: { parentSessionId: 'test', childId: 'child-1', name: 'reviewer', label: '里程碑验收员', provider: 'spawn', presetId: 'dsh-goal-contract-reviewer', created: false, reused: true, coldRestore: true, persisted: true },
+          messageId: 'msg-1', transport: 'send', aborted: false,
+        };
       },
     };
     const review = await reviewMilestoneEvidence({
-      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', llm,
+      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', reviewer,
       logger: { warn() {}, info() {}, debug() {}, error() {} },
     });
-    assert.equal(review.degraded, true);
-    assert.deepEqual(seen.map((one) => one.maxTokens), [2048, 4096], '★ 明确 JSON 半截 ⇒ 第二次加额 4096');
-  }
-  // ② 不是半截的坏 JSON（有未闭合括号但解析错误不是 end-of-input / 没有闭合）⇒ 不加额。
-  {
-    const seen = [];
-    const llm = {
-      stream(options) {
-        seen.push(options);
-        return (async function* () {
-          yield { type: 'text-delta', text: '{"a":{"b":1}' };
-          yield { type: 'finish', reason: { kind: 'stop' } };
-        })();
-      },
-    };
-    const review = await reviewMilestoneEvidence({
-      milestone: 'M1', evidence: 'echo ok', exitCode: 0, output: 'ok', llm,
-      logger: { warn() {}, info() {}, debug() {}, error() {} },
-    });
-    assert.equal(review.degraded, true);
-    assert.deepEqual(seen.map((one) => one.maxTokens), [2048, 2048], '★ 非明确半截的坏 JSON 不加额（仍 2048 × 2）');
+    assert.equal(review.degraded, true, `★ ${label} ⇒ 仍归未评审（不许当成通过）`);
+    assert.equal(review.verdict, 'pass', `★ ${label} ⇒ degraded 形状不变`);
+    assert.ok(review.reason.includes('不是合法 JSON'), `★ ${label} ⇒ 说清不是合法 JSON（实际：${review.reason}）`);
+    assert.match(review.reason, expectPattern, `★ ${label} ⇒ 保留原失败分类`);
+    assert.ok(review.reason.includes('没有经过有效评审'), `★ ${label} ⇒ 如实说没经过有效评审`);
+    assert.equal(seen.length, 1, `★ ${label} ⇒ 固定验收员只发一轮（不再重试）`);
+    assert.equal('maxTokens' in seen[0], false, `★ ${label} ⇒ 不传 maxTokens（没有加额重试）`);
+    assert.deepEqual(Object.keys(seen[0]).sort(), ['parent', 'prompt'], `★ ${label} ⇒ 固定验收员只收 parent + prompt`);
   }
 });
 //   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
