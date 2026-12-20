@@ -62,6 +62,7 @@ function createFakeHost(options = {}) {
         leakVisibleTool: false,
         stripPresetFromChild: false,
         stripPresetOnResume: false,
+        legacyTools: false,
         disableSubagents: false,
         disableAgentPresets: false,
         disableAgents: false,
@@ -94,6 +95,13 @@ function createFakeHost(options = {}) {
     function buildAgent(childId, header, fallbackParent) {
         let restriction = null;
         const baseTools = ['read_file', 'write_file', 'run_command'];
+        const visible = () => {
+            if (state.leakVisibleTool) return [{ name: 'leaked_tool' }];
+            const allow = restriction && Array.isArray(restriction.allow) ? new Set(restriction.allow) : null;
+            return baseTools
+                .filter((name) => allow === null || allow.has(name))
+                .map((name) => ({ name }));
+        };
         const tools = {
             restrict(filter) {
                 if (state.restrictShouldThrow) throw new Error('tools.restrict unavailable');
@@ -101,15 +109,9 @@ function createFakeHost(options = {}) {
                 state.restrictCalls.push({ childId, filter, agentPreset: header.agentPreset });
                 return () => { restriction = null; };
             },
-            // 宿主 dsh-tools 的 tools.getAll(agent)：Agent 对象本身即 scope key；
-            // 空 allow 掩码让一切继承工具不可见，host-global/预设自身注册仍可见。
-            getAll() {
-                if (state.leakVisibleTool) return [{ name: 'leaked_tool' }];
-                const allow = restriction && Array.isArray(restriction.allow) ? new Set(restriction.allow) : null;
-                return baseTools
-                    .filter((name) => allow === null || allow.has(name))
-                    .map((name) => ({ name }));
-            },
+            // 新版宿主 dsh-tools：tools.getAll(agent)；
+            // 旧版宿主（0.2.2-rc.2）：tools.definitions(agent)。两者都返回 model-visible 定义。
+            ...(state.legacyTools ? { definitions: visible } : { getAll: visible }),
         };
         return {
             id: childId,
@@ -295,6 +297,7 @@ function createFakeHost(options = {}) {
                     },
                 };
             }
+            if (name === 'tools' && state.legacyTools) return { definitions() { return []; } };
             return undefined;
         },
         on,
@@ -1312,6 +1315,34 @@ test('驻留复用但新控制器没见过本轮 runId（回合中重载）：fa
     assert.equal(host.state.startCalls.length, 1);
     assert.equal(host.state.sendCalls.length, 1);
     await secondController.dispose();
+});
+
+test('旧版宿主兼容（0.2.2-rc.2 托管 web 同代）：definitions 核验、prepareContinuable、预设不引用缺失的原生注册表包', async () => {
+    const host = createFakeHost();
+    host.state.legacyTools = true;
+    // 旧版 spawn provider：没有 continuable 字段，但有 prepareContinuable() 方法。
+    host.state.providerInfo = {
+        name: 'spawn',
+        capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
+        inheritsParentContext: false,
+        prepareContinuable() { return Promise.resolve({}); },
+    };
+    const store = createMemoryReviewerStore();
+    const lead = host.makeLead('lead-legacy');
+    host.queueResponse('{"verdict":"pass","reason":"旧宿主真机同代兼容"}');
+    const controller = makeController(host, store);
+    const result = await controller.review({ parent: lead, prompt: 'legacy host' });
+    assert.equal(result.ok, true, `旧宿主应能完成评审：${result.error}`);
+    assert.equal(result.degraded, false);
+    assert.equal(result.transport, 'create');
+    assert.equal(result.identity.childId, 'child-1');
+    const definition = host.state.registeredPresets.get(REVIEWER_PRESET_ID);
+    assert.ok(definition);
+    assert.deepEqual(definition.plugins, [], '旧宿主没有 dsh-tool-registry-native：预设必须 plugins:[]，挂不存在的包会让预设 broken');
+    assert.equal(host.state.restrictCalls.length, 1);
+    assert.deepEqual(host.state.restrictCalls[0].filter, { allow: [] });
+    assert.equal(host.state.llmCalls, 0);
+    await controller.dispose();
 });
 
 test('面向 I4 的运行期事实：写进导出常量 REVIEWER_AGENT_WIRING_NOTES 与文件头（不只在内部注释）', () => {

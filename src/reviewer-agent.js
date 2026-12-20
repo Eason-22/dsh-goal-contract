@@ -56,34 +56,50 @@
  *       仍可见 `cua_run_code`，2026-12-20 真机按本模块的显式核验被 fail-closed 拒绝。
  *       原生工具注册表的 allow 为空时，`get`/`getAll` 均不提供任何工具；这是宿主文档
  *       指定的零工具方式（dsh-tool-registry-native README：Empty list offers no tools）。
+ *       **旧版宿主（0.2.2-rc.2 系，本机托管 Web）没有这个包**，且旧 CUA 的 sync 只给
+ *       composedPreset===其配置预设（默认 ptc）的 Agent 注册工具（dsh-cua 旧版 sync 在
+ *       不相等时直接移除并返回），所以自定义预设不会收到任何 CUA 注入；此时用
+ *       `plugins:[]` + b 的 restrict 即可，强行引用旧宿主没有的原生注册表包会让预设挂载
+ *      失败。控制器按宿主 tools 服务能力面选择：有 `getAll`（新版）用原生注册表空 allow；
+ *       只有 `definitions`（旧版）或拿不到 tools 服务则旧版用 `plugins:[]`（拿不到服务按新版
+ *       处理，由 c 的 fail-closed 兜底）。
  *    b. 运行时掩码：宿主 `agent/created` 是串行事件，监听器在创建完成前被 await
  *       （@deepseek-ai/dsh-agent src/runtime-types.ts:288-291）。控制器监听该事件，凡
  *       `session.header.agentPreset === presetId` 的子代理（含冷恢复新建的实例），立即在
  *       它的 agent 作用域上调用 `agent.ctx.tools.restrict({ allow: [] })`
  *       （@deepseek-ai/dsh-tools src/index.ts:273-296、`visible()` 305-321：空 allow 掩码
- *       让一切继承工具都不可见；与 a 的空 allow 原生根双保险）。
- *    c. **显式核验（fail-closed）**：restrict 之后立即调用 `tools.getAll(agent)` 取该
- *       Agent 的可见工具集合（@deepseek-ai/dsh-tools src/index.ts:387-389；Agent 对象
- *       本身就是它的 scope key：@deepseek-ai/dsh-agent-loop src/agent.ts:146
- *       `createScope(loopCtx, this)`），要求长度为 0；否则 agent/created 监听器**抛错**
- *       让宿主创建失败。`startActivation` 返回后、以及 `sendMessage` 收到本轮
- *       `subagent/start` 时，控制器还会按 agent/created 捕获到的该 child 最新 Agent 实例
- *       再做同一核验：**识别不出它是我们的专用预设子代理 / 取不到 tools.getAll / 可见
- *       集合非空 / 根本没捕获到实例**，都视为「无法证明隔离已生效」——创建路径
- *       dispose + degraded，复用路径 interrupt + degraded。识别失败不再静默放行。
+ *       让一切继承工具都不可见；与 a 配合达到零工具）。
+ *    c. **显式核验（fail-closed）**：restrict 之后立即读取该 Agent 的可见工具集合：
+ *       新版宿主是 `tools.getAll(agent)`（@deepseek-ai/dsh-tools src/index.ts:387-389），
+ *       旧版宿主（0.2.2-rc.2）是 `tools.definitions(agent)`；Agent 对象本身就是它的 scope
+ *       key。两条路都必须返回空数组；否则 agent/created 监听器**抛错**让宿主创建失败。
+ *       `startActivation` 返回后、以及 `sendMessage` 收到本轮 `subagent/start` 时，控制器
+ *       还会按 agent/created 捕获到的该 child 最新 Agent 实例再做同一核验：**识别不出它是
+ *       我们的专用预设子代理 / 两种可见集合读取接口都取不到 / 可见集合非空 / 根本没捕获
+ *       到实例**，都视为「无法证明隔离已生效」——创建路径 dispose + degraded，复用路径
+ *       interrupt + degraded。识别失败不再静默放行。
  *    本机 profile 里预设只有 cordis / standard，且带完整工具；所以控制器默认自己在运行时
- *    注册专用预设 `dsh-goal-contract-reviewer`（原生工具注册表 allow=[]）。若部署方已在
- *    bundle 里预置了专用零工具预设，可传 `registerPreset:false, presetId:'<那个 id>'`。
- *    此机制依赖宿主提供 `agentPresets` 服务、`agent/created` 与 `subagent/start` 事件、
- *    `tools.restrict` / `tools.getAll`；缺任何一项控制器直接降级，不会退而求其次创建
- *    「有工具」的验收员。
- * 4) 真机实测记录（2026-12-20，Windows 桌面宿主，真实模型路线）：
- *    · 首轮 smoke：只用 `plugins: []` 的空预设时，宿主 CUA 仍向 reviewer 注入
+ *    注册专用预设 `dsh-goal-contract-reviewer`（新版挂原生工具注册表 allow=[]，旧版
+ *    plugins:[]）。若部署方已在 bundle 里预置了专用零工具预设，可传
+ *    `registerPreset:false, presetId:'<那个 id>'`。此机制依赖宿主提供 `agentPresets` 服务、
+ *    `agent/created` 与 `subagent/start` 事件、`tools.restrict` 与可见工具读取接口（getAll
+ *    或 definitions）；缺任何一项控制器直接降级，不会退而求其次创建「有工具」的验收员。
+ * 4) 真机实测记录（2026-12-20，Windows 桌面宿主 + WSL Ubuntu-22.04 托管 Web，真实模型路线）：
+ *    · 桌面首轮 smoke：只用 `plugins: []` 的空预设时，新版宿主 CUA 仍向 reviewer 注入
  *      `cua_run_code`，显式核验 `tools.getAll(agent)` 非空而 fail-closed（两次验收都未评审、
- *      没写入完成）；因此 a 改为挂原生工具注册表 + allow=[]。
- *    · 修复后 smoke：真实会话连续两次 `goal_milestone accept`，第一次创建 `reviewer`
+ *      没写入完成）；因此 a 在新版改为挂原生工具注册表 + allow=[]。
+ *    · 桌面修复后 smoke：真实会话连续两次 `goal_milestone accept`，第一次创建 `reviewer`
  *      （identity 落盘），第二次复用 / 冷恢复同一 child；两条里程碑都写入完成，验收员
  *      实际产出了可解析的 `verdict:"pass"`。主会话也确实收到了已知的第②项后台完成通知。
+ *      随后热重载插件，同一会话再加第三条里程碑并 accept：仍是同一个 childId，
+ *      `reviewer-agent.json` 的 createdAt 不变，reviewer 子代理会话第 3 个 turn 仍返回
+ *      `verdict:"pass"` —— 跨插件重载冷恢复同一个固定 reviewer 的真机读数。
+ *    · 托管 Web（DSH 0.2.2-rc.2 旧版宿主）首轮 smoke 发现三处接口代差：
+ *      spawn provider 用 `prepareContinuable()` 方法而不是 `continuable:true` 字段；
+ *      tools 服务只有 `definitions(agent)` 没有 `getAll(agent)`；且宿主没有
+ *      `dsh-tool-registry-native` 包（旧 CUA 也不会给非 ptc 自定义预设注入工具）。按本节
+ *      兼容分支修复后，真实 Web 会话两次 accept 均落完成，验收员同一 child 两个 turn、
+ *      `verdict:"pass"`；identity 文件单条记录。未兼容前只按「未评审」欠账，不假通过。
  *    · 仍未在真机覆盖的失败路径：用户主动取消、子代理不可恢复、持久化写入失败等仍由
  *      本文件的假宿主单测覆盖；部署方自备预设（registerPreset:false）是否保留模型所需
  *      行由部署方负责。真机 smoke 不能替代这些失败路径的注入测试。
@@ -193,7 +209,12 @@ export const REVIEWER_STORE_PREFIX = 'goal-contract/reviewer-agent/';
  */
 const REVIEWER_NATIVE_TOOL_REGISTRY = '@deepseek-ai/dsh-tool-registry-native';
 
-function reviewerPresetPlugins() {
+function reviewerPresetPlugins(useNativeAllowlist) {
+    // 旧版宿主（0.2.2-rc.2 系，托管 web）没有 @deepseek-ai/dsh-tool-registry-native：
+    // 它的 CUA 只给等于其配置预设（默认 ptc）的 Agent 注册工具，自定义预设不注入任何工具；
+    // 此时 plugins:[] + restrict({allow:[]}) 就是真正的零工具。强行挂原生注册表会令旧宿主
+    // 预设挂载失败（register 只把失败记进 roster，等到创建才炸）。新版宿主必须用原生注册表。
+    if (!useNativeAllowlist) return [];
     return [{
         id: 'tool-registry-native',
         name: REVIEWER_NATIVE_TOOL_REGISTRY,
@@ -488,6 +509,7 @@ export function createReviewerAgentController(options = {}) {
         agentPresets: opts.agentPresets,
         agents: opts.agents,
         events: opts.events,
+        tools: opts.tools,
     };
 
     /** @type {Map<string, {record: object, persisted: boolean}>} */
@@ -562,18 +584,20 @@ export function createReviewerAgentController(options = {}) {
             return `无法识别该子代理为专用零工具预设 "${presetId}" 的 reviewer，不能证明隔离已生效`;
         }
         const tools = toolsOf(agent);
-        if (!tools || typeof tools.getAll !== 'function') {
-            return '宿主 tools.getAll 不可用，无法核验验收员工具可见集合为空';
+        if (!tools || (typeof tools.getAll !== 'function' && typeof tools.definitions !== 'function')) {
+            return '宿主 tools.getAll / definitions 不可用，无法核验验收员工具可见集合为空';
         }
         let entries;
         try {
-            entries = tools.getAll(agent);
+            // 新版宿主（桌面试测同款）：getAll(scope)；旧版宿主（托管 web 0.2.2-rc.2）：
+            // definitions(scope)。两者都按同一份可见视图（含 restrict 掩码与预设根表格过滤）。
+            entries = typeof tools.getAll === 'function' ? tools.getAll(agent) : tools.definitions(agent);
         } catch (error) {
             // degrade: 读取可见工具失败按核验不通过处理（fail-closed）
             return `读取验收员工具可见集合失败：${errorMessageOf(error)}`;
         }
         if (!Array.isArray(entries)) {
-            return 'tools.getAll(agent) 返回的不是数组，无法核验工具可见集合为空';
+            return '工具可见集合读取结果不是数组，无法核验是否为空';
         }
         const names = entries.map((entry) => (entry && typeof entry.name === 'string' ? entry.name : String(entry)));
         if (names.length > 0) {
@@ -655,11 +679,18 @@ export function createReviewerAgentController(options = {}) {
         if (!presets || typeof presets.register !== 'function') {
             return Promise.reject(new Error('宿主 agentPresets 服务不可用，无法注册零工具验收员预设（不会创建带工具的验收员）'));
         }
+        // 零工具隔离的预设内容按宿主代际选择：新版宿主必须有原生工具注册表空 allow 名单
+        // （否则 CUA 等宿主动态注入的工具仍可见）；旧版宿主没有该包，自定义预设本身不注入
+        // CUA，plugins:[] + restrict({allow:[]}) 即可，挂不存在的包反而会预设挂载失败。
+        // 判断用宿主 tools 服务的能力面：新版有 getAll；旧版（0.2.2-rc.2）只有 definitions。
+        // 拿不到 tools 服务（极简假宿主）按新版处理，由后续显式核验 fail-closed。
+        const hostTools = resolveService('tools', overrides.tools);
+        const useNativeAllowlist = !hostTools || typeof hostTools.getAll === 'function';
         const definition = {
             id: presetId,
             name: '里程碑验收员（内部评审）',
-            description: 'goal-contract 里程碑评审专用子代理的隔离预设：只挂原生工具注册表且 allow 为空名单，模型看不到也调不了任何工具，不能写文件、跑命令、操作电脑或对外发送。',
-            plugins: reviewerPresetPlugins(),
+            description: 'goal-contract 里程碑评审专用子代理的隔离预设：模型看不到也调不了任何工具，不能写文件、跑命令、操作电脑或对外发送。',
+            plugins: reviewerPresetPlugins(useNativeAllowlist),
         };
         presetPromise = Promise.resolve()
             .then(() => presets.register(definition))
@@ -713,11 +744,15 @@ export function createReviewerAgentController(options = {}) {
             if (!providerInfo) {
                 return degradeResult(`宿主未注册子代理 provider "${provider}"，无法创建验收员（不会改走裸模型）`);
             }
-            if (providerInfo.continuable !== true) {
-                return degradeResult(`子代理 provider "${provider}" 不是可继续的本地后端，无法固定同一 reviewer`);
-            }
             if (!providerInfo.capabilities || providerInfo.capabilities.agentPreset !== true) {
                 return degradeResult(`子代理 provider "${provider}" 不支持独立预设，无法隔离成零工具验收员`);
+            }
+            // 新版 provider 显式宣告 continuable:true；旧版（0.2.2-rc.2）用
+            // prepareContinuable() 方法宣告可继续，没有 continuable 字段。两者本质是同一能力。
+            const continuable = providerInfo.continuable === true
+                || (providerInfo.continuable !== false && typeof providerInfo.prepareContinuable === 'function');
+            if (!continuable) {
+                return degradeResult(`子代理 provider "${provider}" 不是可继续的本地后端，无法固定同一 reviewer`);
             }
         }
         if (signal.aborted) {
