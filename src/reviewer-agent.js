@@ -47,15 +47,21 @@
  *      （assistant-output.ts）。
  * 3) 零工具隔离（fail-closed，三层，缺一不可）：
  *    a. 独立零工具预设：`ctx.agentPresets.register({ id: presetId, name, description,
- *       plugins: [] })`（@deepseek-ai/dsh-agent-preset-registry src/index.ts:123-143；
- *       定义里不带任何工具插件行），创建时传 `agentPreset: presetId`，子代理不继承父方
- *       预设里的工具（tools / 文件写入 / 命令 / 发消息等都不挂载）。
+ *       plugins: [{ id:'tool-registry-native', name:'@deepseek-ai/dsh-tool-registry-native',
+ *       config:{ allow: [] } }] })`（@deepseek-ai/dsh-agent-preset-registry src/index.ts:123-143；
+ *       定义里只挂宿主原生工具注册表，模型可见名单 allow=[]；创建时传 `agentPreset:presetId`）。
+ *       ★ 不能只写 `plugins:[]`：宿主 CUA 对非其配置预设的每个 Agent 都通过
+ *       `agent.ctx` 派生子作用域注入 `cua_run_code`（dsh-cua src/tool-registration.ts
+ *       installCuaTools），`tools.restrict` 只掩继承工具，掩不住该注入；空插件预设下模型
+ *       仍可见 `cua_run_code`，2026-12-20 真机按本模块的显式核验被 fail-closed 拒绝。
+ *       原生工具注册表的 allow 为空时，`get`/`getAll` 均不提供任何工具；这是宿主文档
+ *       指定的零工具方式（dsh-tool-registry-native README：Empty list offers no tools）。
  *    b. 运行时掩码：宿主 `agent/created` 是串行事件，监听器在创建完成前被 await
  *       （@deepseek-ai/dsh-agent src/runtime-types.ts:288-291）。控制器监听该事件，凡
  *       `session.header.agentPreset === presetId` 的子代理（含冷恢复新建的实例），立即在
  *       它的 agent 作用域上调用 `agent.ctx.tools.restrict({ allow: [] })`
  *       （@deepseek-ai/dsh-tools src/index.ts:273-296、`visible()` 305-321：空 allow 掩码
- *       让一切继承工具都不可见；本包自身注册的工具仍可见，所以还必须配合 a 的空预设）。
+ *       让一切继承工具都不可见；与 a 的空 allow 原生根双保险）。
  *    c. **显式核验（fail-closed）**：restrict 之后立即调用 `tools.getAll(agent)` 取该
  *       Agent 的可见工具集合（@deepseek-ai/dsh-tools src/index.ts:387-389；Agent 对象
  *       本身就是它的 scope key：@deepseek-ai/dsh-agent-loop src/agent.ts:146
@@ -66,23 +72,21 @@
  *       集合非空 / 根本没捕获到实例**，都视为「无法证明隔离已生效」——创建路径
  *       dispose + degraded，复用路径 interrupt + degraded。识别失败不再静默放行。
  *    本机 profile 里预设只有 cordis / standard，且带完整工具；所以控制器默认自己在运行时
- *    注册专用预设 `dsh-goal-contract-reviewer`（plugins: []）。若部署方已在 bundle 里
- *    预置了专用零工具预设，可传 `registerPreset:false, presetId:'<那个 id>'`。
+ *    注册专用预设 `dsh-goal-contract-reviewer`（原生工具注册表 allow=[]）。若部署方已在
+ *    bundle 里预置了专用零工具预设，可传 `registerPreset:false, presetId:'<那个 id>'`。
  *    此机制依赖宿主提供 `agentPresets` 服务、`agent/created` 与 `subagent/start` 事件、
  *    `tools.restrict` / `tools.getAll`；缺任何一项控制器直接降级，不会退而求其次创建
  *    「有工具」的验收员。
- * 4) 未经真机验证的风险与判据（不要当成已验证）：
- *    · 本模块只在假宿主单测中验证生命周期/隔离逻辑；**没有**用真实 ctx.subagents 跑过
- *      `startActivation + agentPreset=空预设` 并确认模型能产出文本的真机 smoke。
- *    · 风险：`plugins: []` 的空预设子代理可能缺少发起模型请求所需的某些预设级组合
- *      （路由/驱动/默认值提供方等），表现为 activation.result 以 error 结算，或回合一直
- *      不结束（只能靠用户取消）。宿主 README 说 Agent loop 由宿主共享，但这只是源码
- *      阅读结论，不是实测。
- *    · 真机判据（I4/验证者应跑一次 smoke）：startActivation 返回 childId；subagent/end 的
- *      stopReason==='completed' 且 lastAssistantMessage 有非空文本；该文本能被现有
- *      parseReviewerVerdictDetailed 解析；同一 agent 的 `tools.getAll(agent)` 为空。
- *      smoke 失败则改用部署方提供的零工具专用预设（registerPreset:false, presetId:<id>，
- *      且该预设保留模型运行所需行），绝不能退回带工具的 reviewer。
+ * 4) 真机实测记录（2026-12-20，Windows 桌面宿主，真实模型路线）：
+ *    · 首轮 smoke：只用 `plugins: []` 的空预设时，宿主 CUA 仍向 reviewer 注入
+ *      `cua_run_code`，显式核验 `tools.getAll(agent)` 非空而 fail-closed（两次验收都未评审、
+ *      没写入完成）；因此 a 改为挂原生工具注册表 + allow=[]。
+ *    · 修复后 smoke：真实会话连续两次 `goal_milestone accept`，第一次创建 `reviewer`
+ *      （identity 落盘），第二次复用 / 冷恢复同一 child；两条里程碑都写入完成，验收员
+ *      实际产出了可解析的 `verdict:"pass"`。主会话也确实收到了已知的第②项后台完成通知。
+ *    · 仍未在真机覆盖的失败路径：用户主动取消、子代理不可恢复、持久化写入失败等仍由
+ *      本文件的假宿主单测覆盖；部署方自备预设（registerPreset:false）是否保留模型所需
+ *      行由部署方负责。真机 smoke 不能替代这些失败路径的注入测试。
  * 5) 已知宿主限制（如实告知，不粉饰）：
  *    · **后续每轮一条 lead 完成通知**：`sendMessage` 冷恢复出的 activation 没带 delivery，
  *      宿主 manager.ts:1088 回落到 `'parent'`；所以后续每一轮评审结束时，宿主会按自己的
@@ -176,6 +180,26 @@ export const REVIEWER_AGENT_LABEL = '里程碑验收员';
 export const REVIEWER_PROVIDER_NAME = 'spawn';
 export const REVIEWER_PRESET_ID = 'dsh-goal-contract-reviewer';
 export const REVIEWER_STORE_PREFIX = 'goal-contract/reviewer-agent/';
+
+/**
+ * 验收员专用预设的内容：只挂一个宿主原生工具注册表，并把可见工具白名单设为空。
+ *
+ * ★ 2026-12-20 真机实测发现：plugins:[] 并不等于模型看不到工具。宿主 CUA 对非其配置
+ *   预设的每个 Agent 都会注入程序入口 cua_run_code（dsh-cua src/tool-registration.ts
+ *   installCuaTools：用 agent.ctx 派生子作用域注册，tools.restrict 掩不住它）。
+ *   宿主原生注册表的 allow 是空名单（dsh-tool-registry-native README：Empty list offers
+ *   no tools；get/getAll 都走同一过滤），且它成为本子代理的最近根，模型既看不到也调不了
+ *   任何工具，包括宿主后注入的 CUA。不得改回 plugins:[]。
+ */
+const REVIEWER_NATIVE_TOOL_REGISTRY = '@deepseek-ai/dsh-tool-registry-native';
+
+function reviewerPresetPlugins() {
+    return [{
+        id: 'tool-registry-native',
+        name: REVIEWER_NATIVE_TOOL_REGISTRY,
+        config: { allow: [] },
+    }];
+}
 
 /**
  * 面向 I4 接线的运行期事实与约束（不只是模块文件头说明；I4 可直接读取/展示/写进集成文档）。
@@ -577,7 +601,7 @@ export function createReviewerAgentController(options = {}) {
         if (!tools || typeof tools.restrict !== 'function') {
             throw new Error('reviewer-agent: 无法保证验收员零工具（宿主 tools.restrict 不可用），拒绝启动该子代理');
         }
-        // allow: [] = 掩掉一切继承工具；配合 plugins: [] 的专用预设（自身无工具可注册）即零工具。
+        // allow: [] = 掩掉一切继承工具；配合 a 的原生工具注册表空 allow 名单（挡住宿主动态注入的 CUA），双保险。
         tools.restrict({ allow: [] });
         const problem = verifyReviewerIsolation(agent, agent.id);
         if (problem !== null) {
@@ -634,8 +658,8 @@ export function createReviewerAgentController(options = {}) {
         const definition = {
             id: presetId,
             name: '里程碑验收员（内部评审）',
-            description: 'goal-contract 里程碑评审专用子代理的隔离预设：不挂载任何工具插件，不能写文件、跑命令或对外发送。',
-            plugins: [],
+            description: 'goal-contract 里程碑评审专用子代理的隔离预设：只挂原生工具注册表且 allow 为空名单，模型看不到也调不了任何工具，不能写文件、跑命令、操作电脑或对外发送。',
+            plugins: reviewerPresetPlugins(),
         };
         presetPromise = Promise.resolve()
             .then(() => presets.register(definition))

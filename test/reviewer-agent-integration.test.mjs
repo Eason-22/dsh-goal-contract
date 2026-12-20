@@ -421,10 +421,12 @@ test('★ 首次创建 → 第二次复用同一 child → 卸载重载后冷恢
         assert.match(firstPrompt, /node --version/u, '★ 证据命令在 prompt 里');
         assert.match(firstPrompt, /v\d+/u, '★ 命令真实输出全文在 prompt 里');
 
-        // 零工具隔离：专用空预设 + 运行时 restrict({allow:[]}) + getAll 复核为空。
+        // 零工具隔离：专用预设挂原生注册表 allow=[]（挡住 CUA 后注入）+ 运行时 restrict({allow:[]}) + getAll 复核为空。
         const presetDef = host.state.registeredPresets.get(REVIEWER_PRESET_ID);
         assert.ok(presetDef, '应注册零工具验收员预设');
-        assert.deepEqual(presetDef.plugins, [], '★ 预设 plugins 必须为空（不挂任何工具）');
+        assert.deepEqual(presetDef.plugins, [
+            { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native', config: { allow: [] } },
+        ], '★ 预设必须用原生注册表的空 allow 名单（plugins:[] 在真机会被 CUA 注入 cua_run_code）');
         assert.deepEqual(host.state.restrictCalls[0], { childId: 'child-1', filter: { allow: [] } }, '★ 运行时 restrict({allow:[]})');
         assert.ok(host.state.getAllCalls.length >= 1, '★ 控制器真的做了 getAll 可见工具复核');
         assert.equal(host.state.catalog.get('child-1').agentPreset, REVIEWER_PRESET_ID);

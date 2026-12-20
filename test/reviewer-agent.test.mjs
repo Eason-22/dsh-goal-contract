@@ -4,7 +4,7 @@
  * 全部用假 subagents / agentPresets / 事件总线驱动，不调用真实模型、不读写工作树外状态。
  * 覆盖：首次创建（spawn / reviewer / lead / caller / 零工具预设）、连续复用同一 child、
  * 插件重载冷恢复、冷恢复失败不换人、服务缺失/创建失败/结果未完成如实降级、外部取消、
- * 身份持久化失败与损坏记录、并发排队、零工具隔离（预设 plugins:[] + restrict({allow:[]})
+ * 身份持久化失败与损坏记录、并发排队、零工具隔离（预设挂原生工具注册表 allow:[] + restrict({allow:[]})
  * + tools.getAll(agent) 可见集合为空的 fail-closed 核验）、runId 关联（陈旧/迟到
  * subagent/end 不被下一轮认领）、coldRestore 三态（冷恢复/驻留复用/未知）、
  * 面向 I4 的运行期事实（REVIEWER_AGENT_WIRING_NOTES）。
@@ -421,10 +421,13 @@ test('第一次审核：用 startActivation 创建固定 reviewer（spawn / pare
     assert.equal(host.state.sendCalls.length, 0);
     assert.equal(host.state.llmCalls, 0, '不允许任何裸模型调用');
 
-    // 零工具预设：运行时注册、定义里没有任何工具插件行。
+    // 零工具预设：必须挂宿主原生工具注册表且 allow=[]；不能只写 plugins:[] ——
+    // 2026-12-20 真机实测：空预设仍被宿主 CUA 注入 cua_run_code，模型可见工具不为零。
     const definition = host.state.registeredPresets.get(REVIEWER_PRESET_ID);
     assert.ok(definition, '必须注册专用零工具预设');
-    assert.deepEqual(definition.plugins, [], '预设 plugins 必须为空（不挂任何工具插件）');
+    assert.deepEqual(definition.plugins, [
+        { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native', config: { allow: [] } },
+    ], '预设必须用原生工具注册表的空 allow 名单封死模型可见工具（挡住 CUA 后注入的 cua_run_code）');
     // 运行时掩码：agent/created 时对 reviewer 子代理 restrict({ allow: [] })；创建期间即生效。
     assert.equal(host.state.restrictCalls.length, 1);
     assert.deepEqual(host.state.restrictCalls[0], {
@@ -1327,10 +1330,10 @@ test('面向 I4 的运行期事实：写进导出常量 REVIEWER_AGENT_WIRING_NO
     assert.match(notes, /不要自动重置\/删除持久化映射/u);
 
     const source = fs.readFileSync(new URL('../src/reviewer-agent.js', import.meta.url), 'utf8');
-    assert.match(source, /未经真机验证/u, '文件头必须明确写出空预设子代理的模型可用性未经真机验证');
-    assert.match(source, /没有\*\*用真实 ctx\.subagents/u);
-    assert.match(source, /真机判据/u);
-    assert.match(source, /router|路由|模型请求/u);
+    assert.match(source, /真机实测记录/u, '文件头必须保留真机实测记录与边界');
+    assert.match(source, /cua_run_code/u, '文件头必须写明 CUA 注入 cua_run_code 的真机教训');
+    assert.match(source, /原生工具注册表/u, '文件头必须写明原生工具注册表 allow:[] 的隔离依据');
+    assert.match(source, /仍未在真机覆盖的失败路径/u, '文件头必须如实标出真机未覆盖的失败路径');
     assert.match(source, /固定具名没有自愈路径/u);
     assert.match(source, /持续 degraded|持续\*\*持续|持续/u);
     assert.match(source, /I4 应把 error 与\s*\*?\s*identity\.childId\/name/u);
