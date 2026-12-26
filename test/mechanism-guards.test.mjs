@@ -275,61 +275,13 @@ const TEST_ONLY_ROWS = TEST_ONLY_WHITELIST
     .flatMap((group) => group.names.map((name) => ({ file: group.file, name, why: group.why })));
 
 /**
- * ★★★ 2026-12-26（B+C / t19 收口）：**尚未 `git add` 的新增源码文件**里「模块内自用 + 契约单测直接断言」的导出登记。
- *
- * ★ 为什么单列（不是普通零引用白名单，也不是放宽）：
- *   · t198 的调用点宇宙是 `git ls-files`（CI 干净检出口径；t207 已钉死）。
- *   · B+C 新增的 `src/task-readiness.js`（t2）在本轮工作树里**还没被 git add**（本轮要求不 commit），
- *     `git ls-files` 看不到它 ⇒ 扫描器连它**自己模块内**的使用也不计入 counts / productionCounts，
- *     于是这些「模块内自用」的导出暂时落进 hits（全仓零引用）。等文件被 git add，它们自然从 hits 消失。
- *   · ⇒ 逐项登记（文件 → 名字 + 理由），**不是整文件放行**；只有同时满足下面三条才生效：
- *       ① 该名字当前确实在 hits（零引用）里；
- *       ② 该文件当前确实**未被 git 跟踪**（一旦 add/commit 就自然休眠，不要求再改一次测试）；
- *       ③ 该名字在该文件自身源码里出现 ≥2 次（定义之外至少有一处真实自用；只定义不用的死导出照旧红）。
- *   · 休眠行不算「失效白名单」；若将来这些名字真的变成全仓零引用 / 只在测试里用，仍按普通白名单规则照常红。
- *   · 本表只登记 B+C 新增文件 `src/task-readiness.js` 的以下 15 个导出（契约 §5.1.1 冻结常量 / §5.1.3 目标枚举函数）：
- *     它们在模块内计算/归一化/提醒文案里被直接引用，且被 test/task-readiness*.test.mjs 逐项断言。
- *
- * @type {Readonly<Record<string, {names: readonly string[], why: string}>>}
+ * ★★★ 2026-12-26（B+C / t19 收口 · 消项）：这里曾有「尚未 git add 的新增源码文件里模块内自用导出」的临时登记表。
+ *   · 恢复提交 6354de0 已把 `src/task-readiness.js` 纳入 git 跟踪（`git ls-files` 可见），
+ *     那 15 个导出（TASK_READINESS_* 冻结常量 / listPendingReadinessTargets）在模块内自用即计入调用点，
+ *     不再落进 hits / testOnlyHits ⇒ 临时登记整体消项并删除，**不留休眠豁免**。
+ *   · 之后口径更严格：新增源码文件必须先 `git add` 才能作为调用点被看见；未跟踪文件的导出
+ *     既不在调用点宇宙、又在 hits 里 ⇒ 照旧红，只能进逐条写理由的普通白名单，没有「未跟踪」特赦通道。
  */
-const PENDING_UNTRACKED_SRC_SELF_USE = Object.freeze({
-    'src/task-readiness.js': Object.freeze({
-        names: Object.freeze([
-            'TASK_READINESS_VERSION',
-            'TASK_READINESS_NOTICE_HEADLINE',
-            'TASK_READINESS_STATUSES',
-            'TASK_READINESS_ITEM_STATES',
-            'QUALITY_TASK_KINDS',
-            'TASK_READINESS_MAX_TEAM_FILES',
-            'TASK_READINESS_MAX_TEAM_BYTES',
-            'TASK_READINESS_MAX_ITEMS',
-            'TASK_READINESS_MAX_BOUND_TASKS',
-            'TASK_READINESS_MAX_ID_CHARS',
-            'TASK_READINESS_MAX_TITLE_CHARS',
-            'TASK_READINESS_MAX_SUBJECT_CHARS',
-            'TASK_READINESS_MAX_EXCERPT_CHARS',
-            'TASK_READINESS_NOTICE_MAX_CODEPOINTS',
-            'listPendingReadinessTargets',
-        ]),
-        why: 'B+C 任务联动纯模块（t2 新文件，本轮尚未 git add）：以上 15 项是契约 §5.1.1 / §5.1.3 冻结的公开常量与目标枚举函数，均在 src/task-readiness.js 模块内被引用（自用 ≥1 处）且被 task-readiness*.test.mjs 逐项断言；git add 后模块内引用自然计入，本行休眠',
-    }),
-});
-
-/** 「尚未 git add 的新增源码自用导出」摊平成 {file, name, why}。 */
-const PENDING_SELF_USE_ROWS = Object.entries(PENDING_UNTRACKED_SRC_SELF_USE)
-    .flatMap(([file, group]) => group.names.map((name) => ({ file, name, why: group.why })));
-
-/**
- * 数一个标识符在源码里按「整词」出现的次数（定义本身算 1 次；≥2 表示至少有一处真实引用）。
- *
- * @param {string} source 源码全文。
- * @param {string} name 导出名。
- * @returns {number} 出现次数。
- */
-function identifierOccurrences(source, name) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return (source.match(new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`, 'g')) ?? []).length;
-}
 
 /**
  * 扫描器报的是**绝对路径**，白名单写的是**仓库相对路径** ⇒ 这里按后缀对上。
@@ -410,35 +362,16 @@ test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零
     const realScanned = listSourceFiles(SRC, ['.js']).length;
     assert.equal(result.scanned, realScanned,
         `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
-    // ★★★ t19：尚未 git add 的新增源码文件里的「模块内自用」导出 —— 逐项核对后才从 hits 扣除
-    //   （只认仍未被 git 跟踪 + 名字在自身文件里自用 ≥2 次 + 写了理由；详见 PENDING_UNTRACKED_SRC_SELF_USE）。
-    const pendingProblems = [];
-    const pendingAdmitted = [];
-    for (const row of PENDING_SELF_USE_ROWS) {
-        const inHits = result.hits.some((one) => sameFile(one.file, row.file) && one.name === row.name);
-        const isTracked = (trackedNow.files ?? []).some((one) => sameFile(one, row.file));
-        if (!inHits || isTracked) continue; // 已有调用点 / 文件已纳入 git 跟踪 ⇒ 该行自然休眠（不算失效白名单）
-        const abs = path.join(ROOT, row.file);
-        const source = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
-        const selfUses = identifierOccurrences(source, row.name);
-        if (selfUses >= 2 && String(row.why ?? '').trim().length >= 8) {
-            pendingAdmitted.push(row);
-        } else {
-            pendingProblems.push(`${row.file} / ${row.name}：自身文件内出现 ${selfUses} 次（需 ≥2 才算模块内自用）、理由 ${String(row.why ?? '').trim().length} 字（需 ≥8）`);
-        }
-    }
-    assert.deepEqual(pendingProblems, [],
-        '★★ PENDING_UNTRACKED_SRC_SELF_USE 里登记了并不「在自身文件里自用」或没写清理由的导出（不许拿它放行死导出）：\n'
-        + pendingProblems.join('\n'));
-    const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name)
-        && !pendingAdmitted.some((w) => sameFile(one.file, w.file) && w.name === one.name));
+    // ★★★ t19 消项：原「尚未 git add 的新增源码自用导出」临时登记表已删除（恢复提交 6354de0 已跟踪
+    //   src/task-readiness.js，模块内自用直接计入；不留休眠豁免）。这里只剩普通白名单口径：白名单外一律红。
+    const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     // ★★★ t239 机制②：**只有测试 / 脚本在用**（生产代码零引用）的导出 —— 白名单外一律红。
     const testOnly = result.testOnlyHits ?? [];
     const testOnlyOutside = testOnly.filter((one) => !TEST_ONLY_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     console.log(`  ✔ t198 机制一①读数：扫了 ${result.scanned} 个 src 文件 / ${result.exports} 个导出；`
         + `调用点宇宙 ${result.trackedUniverse} 个文件（${result.gitTracked ? 'git 跟踪口径' : '目录遍历口径（无 git）'}）；`
         + `生产代码引用面 ${result.productionUniverse ?? 0} 个文件（前缀 ${(result.productionPrefixes ?? []).join(' / ')}）；`
-        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，未跟踪新文件自用登记 ${pendingAdmitted.length} 条，白名单外 ${hits.length} 个）；`
+        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，白名单外 ${hits.length} 个）；`
         + `只有测试在用 ${testOnly.length} 个（白名单 ${TEST_ONLY_ROWS.length} 条，白名单外 ${testOnlyOutside.length} 个）`);
     assert.deepEqual(hits, [],
         '★★ src 里有导出**全仓都没有调用点**（死代码）：\n'
@@ -515,6 +448,36 @@ test('★★★ t198 机制一① 反证：造一个没人用的导出 ⇒ 必�
         assert.ok(result.hits.some((one) => one.name === '__t198UnusedExport'),
             '★★ 造一个没人用的导出之后，零引用检测必须报出来（否则这道守卫是摆设）');
     });
+});
+
+test('★★★ t19 反证：未跟踪的新源码文件不自带「模块内自用」豁免（导出照旧报零引用，必须先 git add）', () => {
+    // 原 PENDING_UNTRACKED_SRC_SELF_USE 临时登记表已整体消项删除；这条反证钉住删除后的口径：
+    //   · 临时 git 仓里只有 src/tracked.js 被跟踪；src/new-file.js 未被 git add；
+    //   · new-file.js 的导出在**自己文件内**被使用（定义之外还有引用）⇒ 旧临时表会放行；
+    //   · 现在调用点宇宙只认 git 跟踪文件 ⇒ 这些导出必须照旧落进 hits（白名单外一律红）。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't198-untracked-'));
+    try {
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.gitignore'), '.work/\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'src', 'tracked.js'), 'export const __t198TrackedUnused = 1;\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'src', 'new-file.js'),
+            'export const __t198NewConst = 1;\nexport function __t198NewFn() { return __t198NewConst; }\n', 'utf8');
+        const git = (args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+        git(['init', '-q']);
+        git(['add', '.gitignore', 'src/tracked.js']);
+        const result = scanZeroReferenceExports({ srcRoot: path.join(dir, 'src'), repoRoot: dir });
+        assert.equal(result.gitTracked, true, '★ 临时仓里也必须走 git 跟踪口径');
+        const hitNames = result.hits.map((one) => one.name);
+        for (const name of ['__t198NewConst', '__t198NewFn']) {
+            assert.ok(hitNames.includes(name),
+                `★★ 未跟踪新文件里的导出 ${name}（哪怕在自己文件里自用）必须照旧报零引用：没 git add 的文件不能被当作调用点`);
+        }
+        assert.ok(hitNames.includes('__t198TrackedUnused'), '★ 跟踪文件里没人用的导出照旧报零引用');
+        assert.deepEqual(result.testOnlyHits ?? [], [], '★ 未跟踪文件的自用不算「生产代码引用」也不算「只有测试在用」');
+        console.log(`  ✔ t19 反证读数：git 跟踪 ${result.trackedUniverse} 个文件；未跟踪 new-file.js 的导出命中零引用 ${hitNames.filter((n) => n.startsWith('__t198New')).length} 个`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('★★★ t239 机制② 反证：导出**只在测试里被调用** ⇒ 必须报「只有测试在用」（旧口径看不见）', () => {
