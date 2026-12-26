@@ -816,11 +816,17 @@ npm view "@deepseek-ai/dsh@0.4.0-alpha.2" dependencies --json
 # ── 历史红线 / 范围 / 版本核对（只读）──
 git grep -n -E "runAutoCheck|applyAutoCheckToMilestones|formatAutoCheckNotice|collectOpenMilestones|isAutoCheckable|AUTO_CHECK_REASONS" -- src/   # 期望 0 命中
 git grep -n -F -e "[自动核对]" -e "[待核对]" -- src/   # 期望 0 命中（-F 固定串，别用正则字符类）
-git grep -n -E "extractCompletionSentences|milestonePendingHits|MILESTONE_REMINDER_TEXT\b|milestoneReminderCoolingDown" -- src/index.js   # 期望 0 命中
+# 旧完成句/旧冷却/旧命中/旧文案符号：raw grep 会同时扫到历史说明注释 —— 当前命中 3 行，全部是 src/index.js 的 `//` 注释
+# （现状 L5998 / L11024 / L13594，行号随文件改动可能漂移），说明旧路径已移除；这是合法历史说明，不是回流，
+# 不得为让 raw grep 归零而删注释或改 src/。期望：raw 命中只落在注释行。
+git grep -n -E "extractCompletionSentences|milestonePendingHits|MILESTONE_REMINDER_TEXT|milestoneReminderCoolingDown|milestoneReminderText" -- src/index.js
+# 真正查「常驻活代码 0 命中」必须先剥离注释，以仓内守卫 T6-L2 用例为准（同一算法、同一符号表；见下方口径说明）：
+node --test --test-name-pattern="T6-L2" test/milestone-reminder-wiring.test.mjs   # 期望 pass：剥离注释后活代码 0 命中
 git diff -- package.json        # 只应有 peerDependencies 的 schemastery 一行变化；version 仍 0.5.8
 git status --short              # 仅预期改动；无临时物、无 .agent-teams 改动、无 node_modules 变化
 ```
 
+- **旧完成句/旧冷却符号的判定口径（t10；t4-low 文档修正，只改文档，不改 `src/` / 测试）**：上面那条 `git grep … -- src/index.js` 是 **raw grep**，会把注释一起扫到——当前命中 **3 行**，全部是 `src/index.js` 里的历史说明注释（现状 **L5998 / L11024 / L13594**；行号以后可能随其它改动漂移，判据是「raw 命中全部落在注释行」而不是某个固定行号）。它们解释旧完成句/旧冷却/旧命中已移除，**不是旧路径回流**；不得为让 raw grep 归零去删这些注释或改 `src/index.js`。真正常驻活代码的检查必须先**剥离注释**：与 `test/milestone-reminder-wiring.test.mjs` 的 **`T6-L2 源码退场：src/index.js 不再引用旧完成句/旧冷却/旧命中/旧文案（只允许注释提及历史）`**（现约 L226-233）同口径——先去掉 `/* … */` 块注释与 `//` 行注释，再对旧符号表 `extractCompletionSentences`、`milestoneReminderCoolingDown`、`milestoneReminderText`、`milestonePendingHits`、`MILESTONE_REMINDER_TEXT` 做**大小写敏感**的包含判定；期望剥注释后活代码 **0 命中**。照抄验证：`node --test --test-name-pattern="T6-L2" test/milestone-reminder-wiring.test.mjs` 通过（只跑该用例时预计 `tests 1 / pass 1 / fail 0 / skipped 0`）。旧路径是否真的退场，以 §6 速查表与 wiring 行为用例（最终回复写完成句不触发旧提醒/旧冷却/旧待发）为准，单看 raw grep 不是判据。
 - 每条实现任务完成时报告实际命令、通过/失败数、退出码；全量失败若是上述连带旧断言，按 §8 处理而不是改弱断言或跳过。
 - 文档守卫若因新文档中的历史引用（如旧工具名/旧 auto-check 名）报警：按守卫规则处理（历史说明标注「已废止/仅历史」或加入文档豁免的合理说明），不得改写旧文档正文；最终以实际守卫输出为准。
 
@@ -843,3 +849,4 @@ git status --short              # 仅预期改动；无临时物、无 .agent-te
 | --- | --- |
 | 2026-12-26 | 首版：冻结 B+C 与 0.4.0-alpha.1 小兼容；取代 0.5.8 方案 A 的纯完成句/冷却丢弃口径；定义 `task-readiness.js`、`milestone-reminder.js` v3、tools/state/client/index 接口与写区 |
 | 2026-12-26 | t7 文档收口（t1 复审 A/B/C/E，只改文档）：§4.3 末新增「两处用途不同、唯一裁决」并限定禁令到 `label` / `summary` / 徽章 / list 行 / `nextStep`；§4.4/§4.5/§5.1.5 互相引用；§4.5 list 行模板对齐 t2/F4 紧凑实现（叶子 `[已达标·待确认]` + 可执行 accept `nextStep`；父节点 `[节点绑定已通过·子验收未勾]` + 逐字 canonical `item.nextStep`，无完整达标标签/无整条 accept 模板；每行 ≤300 码点、整块 ≤2000 码点）；旧「（看 output / acceptanceResults / commandsRun 等实际非空字段）」行尾提示与旧「[节点绑定通过] …（已达标·待确认）」模板删除并登记 C-low（结构化 `evidenceHints[].fields` 仍给字段线索）；README 中/英同步 |
+| 2026-12-26 | t10 文档小修（t4-low，只改文档）：§9 旧符号核对改为与 `test/milestone-reminder-wiring.test.mjs` 的 `T6-L2` 剥注释守卫同口径——raw `git grep … -- src/index.js` 会命中 3 行历史说明注释（现状 L5998 / L11024 / L13594），不是回流、不删注释不改代码；活代码 0 命中以剥注释后的 `T6-L2` 用例为准（`node --test --test-name-pattern="T6-L2" test/milestone-reminder-wiring.test.mjs`），raw grep 符号表补 `milestoneReminderText` 与守卫对齐 |
