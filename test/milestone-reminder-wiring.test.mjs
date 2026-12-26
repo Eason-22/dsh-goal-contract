@@ -1,11 +1,12 @@
 /**
  * 里程碑更新提醒 / 未过提醒 —— 运行层接线测试。
  *
- * 钉住（2026-12-19 复核方案 §4.1 / §4.2 / §4.4 / §6）：
+ * 钉住（0.5.8 方案 A）：
  *   · 证据只取助手最终回复正文：reasoning / 工具输出 / 旧步骤不触发；
- *   · 活跃目标 + 未勾项命中 ⇒ 下一 pre-step 经统一出口注入逐字文案 B + 审计 injected:true；
+ *   · 活跃目标 + 存在未勾项 + 正文含至少一句明确完成句 ⇒ 下一 pre-step 经统一出口注入逐字文案 B + 审计 injected:true；
+ *     不要求完成句与任何未勾项标题 / 验收原文共享实词；
  *   · 文案不点名条目、不拼 milestoneId；
- *   · 非 active / 已勾 / 无匹配 / 泛词不注入、不写 milestone-reminder 审计；
+ *   · 无完成句 / 非 active / 等拍板 / 待确认完成 / 全部勾完不注入、不写 milestone-reminder 审计；
  *   · 双冷却 24 步 + 4 turn：23 vs 24 步、3 vs 4 turn、t+1..t+3 不可、t+4 可；
  *   · 2026-12-19 方案模块 2.1：冷却中命中当场丢弃（不写待发、不排下次）；冷却满足后的新命中只在内存等紧接的
  *     一个模型步（不落盘/不跨重启），pre-step 再核资格与开关后注入一次；到点没有新命中就不发；
@@ -36,6 +37,11 @@ import {
     MILESTONE_REMINDER_STATE_FILE,
     MILESTONE_REMINDER_TEXT,
 } from '../src/milestone-reminder.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/milestone-reminder-wiring.test.mjs' });
 
 console.log = () => {};
 console.warn = () => {};
@@ -252,7 +258,7 @@ test('T-D7 规则层（v4 六类）：milestone-reminder 唯一、默认开启�
 
 // ── 端到端正向：默认开启、最终回复、统一出口、审计、不自动勾选、不阻断 ────────
 
-test('T-D5 端到端：明确完成句 × 未勾验收 ⇒ 下一 pre-step 注入逐字文案 B + 审计 injected:true + 不自动勾选', async () => {
+test('T-D5 端到端：明确完成句 + 存在未勾项 ⇒ 下一 pre-step 注入逐字文案 B + 审计 injected:true + 不自动勾选', async () => {
     const api = boot();
     try {
         await api.declare();
@@ -308,7 +314,37 @@ test('T-D5 端到端：明确完成句 × 未勾验收 ⇒ 下一 pre-step 注�
     }
 });
 
-test('T-D5 证据来源：reasoning 块与工具输出不触发；正文里的完成句才触发且只匹配正文', async () => {
+test('T-D5b 方案 A 题设例：未勾项「导出入口完成」+ 最终回复「全部完成了。」（无任何共同词）⇒ 必须命中注入一次', async () => {
+    const api = boot();
+    try {
+        await api.service.ledger.append({
+            goalId: S1, revision: 1, at: 1000, kind: 'declare', from: null,
+            to: {
+                objective: '把导出入口做完',
+                allow: [],
+                deny: [],
+                milestones: [{ id: 'm1', title: '导出入口完成', trigger: '', acceptance: [] }],
+            },
+            reason: '首次声明目标契约',
+            by: 'model',
+        });
+        api.reply('全部完成了。', { turn: 1, step: 1 });
+        await api.stopTurn();
+        const { reminders } = await api.step(1);
+        assert.equal(reminders.length, 1, '★ 无共同词完成句必须命中');
+        assert.equal(reminders[0], REMINDER_TEXT, '★ 文案逐字不变');
+        const rows = await api.audit();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].injected, true);
+        assert.ok(String(rows[0].reason).includes('未勾 m1'), '★ 审计理由列全部未勾项 key');
+        assert.equal(await api.acceptCount(), 0, '★ 不自动勾选');
+        assert.equal((await api.step(2)).reminders.length, 0, '★ 下一个模型步只注入一次');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('T-D5 证据来源：reasoning 块与工具输出不触发；只有最终正文里的明确完成句才触发', async () => {
     // ① 只有 reasoning 含完成句，正文是普通话 ⇒ 不触发。
     let api = boot();
     try {
@@ -374,7 +410,7 @@ test('T-D5 证据来源：reasoning 块与工具输出不触发；正文里的�
     }
 });
 
-test('T-D1 集成：无完成句 / 只有泛词 / 只提已勾项 / 非 active 目标 ⇒ 不注入且无 milestone-reminder 审计', async () => {
+test('T-D1 集成：无完成句 / 非 active 目标 ⇒ 不注入且无 milestone-reminder 审计；有完成句且仍有未勾项 ⇒ 无共同词也命中', async () => {
     // ① 回复是普通汇报（无完成句）⇒ 不评估。
     let api = boot();
     try {
@@ -386,18 +422,24 @@ test('T-D1 集成：无完成句 / 只有泛词 / 只提已勾项 / 非 active �
     } finally {
         api.cleanup();
     }
-    // ② 只有泛词「测试已全绿。」⇒ 无线索共享，不提醒。
+    // ② 只有泛词完成句「测试已全绿。」⇒ 方案 A 下也是明确完成句，仍有未勾项 ⇒ 命中。
     api = boot();
     try {
         await api.declare();
         api.reply('测试已全绿。', { turn: 1, step: 1 });
         await api.stopTurn();
-        assert.equal((await api.step(1)).reminders.length, 0);
-        assert.equal((await api.audit()).length, 0);
+        const { reminders } = await api.step(1);
+        assert.equal(reminders.length, 1, '★ 方案 A：明确完成句不再要求与未勾项共享实词');
+        assert.equal(reminders[0], REMINDER_TEXT);
+        const rows = await api.audit();
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].injected, true);
+        assert.ok(String(rows[0].reason).includes('m1/a1') && String(rows[0].reason).includes('m2'),
+            '★ 审计理由列出当时全部未勾项 keys');
     } finally {
         api.cleanup();
     }
-    // ③ m2 已勾，回复只提面板 ⇒ 不提醒已勾项，未勾 m1 无线索。
+    // ③ m2 已勾，回复只提面板 ⇒ 仍按「明确完成句 + 仍有未勾项 m1/a1」命中，不因无共同词被挡。
     api = boot();
     try {
         await api.declare(S1, [{
@@ -406,8 +448,12 @@ test('T-D1 集成：无完成句 / 只有泛词 / 只提已勾项 / 非 active �
         }]);
         api.reply('面板已经收成两列，已完成。', { turn: 1, step: 1 });
         await api.stopTurn();
-        assert.equal((await api.step(1)).reminders.length, 0, '★ 已勾项不提醒');
-        assert.equal((await api.audit()).length, 0);
+        const { reminders } = await api.step(1);
+        assert.equal(reminders.length, 1, '★ 未勾 m1/a1 仍提醒（不要求提及它）');
+        const rows = await api.audit();
+        assert.equal(rows.length, 1);
+        assert.ok(String(rows[0].reason).includes('m1/a1'));
+        assert.equal(String(rows[0].reason).includes('m2'), false, '★ 已勾 m2 不进未勾项 keys');
     } finally {
         api.cleanup();
     }

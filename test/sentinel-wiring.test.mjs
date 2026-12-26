@@ -26,6 +26,11 @@ import { apply } from '../src/index.js';
 // ★ t55：⑪ 那两条用例要直接造账本 + 拿工具定义（原生重同步的接线）。
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/sentinel-wiring.test.mjs' });
 
 /** 不吵的 logger。 */
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };

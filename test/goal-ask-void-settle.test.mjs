@@ -28,6 +28,11 @@ import path from 'node:path';
 import { buildGoalToolDefinitions, registerGoalTools } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { PENDING_STATUS_ANSWERED, PENDING_STATUS_VOIDED } from '../src/projection.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/goal-ask-void-settle.test.mjs' });
 
 // ★★ 把 DSH_HOME 指到临时目录 —— 测试期间任何「默认路径」的写入都不许落到用户真实存储里。
 const TMP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-t125-'));

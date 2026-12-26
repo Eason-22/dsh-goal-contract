@@ -51,6 +51,11 @@ import { actionFromExecution, evaluateAction } from '../src/rules.js';
 // ★ 2026-12-19（t8/F-D/E/G）：别名归一、码点计数的回归用例直接调 critic 纯函数；
 //   2026-12-20（0.5.7）起验收员不传 maxTokens、无截断加额，F-D/G 断言「每次调用都不带 maxTokens、截断仍 degraded」。
 import { collectStream, excerptModelText, reviewMilestoneEvidence } from '../src/critic.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/tools.test.mjs' });
 
 /**
  * 假 goals 服务：**记录每一次调用**（调用序列就是本单要的证据）。

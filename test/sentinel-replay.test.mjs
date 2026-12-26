@@ -37,6 +37,10 @@ import {
     runAcceptReplay,
     toRejectRecord,
 } from '../scripts/accept-replay.mjs';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根：本文件的临时夹具全部落进它的 os-temp，退出时统一整根回收。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/sentinel-replay.test.mjs' });
 
 // ════════════════════════════════════════════════════════════════════════════
 // 夹具

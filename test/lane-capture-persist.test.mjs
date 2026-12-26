@@ -40,6 +40,11 @@ import {
     readCaptureSeen,
     writeCaptureSeen,
 } from '../src/index.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根：下面所有 os.tmpdir() 夹具都落进它的 os-temp，
+// 不再自己逐个删（正常/断言失败/信号退出都由统一守卫整根回收，失败会写 stderr）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/lane-capture-persist.test.mjs' });
 
 const MINUTE = 60 * 1000;
 

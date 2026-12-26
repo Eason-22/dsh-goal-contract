@@ -1,10 +1,10 @@
 /**
  * 里程碑更新提醒（milestone-reminder）—— 纯逻辑模块测试。
  *
- * 覆盖（2026-12-19 复核方案 §4.1 / §4.2 / §4.4 / §6）：
+ * 覆盖（0.5.8 方案 A）：
  *   · 完成句词表 / 问句 / 否定 / 计划 / 将来 排除；
- *   · 共有实词线索算法（去停用词 + 泛词 + 话题词 / 拉丁标识符 / 中文二元）；
- *   · 正例全部命中、反例全部不命中（只凭泛词不命中）；
+ *   · 只要最终回复里存在至少一句明确完成句即命中，不要求与未勾项标题 / 验收原文共享实词；
+ *   · 旧按条共有实词匹配机制（函数 / 泛词表 / 内容词辅助）已彻底删除，全仓 src / test / scripts 0 残留；
  *   · 未勾 / 已勾 / 已豁免 / 已结案 / 老式 acceptance / 无子项里程碑；
  *   · eligible：仅 active + started + 有未勾项 + 非待确认完成 + 非等你拍板；
  *   · 双冷却真值表（23/24 步、3/4 turn、从未注入不冷却、两条件 AND）；
@@ -23,7 +23,6 @@ import {
     MILESTONE_COMPLETION_MARKERS,
     MILESTONE_FAILED_REMINDER_HEADLINE,
     MILESTONE_FAILED_REMINDER_TEXT,
-    MILESTONE_GENERIC_CLUES,
     MILESTONE_REMINDER_CLASS,
     MILESTONE_REMINDER_HEADLINE,
     MILESTONE_REMINDER_MIN_STEPS,
@@ -34,14 +33,13 @@ import {
     MILESTONE_SENTENCE_EXCLUDE_EN_WORDS,
     MILESTONE_SENTENCE_EXCLUDE_WORDS,
     collectPendingMilestoneItems,
-    contentCluesOf,
     extractCompletionSentences,
     isMilestoneReminderEligible,
-    matchPendingMilestones,
     milestoneReminderCoolingDown,
     milestoneReminderText,
     normalizeMilestoneReminderState,
 } from '../src/milestone-reminder.js';
+import * as milestoneReminderModule from '../src/milestone-reminder.js';
 import { stripCueStopWords } from '../src/rules.js';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -142,11 +140,6 @@ test('常量：类名 / 冷却阈值 / 状态文件名与版本 2 / 抬头与两
     assert.ok(MILESTONE_COMPLETION_EN_MARKERS.includes('validated'));
     assert.ok(MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.includes('not'));
     assert.ok(MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.includes('still need'));
-    assert.ok(MILESTONE_GENERIC_CLUES.includes('测试'));
-    assert.ok(MILESTONE_GENERIC_CLUES.includes('全绿'));
-    for (const generic of ['all', 'finished', 'completed', 'ready', 'checks']) {
-        assert.ok(MILESTONE_GENERIC_CLUES.includes(generic), `★ 英文泛词 ${generic} 应进泛词表`);
-    }
 });
 
 test('旧设计清理：MAX_ITEMS / TITLE_MAX / 截断与拼接函数 / 分数排序 / 旧硬断言在全仓 0 残留', () => {
@@ -168,6 +161,33 @@ test('旧设计清理：MAX_ITEMS / TITLE_MAX / 截断与拼接函数 / 分数�
         assert.equal(indexSource.includes(phrase), false, `★ 旧文案/旧拼接「${phrase}」在 index.js 0 残留`);
     }
     assert.equal(source.includes('candidates.sort'), false, '★ 匹配结果不再按分数排序');
+
+    // 0.5.8 方案 A：按条共有实词匹配整条链路删除（函数 / 泛词表 / 仅供它使用的内容词辅助）。
+    // 名字用拼接字面量，避免本测试文件自己命中。
+    const removedNames = [
+        'matchPending' + 'Milestones',
+        'content' + 'CluesOf',
+        'MILESTONE_' + 'GENERIC_CLUES',
+        'CJK_' + 'FUNCTION_CHARS',
+        'GENERIC_' + 'SET',
+        'GENERIC_' + 'BY_LENGTH',
+    ];
+    for (const name of removedNames) {
+        assert.equal(Object.hasOwn(milestoneReminderModule, name), false, `★ 模块不再导出 ${name}`);
+    }
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) return walk(full);
+        return /\.(?:m?js)$/u.test(entry.name) ? [full] : [];
+    });
+    const scannedFiles = ['src', 'test', 'scripts'].flatMap((rel) => walk(path.join(REPO_ROOT, rel)));
+    assert.ok(scannedFiles.length > 0, '★ 扫描范围非空');
+    for (const file of scannedFiles) {
+        const text = fs.readFileSync(file, 'utf8');
+        for (const name of removedNames) {
+            assert.equal(text.includes(name), false, `★ 旧按条匹配符号 ${name} 在 ${path.relative(REPO_ROOT, file)} 0 残留`);
+        }
+    }
 });
 
 // ── 完成句切分与筛选 ─────────────────────────────────────────────────────────
@@ -364,66 +384,13 @@ test('英文切句：按英文句号切句，不误切 v1.2 / e.g. / Node.js / �
     assert.deepEqual(extractCompletionSentences('See dist/client.js. It is not done.'), [], '★ 文件路径的句点不切句，也不误判');
 });
 
-// ── 共有实词线索 ─────────────────────────────────────────────────────────────
+// ── 规则层辅助仍保留（供 index.js 召回线索使用，与里程碑触发无关） ────────────
 
-test('contentCluesOf：泛词被剔除；话题词 / 拉丁 / 中文二元去重并保序；虚字二元丢弃', () => {
-    const title = contentCluesOf('里程碑更新提醒接入统一注入出口');
-    assert.ok(title.includes('里程碑'), '★ 话题词保留');
-    assert.ok(title.includes('注入'), '★ 话题词保留');
-    assert.ok(title.includes('提醒'), '★ 中文二元实词保留');
-    assert.ok(title.includes('统一'));
-    assert.equal(title.includes('完成'), false);
-    const generic = contentCluesOf('测试已全绿。验证通过，修复实现合并发布上线交付成功');
-    for (const word of ['测试', '全绿', '通过', '验证', '修复', '实现', '合并', '发布', '上线', '交付', '成功', '已通过']) {
-        assert.equal(generic.includes(word), false, `★ 泛词「${word}」不许作线索`);
-    }
-    const latin = contentCluesOf('修复 dist/client.js 构建产物不同步');
-    assert.ok(latin.includes('distclientjs'), '★ 拉丁标识符小写归一（去标点）');
-    assert.equal(latin.includes('修复'), false, '★ 修复是泛词');
-    assert.deepEqual(contentCluesOf(''), []);
-    assert.deepEqual(contentCluesOf(null), []);
-    // 虚字二元不出现在线索里：「提醒已经接入」的「醒已」「已经」被丢弃。
-    assert.equal(title.includes('醒已'), false);
-    assert.equal(title.includes('已经'), false);
-    // 去重保持首次出现顺序。
-    const dup = contentCluesOf('面板面板面板');
-    assert.equal(new Set(dup).size, dup.length, '★ 无重复线索');
-    assert.equal(dup[0], '面板');
-});
-
-test('contentCluesOf：英文停用词与泛词不作线索（大小写不敏感）；The/this 不凑线索；中文二元线索不变', () => {
-    const clues = contentCluesOf('The export report is done and all tests passed.');
-    assert.ok(clues.includes('export'), '★ 英文实词保留');
-    assert.ok(clues.includes('report'), '★ 英文实词保留');
-    for (const stop of ['the', 'is', 'and', 'to', 'all', 'done', 'tests', 'passed', 'finished', 'completed', 'ready', 'checks']) {
-        assert.equal(clues.includes(stop), false, `★ 英文停用词/泛词「${stop}」不许作线索`);
-    }
-    const upper = contentCluesOf('THE Export REPORT IS DONE');
-    assert.ok(upper.includes('export'));
-    assert.ok(upper.includes('report'));
-    assert.equal(upper.includes('the'), false, '★ 英文停用词大小写不敏感（THE）');
-    assert.equal(upper.includes('is'), false, '★ 英文停用词大小写不敏感（IS）');
-    assert.equal(upper.includes('done'), false, '★ 英文泛词大小写不敏感（DONE）');
-    assert.deepEqual(contentCluesOf('The this is to and for with by from that it'), [], '★ 纯英文停用词凑不出线索');
-    assert.deepEqual(contentCluesOf('all finished completed ready checks'), [], '★ 英文泛词凑不出线索');
-    assert.deepEqual(contentCluesOf('The export report is ready.'), ['export', 'report'], '★ The/is/ready 都不进线索');
-
-    const zh = contentCluesOf('里程碑更新提醒接入统一注入出口');
-    assert.ok(zh.includes('里程碑'));
-    assert.ok(zh.includes('提醒'));
-    assert.ok(zh.includes('统一'));
-    assert.ok(zh.includes('注入'));
-    assert.equal(zh.includes('已经'), false, '★ 中文二元虚字规则不变');
-});
-
-test('stripCueStopWords：句末英文停用词被剥离（Send it. / Nothing to do.）；小数 / 缩写 / 路径 / 文件名不被破坏', () => {
+test('stripCueStopWords：句末英文停用词被剥离；小数 / 缩写 / 路径 / 文件名不被破坏', () => {
     const send = stripCueStopWords('Send it.');
     assert.equal(/\bit\b/u.test(send), false, '★ 句末停用词 it 必须剥掉');
-    assert.equal(contentCluesOf('Send it.').includes('it'), false, '★ Send it. 不把 it 当线索');
     const nothing = stripCueStopWords('Nothing to do.');
     assert.equal(/\bdo\b/u.test(nothing), false, '★ 句末停用词 do 必须剥掉');
-    assert.equal(contentCluesOf('Nothing to do.').includes('do'), false, '★ Nothing to do. 不把 do 当线索');
-    assert.equal(contentCluesOf('Nothing to do.').includes('to'), false, '★ 句末附近停用词 to 也不作线索');
 
     // 带点的标识符 / 缩写 / 版本 / 路径 / 文件名仍保留。
     const keep = stripCueStopWords('a.js Node.js v1.2 i.e. src/a.js ./it');
@@ -435,137 +402,67 @@ test('stripCueStopWords：句末英文停用词被剥离（Send it. / Nothing to
     assert.equal(/\bit\b/u.test(stripCueStopWords('Send (it) "it".')), false);
     // 中文旧行为不变。
     assert.equal(stripCueStopWords('今天的测试').includes('今天'), false);
-    assert.equal(contentCluesOf('今天的测试报告').includes('今天'), false);
 });
 
-// ── 正例 / 反例匹配 ──────────────────────────────────────────────────────────
+// ── 纯完成句判定：无共同词也命中；无完成句 / 问句 / 否定 / 计划不命中 ─────────
 
-test('matchPendingMilestones：正例全部命中对应未勾条目', () => {
-    const cases = [
-        {
-            pending: { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '里程碑更新提醒接入统一注入出口' },
-            reply: '已完成：里程碑更新提醒已经接入统一注入出口。',
-            expectAny: ['提醒', '注入', '出口'],
-        },
-        {
-            pending: { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列' },
-            reply: '面板已经收成两列，已完成。',
-            expectAny: ['面板', '收成', '两列'],
-        },
-        {
-            pending: { key: 'm3/c1', kind: 'acceptance', milestoneId: 'm3', acceptanceId: 'c1', title: 'dist/client.js 的构建产物不同步问题已修复' },
-            reply: 'dist/client.js 的构建产物不同步问题已修复。',
-            expectAny: ['distclientjs', '构建', '产物', '同步'],
-        },
-        {
-            pending: { key: 'm1/a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '里程碑更新提醒' },
-            reply: '里程碑更新提醒已实现。',
-            expectAny: ['提醒'],
-        },
+test('方案 A：明确完成句不再要求与未勾项共享实词——「全部完成了。」「测试已全绿。」「已完成。」都命中', () => {
+    const positives = [
+        '全部完成了。',
+        '测试已全绿。',
+        '已完成。',
+        '都做完了。',
+        '面板已经收成两列，已完成。',
+        'dist/client.js 的构建产物不同步问题已修复。',
+        '里程碑更新提醒已实现。',
+        '已完成：里程碑更新提醒已经接入统一注入出口。',
     ];
-    for (const one of cases) {
-        const matches = matchPendingMilestones({ replyText: one.reply, pending: [one.pending] });
-        assert.equal(matches.length, 1, `★ 应命中：${one.pending.title}`);
-        assert.equal(matches[0].key, one.pending.key);
-        assert.equal(matches[0].sentence, one.reply);
-        assert.ok(matches[0].sharedClues.length >= 1, '★ 至少一条共有实词线索');
-        assert.ok(one.expectAny.some((clue) => matches[0].sharedClues.includes(clue)),
-            `★ 共享线索应包含实际实词 ${JSON.stringify(one.expectAny)}：${JSON.stringify(matches[0].sharedClues)}`);
-        for (const clue of matches[0].sharedClues) {
-            assert.ok(Array.from(clue).length >= 2, '★ 每个线索至少 2 码点');
-            assert.equal(MILESTONE_GENERIC_CLUES.includes(clue.toLowerCase()), false, `★ 共享线索不许是泛词：${clue}`);
-        }
+    for (const reply of positives) {
+        assert.deepEqual(extractCompletionSentences(reply), [reply], `★ 明确完成句应命中：${reply}`);
     }
+    // 只要有一句明确完成句就命中：同段里的普通句子不参与。
+    assert.deepEqual(extractCompletionSentences('我检查了一遍。全部完成了。'), ['全部完成了。']);
+    // 题设例：未勾项标题是「导出入口完成」，回复「全部完成了。」没有任何共同词，仍是明确完成句。
+    assert.deepEqual(extractCompletionSentences('全部完成了。'), ['全部完成了。'], '★ 与未勾项无共同词也必须命中');
 });
 
-test('matchPendingMilestones：反例全部不命中（泛词 / 无共有实词 / 问句 / 否定 / 计划）', () => {
-    const pending = { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '运行 node --test test/ 全绿' };
-    assert.deepEqual(matchPendingMilestones({ replyText: '测试已全绿。', pending: [pending] }), [], '★ 只有泛词/完成表达不命中');
-    const panel = { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列' };
+test('方案 A 反例：无完成句 / 问句 / 否定 / 未完成 / 计划 / 将来都不算明确完成句', () => {
     for (const reply of [
-        '已完成。', '都做完了。', '已完成：面板收成两列？', '面板收成两列完成了吗？',
-        '还没有完成：面板收成两列。', '面板收成两列的验证未通过。',
-        '接下来完成面板收成两列。', '已经修好了接口，还要继续补面板收成两列。',
+        '',
+        '我检查了一遍，结果在上面。',
+        '已完成：面板收成两列？',
+        '面板收成两列完成了吗？',
+        '还没有完成：面板收成两列。',
+        '面板收成两列的验证未通过。',
+        '接下来完成面板收成两列。',
+        '已计划修复，稍后提交。',
+        '已经修好了接口，还要继续补面板收成两列。',
     ]) {
-        assert.deepEqual(matchPendingMilestones({ replyText: reply, pending: [panel] }), [], `★ 反例不命中：${reply}`);
+        assert.deepEqual(extractCompletionSentences(reply), [], `★ 反例不命中：${reply}`);
     }
-    assert.deepEqual(matchPendingMilestones({ replyText: '', pending: [panel] }), []);
-    assert.deepEqual(matchPendingMilestones({ replyText: '面板收成两列已完成。', pending: [] }), []);
-    assert.deepEqual(matchPendingMilestones(), []);
-    assert.deepEqual(matchPendingMilestones({ replyText: '面板收成两列已完成。', pending: [null, 3, {}] }), []);
+    assert.deepEqual(extractCompletionSentences(null), []);
+    assert.deepEqual(extractCompletionSentences(123), []);
 });
 
-test('matchPendingMilestones：英文完成句 × 共有实词线索命中；只有泛词/反例不命中', () => {
-    const pending = [
-        { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: 'Export report' },
-        { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '面板收成两列' },
-    ];
-    const matches = matchPendingMilestones({
-        replyText: 'The export report is done. The acceptance tests passed.',
-        pending,
-    });
-    assert.equal(matches.length, 1);
-    assert.equal(matches[0].key, 'm1');
-    assert.equal(matches[0].sentence, 'The export report is done.');
-    assert.ok(matches[0].sharedClues.includes('export'));
-    assert.ok(matches[0].sharedClues.includes('report'));
-    for (const clue of matches[0].sharedClues) {
-        for (const stop of ['the', 'is', 'to', 'and', 'all', 'done', 'tests', 'passed', 'acceptance', 'finished', 'completed', 'ready', 'checks']) {
-            assert.notEqual(clue, stop, `★ 共有线索不许是停用词/泛词：${clue}`);
-        }
+test('方案 A 英文：明确完成句命中（不再要求共有实词）；否定 / 未完成 / 计划 / 问句仍排除', () => {
+    for (const reply of [
+        'Done.',
+        'All tests passed.',
+        'The export report is done.',
+        'The acceptance checks passed for the export report.',
+        'All tests passed for the export report.',
+    ]) {
+        assert.deepEqual(extractCompletionSentences(reply), [reply], `★ 英文完成句应命中：${reply}`);
     }
-    const acceptanceMatch = matchPendingMilestones({
-        replyText: 'The acceptance tests passed for the export report.',
-        pending: [pending[0]],
-    });
-    assert.equal(acceptanceMatch.length, 1, '★ 英文验收通过 + 共有实词线索命中');
-    assert.ok(acceptanceMatch[0].sharedClues.includes('export'));
-    assert.ok(acceptanceMatch[0].sharedClues.includes('report'));
-    assert.deepEqual(matchPendingMilestones({
-        replyText: 'All tests passed. Acceptance passed. Done.',
-        pending: [pending[0]],
-    }), [], '★ 英文只有泛词 / 完成词、没有共有实词线索不命中');
     for (const reply of [
         'The export report has not passed yet.',
         'I will fix the export report next, so it is not done.',
         'The export report is done?',
         'Should I say the export report is done.',
-        'Done.',
-        'All tests passed.',
+        'The export report will be completed next.',
+        'The tests have not passed yet for the export report.',
     ]) {
-        assert.deepEqual(matchPendingMilestones({ replyText: reply, pending: [pending[0]] }), [], `★ 英文反例不命中：${reply}`);
-    }
-    // 中文旧行为仍成立（只有泛词不命中）。
-    assert.deepEqual(matchPendingMilestones({ replyText: '测试已全绿。', pending: [pending[1]] }), []);
-});
-
-test('matchPendingMilestones：只回答哪些未勾项命中，按 pending 原顺序全部返回，不排序不截断', () => {
-    const pending = [
-        { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '面板收成两列' },
-        { key: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '里程碑更新提醒接入统一注入出口' },
-        { key: 'm3', kind: 'milestone', milestoneId: 'm3', acceptanceId: '', title: '面板收成两列并更新提醒' },
-    ];
-    const reply = '已完成：里程碑更新提醒已经接入统一注入出口。\n面板已经收成两列，已完成。';
-    const matches = matchPendingMilestones({ replyText: reply, pending });
-    assert.equal(matches.length, 3, '★ 全部命中项都返回（不再截断前 2 条）');
-    assert.deepEqual(matches.map((one) => one.key), ['m1', 'm2', 'm3'], '★ 保持 pending 原顺序（不按分数排序）');
-    for (const one of matches) {
-        assert.equal(Object.prototype.hasOwnProperty.call(one, 'score'), false, '★ 不再带 score 字段');
-        assert.ok(Array.isArray(one.sharedClues) && one.sharedClues.length >= 1);
-    }
-    // 同一 pending 被两句命中时只保留共有线索更多的那一句。
-    const same = [
-        { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '面板收成两列' },
-    ];
-    const best = matchPendingMilestones({
-        replyText: '面板改动已做完。\n面板已经收成两列，已完成。',
-        pending: same,
-    });
-    assert.equal(best.length, 1);
-    assert.equal(best[0].sentence, '面板已经收成两列，已完成。');
-    // 结果对象字段形状。
-    for (const key of ['key', 'kind', 'milestoneId', 'acceptanceId', 'title', 'sentence', 'sharedClues']) {
-        assert.ok(Object.prototype.hasOwnProperty.call(best[0], key), `★ 命中对象带 ${key}`);
+        assert.deepEqual(extractCompletionSentences(reply), [], `★ 英文反例不命中：${reply}`);
     }
 });
 
@@ -729,11 +626,11 @@ test('milestoneReminderCoolingDown：步 23 挡 / 24 放行；turn 3 挡 / 4 放
 const item1 = { key: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '面板收成两列' };
 const item2 = { key: 'm2/a1', kind: 'acceptance', milestoneId: 'm2', acceptanceId: 'a1', title: '核验导出报表' };
 
-test('milestoneReminderText：命中 1 条 / 2 条 / 多条都逐字等于文案 B，不点名、不拼 milestoneId；空 → 空串', () => {
+test('milestoneReminderText：未勾项数组 1 条 / 2 条 / 多条都逐字等于文案 B，不点名、不拼 milestoneId；空 → 空串', () => {
     assert.equal(milestoneReminderText([item1]), COPY_B);
     assert.equal(milestoneReminderText([item1, item2]), COPY_B);
     const three = milestoneReminderText([item1, item2, { key: 'm3', kind: 'milestone', milestoneId: 'm3', acceptanceId: '', title: '第三项' }]);
-    assert.equal(three, COPY_B, '★ 多条命中仍只发同一份软文案');
+    assert.equal(three, COPY_B, '★ 多条未勾项仍只发同一份软文案');
     for (const text of [milestoneReminderText([item1]), milestoneReminderText([item1, item2])]) {
         assert.equal(text.includes('面板收成两列'), false, '★ 不点名条目');
         assert.equal(text.includes('核验导出报表'), false, '★ 不点名验收条目');
@@ -744,7 +641,7 @@ test('milestoneReminderText：命中 1 条 / 2 条 / 多条都逐字等于文案
     assert.equal(milestoneReminderText([]), '');
     assert.equal(milestoneReminderText(null), '');
     assert.equal(milestoneReminderText(), '');
-    assert.equal(milestoneReminderText([null, 3, {}]), '', '★ 没有有效命中对象 → 空串');
+    assert.equal(milestoneReminderText([null, 3, {}]), '', '★ 没有有效未勾项对象 → 空串');
 });
 
 test('文案 B：逐字为新版文案 2（179 码点；自己判断 / 及时 list 查看未勾项 / accept 提交验收 / 不要把里程碑留到最后一次性勾选）', () => {

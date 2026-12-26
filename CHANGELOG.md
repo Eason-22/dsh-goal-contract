@@ -4,6 +4,30 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## 0.5.8 — 里程碑更新提醒改为纯完成句触发：不再要求与未勾项共有实词或按条对应（2026-12-23）
+
+> 状态：本版只抬补丁号（0.5.7 升到 0.5.8），版本号 0.5.8；本轮不发布、不推远端。现行需求见 [`docs/requirements-milestone-reminder-trigger-20261223.md`](./docs/requirements-milestone-reminder-trigger-20261223.md)；版本说明见 [`docs/releases/v0.5.8.md`](./docs/releases/v0.5.8.md)。
+
+### 中文
+
+- **里程碑更新提醒改为纯完成句触发（触发面变宽）**：正常「里程碑更新提醒」不再要求完成句与某个未勾项的标题 / 验收原文共享实词，也不再按具体条目做匹配或对应。命中口径 = 目标资格满足（目标进行中 active 且已开始、仍有未勾的里程碑 / 验收条目、不在等你拍板 / 等你确认完成）+ 助手给用户看的最终可见回复里含至少一句明确完成句。完成句仍沿用现有中英文完成表达、问句 / 否定 / 未完成 / 计划语境排除与切句规则（如「未验收通过」「not passed yet」不算）。因此以前不命中的泛化完成句——例如「测试已全绿。」「已完成。」——现在只要资格满足就会命中；提醒节奏仍由 24 模型步 + 4 turn 双冷却与设置开关节流。
+- **删除按条匹配机制**：`matchPendingMilestones`、`contentCluesOf`、`MILESTONE_GENERIC_CLUES`（以及停用词 / 泛词剔除、中文二元滑窗、拉丁线索等只服务于共有实词匹配的逻辑）连同对应单测断言一并删除；不再有「只有泛词不算命中」「必须与某条未勾项逐条对应」的门槛。`rules.js` 里仍被其它功能使用的停用词 / 话题词 / 拉丁词纯函数保持不动。
+- **保持不变**：179 个 Unicode 码点的固定文案逐字不变（仍不点名任何条目、不拼 `milestoneId` / `acceptanceId`）；不自动勾选、不阻断工具调用或回合、不要求回复、不新增模型调用；24 模型步 + 4 turn 双冷却不变；冷却中命中仍当场丢弃、不落盘待发、无新命中不补发、只有实际注入才更新冷却；「里程碑更新提醒」设置开关默认开启、关掉时仍写 `injected:false` 审计但不注入；一次性「里程碑未过提醒」逐字与行为不变（不按冷却卡、不更新更新提醒冷却、持久水位）；`milestone-reminder.json` 状态 v2 与字段、内存命中读后即删、审计 reason 与注入时机（紧接的下一模型步注入一次）均不变。
+- **取消的是触发门槛，不是提醒策略**：提醒依然是软提醒，只提示「可能有工作事项已经完成」，由模型自己用 `goal_milestone(action:"list")` 核对后再 `accept`；不再凭完成句去猜对应哪一条。
+- **单测、证据脚本与文档同步**：`test/milestone-reminder.test.mjs`、`test/milestone-reminder-wiring.test.mjs` 与 `scripts/evidence-0.5.0.mjs` 同步新口径（原「只有泛词完成句不命中」「已完成。（无实词）不命中」类反例改为正例，明确覆盖不再按条匹配）；中英 README、本条目、现行需求文档 `docs/requirements-milestone-reminder-trigger-20261223.md` 与 `docs/releases/v0.5.8.md` 同步；旧需求 / 历史文档顶部加「已被 0.5.8 方案 A 取代（旧门槛已废止）」小注（不重写历史正文）；README 头部版本号改 0.5.8。
+
+### English
+
+- **The milestone update reminder now triggers on completion sentences alone (broader trigger)**: the normal reminder no longer requires the completion sentence to share real content words with an unchecked item's title or acceptance text, and no longer matches or maps to specific items. Hit = eligible goal (in progress: active and started, still has unchecked milestones / acceptance items, not waiting for your decision / confirmation) + the final visible reply shown to the user contains at least one explicit completion sentence. Completion sentences keep the existing Chinese/English completion expressions, question / negation / unfinished / plan exclusions and sentence splitting (e.g. 「未验收通过」 and `not passed yet` still do not count). So generic completion sentences that never hit before — such as 「测试已全绿。」 or 「已完成。」 — now hit whenever the goal is eligible; pacing is still throttled by the 24-model-step + 4-turn dual cooldown and the Settings switch.
+- **Per-item matching removed**: `matchPendingMilestones`, `contentCluesOf`, `MILESTONE_GENERIC_CLUES` (and the stop-word / generic-word stripping, Chinese bigram sliding windows and Latin clues that served only the shared-content-word matching) are deleted together with their unit-test assertions; the old thresholds "generic words alone never match" and "must correspond item by item to an unchecked item" are gone. The stop-word / topic-word / Latin-word pure helpers in `rules.js` that other features still use stay untouched.
+- **Unchanged**: the fixed 179-Unicode-code-point text is verbatim unchanged (still names no item, no `milestoneId` / `acceptanceId`); never auto-ticks, never blocks a tool call or a turn, asks for no reply, adds no model call; the 24-model-step + 4-turn dual cooldown is unchanged; a hit during cooldown is still discarded on the spot with nothing saved as pending, no backfill without a new hit, and only an actual injection updates the cooldown; the 「里程碑更新提醒」 switch stays on by default and still writes an `injected:false` audit line without injecting when off; the one-shot 「里程碑未过提醒」 keeps its verbatim text and behaviour (not held by cooldown, does not update the update reminder's cooldown, persistent watermark); `milestone-reminder.json` state v2 and its fields, the in-memory hit read-once-and-delete, the audit reason and the injection timing (once on the immediately following model step) are all unchanged.
+- **Only the trigger threshold is removed, not the reminder's policy**: it is still a soft reminder that only hints "some work may be done" and leaves the model to check with `goal_milestone(action:"list")` and then `accept`; it no longer guesses which item a completion sentence belongs to.
+- **Tests, evidence script and docs synced**: `test/milestone-reminder.test.mjs`, `test/milestone-reminder-wiring.test.mjs` and `scripts/evidence-0.5.0.mjs` follow the new rules (former negative cases such as "a generic-only completion sentence does not hit" and "已完成。 with no content words does not hit" become positive cases, explicitly covering that items are no longer matched); the Chinese and English READMEs, this entry, the current requirements document `docs/requirements-milestone-reminder-trigger-20261223.md` and `docs/releases/v0.5.8.md` are synced; old requirements / historical documents carry a top note saying the old threshold is superseded by 0.5.8 Plan A and abolished (historical body not rewritten); README headers bump to 0.5.8.
+
+### 验证 / Verification
+
+- 文档与版本一致性：`node --test test/docs-exempt.test.mjs test/measurements-claims.test.mjs` 通过，`node scripts/check-readme-consistency.mjs` 通过；文档改动不触碰源码、单测与 `package.json`。里程碑提醒定向单测（`test/milestone-reminder.test.mjs`、`test/milestone-reminder-wiring.test.mjs`、`test/evidence-script.test.mjs`）与 `node scripts/evidence-0.5.0.mjs` 在当前工作区实跑通过并退出 0；全量回归与独立审查 / 验证读数由集成关卡在交付前留档。
+
 ## 0.5.7 — 新里程碑更新提醒、验收员去掉输入/输出/超时上限、每会话固定具名 reviewer 子代理（2026-12-20）
 
 > 状态：正式版 v0.5.7（2026-12-20 发布）。本版只抬补丁号（0.5.6 升到 0.5.7）。实测与真机修复见 [`docs/measurements/2026-12-20-0.5.7-reviewer-real-host.md`](./docs/measurements/2026-12-20-0.5.7-reviewer-real-host.md)；发布正文见 [`docs/releases/v0.5.7.md`](./docs/releases/v0.5.7.md)。

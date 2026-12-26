@@ -50,6 +50,11 @@ import {
 } from '../src/debts.js';
 import { buildDebtsPayload, buildStatePayload, parseDebtRequestBody } from '../src/state-route.js';
 import { DEBT_KINDS as CLIENT_DEBT_KINDS, createDebtCardSection, createGoalPanel, formatDebtRows } from '../src/client.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/debts.test.mjs' });
 
 /** 进程退出时兜底清理的一次性 fixture（t37：防止被 kill 的用例把目录留在 cwd）。 */
 const exitCleanup = [];
@@ -682,8 +687,9 @@ test('开工前注入（v4）：会话第一轮 pre-step 不再注入欠账/会�
 
 test('turn 结束（只记不拦）：本会话写过的临时文件还在 → 系统临时目录不再落 note/欠账；工作区路径仍落一条未完结事项', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-turn-'));
-  // ★ 系统临时目录（os.tmpdir()）下的验证脚本不是待办；工作区（这里放用户主目录下的一次性目录，不在 os.tmpdir() 下）的临时物仍落 note。
-  const workDir = fs.mkdtempSync(path.join(os.homedir(), '.dsh-goal-contract-work-'));
+  // ★ 系统临时目录（os.tmpdir()）下的验证脚本不是待办；工作区类比路径（本次运行根下、**不在 os-tmp 里**的一次性目录）的临时物仍落 note。
+  //   不再写真实用户主目录：这个目录与 os-temp 同级，随整根回收，断言失败也不会留在 ~ 下。
+  const workDir = fs.mkdtempSync(path.join(__dshSandbox.root, 'workspace-'));
   const tmpInSystemTemp = path.join(dir, 'scratch.tmp');
   const tmpInWorkspace = path.join(workDir, 'scratch.tmp');
   const restoreWorkspace = isolateWorkspace();
@@ -917,8 +923,8 @@ test('F-B2 反例（真实链路）：本会话写过的 src/temp/x.ts 不进临
 
 test('连跑两次 turn-stopping：欠账数量不增长（真实链路，去重不许失效；工作区临时物对照）', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-goal-contract-twice-'));
-  // ★ 新口径下只有工作区（不在 os.tmpdir() 下）的临时物才会落 note；去重用例改用主目录下的一次性目录当工作区。
-  const workDir = fs.mkdtempSync(path.join(os.homedir(), '.dsh-goal-contract-work2-'));
+  // ★ 新口径下只有工作区（不在 os.tmpdir() 下）的临时物才会落 note；去重用例改用本次运行根下、os-temp 同级的一次性目录当工作区。
+  const workDir = fs.mkdtempSync(path.join(__dshSandbox.root, 'workspace-'));
   const tmp = path.join(workDir, 'scratch.tmp');
   const restoreWorkspace = isolateWorkspace();
   try {

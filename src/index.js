@@ -90,8 +90,8 @@ import {
     MILESTONE_REMINDER_STATE_FILE,
     MILESTONE_REMINDER_TEXT,
     collectPendingMilestoneItems,
+    extractCompletionSentences,
     isMilestoneReminderEligible,
-    matchPendingMilestones,
     milestoneReminderCoolingDown,
     milestoneReminderText,
     normalizeMilestoneReminderState,
@@ -2103,7 +2103,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.7';
+export const PLUGIN_VERSION = '0.5.8';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -13177,7 +13177,7 @@ const rememberAction = (sessionId, execution) => {
                 }
                 // ── ★★ 2026-12-17：里程碑更新提醒 —— 评估本轮**最终回复**（必须 await）────
                 //   ★ 2026-12-19：最终可见回复**只读一次**，同时喂「里程碑更新评估」与「待用户决定分类」，之后统一清理。
-                //   ★ 里程碑：证据只取最终一步用户可见正文（已去 reasoning / 工具 / 注入区域）；命中完成句×未勾项线索后**先判冷却**：
+                //   ★ 里程碑：证据只取最终一步用户可见正文（已去 reasoning / 工具 / 注入区域）；正文含至少一句明确完成句（且未勾项目标可评估）后**先判冷却**：
                 //     仍在冷却（未同时满 24 模型步且 4 turn）⇒ 当场丢弃、不写待发、不保留候选；
                 //     冷却满足 ⇒ 只在内存 milestonePendingHits 记这次命中，等紧接的一个模型步 pre-step 再核资格与开关后注入一次。
                 //   ★ 待用户决定提醒（仅主会话 root；不要求目标 active）：最终回复末尾 500 字命中「向用户要决定」⇒ 记一条待提醒
@@ -13198,9 +13198,8 @@ const rememberAction = (sessionId, execution) => {
                             const reminderContract = await ledger.read(sessionId);
                             const reminderEntries = await ledger.history(sessionId);
                             if (isMilestoneReminderEligible(reminderContract, reminderEntries)) {
-                                const pendingItems = collectPendingMilestoneItems(reminderContract, reminderEntries);
-                                const matches = matchPendingMilestones({ replyText, pending: pendingItems });
-                                if (Array.isArray(matches) && matches.length > 0) {
+                                const completionSentences = extractCompletionSentences(replyText);
+                                if (completionSentences.length > 0) {
                                     const milestoneEntry = milestoneSessionStateOf(sessionId);
                                     const hitTurnRaw = Number(currentTurns.get(sessionId));
                                     const replyTurnRaw = Number(finalReply.turn);

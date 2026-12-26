@@ -1,5 +1,7 @@
 # 里程碑提醒与验收员链路 —— 2026-12-19 复核后新口径（唯一权威）
 
+> ⚠️ **已被 0.5.8 方案 A 取代（仅里程碑更新提醒的触发门槛，旧门槛已废止）**：本文 §1.1 中「共有的必须是实词线索」「匹配只回答哪些未勾项被命中」的按条匹配门槛（`matchPendingMilestones` / `contentCluesOf` / `MILESTONE_GENERIC_CLUES`）已在 0.5.8 被彻底删除；现在只要目标资格满足、最终可见回复含至少一句明确完成句即命中，不再看对应哪一条。现行口径以 [docs/requirements-milestone-reminder-trigger-20261223.md](./requirements-milestone-reminder-trigger-20261223.md) 与中英文 README（[README.md](../README.md) / [README.en.md](../README.en.md)）为准。本文其它仍有效的口径（一次性未过提醒、验收员链路、收尾闸等）继续有效；涉及旧门槛的原文（含各处「现行 / 仍有效」标注）只作历史留档，均随本注失效，不得再作为实现或验收依据。
+
 | 项 | 值 |
 | --- | --- |
 | 文档性质 | requirements / 复核后唯一权威需求口径（中文） |

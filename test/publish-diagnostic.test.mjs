@@ -21,6 +21,10 @@ import path from 'node:path';
 import { resolveGoalContractSessionHandle } from '../src/index.js';
 import { createGoalContractStatePublisher, PUBLISH_ERROR_LOG_NAME, writePublishDiagnostic } from '../src/projection.js';
 import { flushBoundedAppends } from '../src/state-route.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根：诊断文件用的临时状态目录全部落进它的 os-temp，退出时统一整根回收。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/publish-diagnostic.test.mjs' });
 
 /** 一个带 append 的假会话句柄（照着宿主 Session 的真实契约做）。 */
 function fakeSessionHandle() {

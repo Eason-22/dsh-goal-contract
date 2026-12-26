@@ -76,6 +76,11 @@ import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride, S
 // ★★ t4：面板那个渲染函数（载荷里的条目要能被它认出来）+ 确定性分类器（写回之后不再被判越界）。
 import { formatApprovalCard, APPROVAL_CHOICE_ALLOW as CLIENT_APPROVAL_CHOICE_ALLOW } from '../src/client.js';
 import { classifyToolCall, classifyToolCallDetail, normalizeInjectionAudit } from '../src/rules.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根：本文件所有 mkdtemp(os.tmpdir()) 夹具都落进它的 os-temp。
+// 有的用例不删除夹具，有的用例 rmSync 之后异步落盘又把目录建回来；统一守卫在退出时整根回收。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/state-route.test.mjs' });
 
 const CONTRACT = {
   objective: '做目标面板',

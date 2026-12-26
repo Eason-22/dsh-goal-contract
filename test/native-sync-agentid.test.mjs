@@ -29,6 +29,11 @@ import {
   createNativeSyncStore,
   createStateRouteHandler,
 } from '../src/state-route.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/native-sync-agentid.test.mjs' });
 
 test('★ 工具层：包装函数把 agentId 作为参数透传给 nativeSync.sync（键必须在，值可为空）', async () => {
   const calls = [];

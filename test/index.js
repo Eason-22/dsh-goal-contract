@@ -660,6 +660,12 @@ import './sentinel-audit-resilience.test.mjs';
 // ★★★ 2026-12-19 v4 白名单/行为守卫：
 import './injection-v4-whitelist.test.mjs';
 import './injection-v4-behavior.test.mjs';
+
+// ── 2026-12-26 临时落点统一收口（方案 A / AGENTS §15）────────────────────────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · temp-sandbox-guard.test.mjs：test/ 与 scripts/ 临时落点静态守卫 + 代表族/负例/回收失败可见性机器断言。
+import './temp-sandbox-guard.test.mjs';
 const SHIM_SOURCE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
 /**

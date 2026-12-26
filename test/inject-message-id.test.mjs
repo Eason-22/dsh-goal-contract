@@ -16,6 +16,11 @@ import {
     captureAdjudicatedIn,
     createCaptureReminderStore,
 } from '../src/index.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/inject-message-id.test.mjs' });
 // ★★★ t31：这份用例里有「老通道（捕获提醒）注入」的端到端场景；
 //   ★★ t34/t35：老判定（legacy）已下架 ⇒ **不再切模式**（捕获提醒按 v5 的口径**不注入**，
 //   静默落 note + 按线索召回 —— 这份用例验的就是「一条都不许有」）。

@@ -1,26 +1,21 @@
 /**
  * 里程碑更新提醒（`milestone-reminder`）—— **纯函数模块**（零 IO、确定性、坏输入不抛错）。
  *
- * ★ 口径（2026-12-19 复核方案 §4.1 / §4.2 / §4.4）：
- *   · 证据只取助手给用户看的**最终回复正文**里的明确完成句；
- *   · 必须与当前**仍未勾选**的里程碑 / 验收条目有共有**实词**线索（泛词不算）；
+ * ★ 口径（0.5.8 方案 A）：
+ *   · 证据只取助手给用户看的**最终回复正文**里是否存在至少一句明确完成句；
+ *   · 不做任何条目对应、不要求与未勾项标题 / 验收原文共享实词、不计分；
  *   · 只提醒 active 且存在未勾项的目标；已勾 / 已豁免 / 已结案 / 非 active 一律不提；
- *   · 双冷却：距上次实际注入至少 24 个模型步 AND 至少 4 个 turn（冷却只延后，不丢弃）；
+ *   · 双冷却：距上次实际注入至少 24 个模型步 AND 至少 4 个 turn；冷却中命中当场丢弃；
  *   · 文案是软提醒（文案 B），由模型自己判断是否去查清单并提交验收；不点名任何条目；
  *   · 不自动勾选、不阻断、不写任何状态（落盘与接线在 src/index.js）。
  *
- * ★ 依赖：只 import ./rules.js 的线索纯函数 / 契约纯函数与 ./ledger.js 的归约纯函数；
+ * ★ 依赖：只 import ./rules.js 的契约纯函数与 ./ledger.js 的归约纯函数；
  *   rules.js **不** import 本模块（不成环）；本模块不 import index.js。
  *
  * @module dsh-goal-contract/milestone-reminder
  */
 
-import {
-    contractMilestones,
-    latinWordsOf,
-    stripCueStopWords,
-    topicWordsOf,
-} from './rules.js';
+import { contractMilestones } from './rules.js';
 import {
     completionRequestOf,
     reduceAcceptanceState,
@@ -36,7 +31,7 @@ export const MILESTONE_REMINDER_MIN_STEPS = 24;
 export const MILESTONE_REMINDER_MIN_TURNS = 4;
 /** 状态文件名（落在 <stateDir> 下）。 */
 export const MILESTONE_REMINDER_STATE_FILE = 'milestone-reminder.json';
-/** 状态文件版本（v2：新增落盘的待发标记 / 未过提醒 / 未过事件水位；v1 可读）。 */
+/** 状态文件版本（v2：未过提醒 / 未过事件水位；v1 可读）。 */
 export const MILESTONE_REMINDER_STATE_VERSION = 2;
 /** 文案抬头。 */
 export const MILESTONE_REMINDER_HEADLINE = '【里程碑更新提醒】';
@@ -47,7 +42,7 @@ export const MILESTONE_REMINDER_TEXT = `${MILESTONE_REMINDER_HEADLINE}检测到�
 /** 里程碑未过提醒文案（逐字：新出现验收被拒或验收员未评审之后的下一个模型步注入一次）。 */
 export const MILESTONE_FAILED_REMINDER_TEXT = `${MILESTONE_FAILED_REMINDER_HEADLINE}你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。`;
 
-/** 句级「明确完成句」的中文正向完成表达（子串命中，按此表唯一口径；不得只靠再加泛词放宽）。 */
+/** 句级「明确完成句」的中文正向完成表达（子串命中，按此表唯一口径）。 */
 export const MILESTONE_COMPLETION_MARKERS = Object.freeze([
     '已完成', '做完了', '完成了', '已交付', '交付完成',
     '已修复', '修复完成', '修好了', '已改完', '改完了',
@@ -123,26 +118,6 @@ const MILESTONE_QUESTION_MARKERS = Object.freeze([
     '怎么', '如何', '何时', '几时', '哪些', '哪个', '哪条', '哪一项', '哪项', '谁能',
     '会不会', '能不能', '可不可以',
 ]);
-
-/** 泛词黑名单：只凭这些词重合不算「共有实词线索」。同时用于从线索里剔除（英文不区分大小写）。 */
-export const MILESTONE_GENERIC_CLUES = Object.freeze([
-    '完成', '已完成', '做完', '做了', '测试', '通过', '已通过', '验证', '审查', '检查',
-    '修复', '修好', '实现', '合并', '发布', '上线', '交付', '全绿', '成功', '发版',
-    '绿灯', '正常', '没问题', '确认', '已经', '全部', '所有', '可以', 'ok', 'pass',
-    'passed', 'done', 'green', 'test', 'tests', 'passing', 'passes', 'all', 'finished',
-    'completed', 'complete', 'ready', 'checks', 'check', 'verified', 'validated', 'validation',
-    'acceptance', 'implemented', 'fixed', 'resolved', 'merged', 'released', 'shipped',
-    'deployed', 'delivered', 'landed', 'tested', 'success', 'successful',
-]);
-
-/** 中文二元线索里要丢弃的虚字（命中任一即丢弃那个 2 字串）。 */
-const CJK_FUNCTION_CHARS = '的了着过和与及或把被就让给向对从于为而之其这那哪吗呢吧啊也都很还再又已未没不';
-
-const GENERIC_SET = new Set(MILESTONE_GENERIC_CLUES.map((one) => String(one).toLowerCase()));
-/** 泛词按长度降序排，替换时优先抹掉更长的（「已完成」先于「完成」）。 */
-const GENERIC_BY_LENGTH = [...MILESTONE_GENERIC_CLUES]
-    .map((one) => String(one))
-    .sort((a, b) => b.length - a.length);
 
 function escapeRegExp(text) {
     return String(text).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -253,70 +228,6 @@ export function extractCompletionSentences(replyText) {
 }
 
 /**
- * 句子 / 标题 → 共有实词线索数组（去重、保持首次出现顺序）。
- *
- * 算法（唯一一套）：
- *   ① 去掉仓内停用词（时间词 / 虚词）；
- *   ② 抹掉泛词黑名单（英文不区分大小写）；
- *   ③ 候选 = 话题词（不在泛词表）+ 拉丁 / 数字标识符（小写、≥2、不在泛词表）
- *      + 中文二元滑窗（连续汉字长度 ≥2；丢弃含虚字的、丢弃泛词）；
- *   ④ 仅保留码点长度 ≥2 的线索。
- *
- * @param {any} text 原文。
- * @returns {string[]}
- */
-export function contentCluesOf(text) {
-    try {
-        const source = String(text ?? '');
-        if (source.trim() === '') return [];
-        const stripped0 = stripCueStopWords(source);
-        // ② 抹掉泛词 → body（中文二元线索只从 body 里取）。
-        let body = stripped0;
-        for (const word of GENERIC_BY_LENGTH) {
-            if (word === '') continue;
-            body = body.replace(new RegExp(escapeRegExp(word), 'gi'), ' ');
-        }
-        const out = [];
-        const seen = new Set();
-        const push = (value) => {
-            const clue = String(value ?? '').trim();
-            if (clue === '') return;
-            if (Array.from(clue).length < 2) return;
-            if (seen.has(clue)) return;
-            seen.add(clue);
-            out.push(clue);
-        };
-        // 话题词。
-        for (const word of topicWordsOf(stripped0)) {
-            if (GENERIC_SET.has(String(word).toLowerCase())) continue;
-            push(word);
-        }
-        // 拉丁 / 数字标识符（小写化；从去停用词后的文本取，英文停用词不参与线索）。
-        for (const word of latinWordsOf(stripped0)) {
-            const lower = String(word).toLowerCase();
-            if (Array.from(lower).length < 2) continue;
-            if (GENERIC_SET.has(lower)) continue;
-            push(lower);
-        }
-        // 中文二元线索：每一段连续汉字（长度 ≥ 2）取相邻 2 字滑窗。
-        for (const run of body.match(/[\u4e00-\u9fff]{2,}/gu) ?? []) {
-            const chars = Array.from(run);
-            for (let i = 0; i + 1 < chars.length; i += 1) {
-                const bigram = chars[i] + chars[i + 1];
-                if (Array.from(bigram).length < 2) continue;
-                if ([...bigram].some((ch) => CJK_FUNCTION_CHARS.includes(ch))) continue;
-                if (GENERIC_SET.has(bigram)) continue;
-                push(bigram);
-            }
-        }
-        return out;
-    } catch {
-        // degrade: 坏输入降级为空结果，不抛错
-        return [];
-    }
-}
-
-/**
  * 从契约 + 账本归约出当前仍未勾的里程碑 / 验收条目（待提醒目标）。
  *
  * @param {any} contract 契约。
@@ -396,58 +307,6 @@ export function isMilestoneReminderEligible(contract, entries) {
 }
 
 /**
- * 句级匹配：对每个明确完成句与每个 pending 条目做共有实词线索匹配。
- * 只回答「哪些未勾项被命中」：按 pending 原顺序返回全部命中项（每项附 best sentence / sharedClues），
- * 不按分数排序、不截断（文案 B 不点名，命中条数只用于审计理由）；无命中 → []。
- *
- * @param {{replyText?: any, pending?: any[]}} [input]
- * @returns {Array<{key:string,kind:string,milestoneId:string,acceptanceId:string,title:string,sentence:string,sharedClues:string[]}>}
- */
-export function matchPendingMilestones({ replyText, pending } = {}) {
-    try {
-        const items = Array.isArray(pending) ? pending : [];
-        if (items.length === 0) return [];
-        const sentences = extractCompletionSentences(replyText);
-        if (sentences.length === 0) return [];
-        const out = [];
-        items.forEach((item) => {
-            if (!item || typeof item !== 'object' || Array.isArray(item)) return;
-            const key = String(item.key ?? '').trim();
-            if (key === '') return;
-            const titleClues = new Set(contentCluesOf(item.title));
-            if (titleClues.size === 0) return;
-            let best = null;
-            sentences.forEach((sentence, sentenceIndex) => {
-                const sentenceClues = contentCluesOf(sentence);
-                const shared = sentenceClues.filter((clue) => titleClues.has(clue));
-                if (shared.length === 0) return;
-                const longest = shared.reduce((max, clue) => Math.max(max, Array.from(clue).length), 0);
-                const better = best === null
-                    || shared.length > best.shared.length
-                    || (shared.length === best.shared.length && longest > best.longest)
-                    || (shared.length === best.shared.length && longest === best.longest && sentenceIndex < best.sentenceIndex);
-                if (!better) return;
-                best = { sentence, sentenceIndex, shared, longest };
-            });
-            if (best === null) return;
-            out.push({
-                key: String(item.key),
-                kind: String(item.kind ?? ''),
-                milestoneId: String(item.milestoneId ?? ''),
-                acceptanceId: String(item.acceptanceId ?? ''),
-                title: String(item.title ?? ''),
-                sentence: best.sentence,
-                sharedClues: best.shared,
-            });
-        });
-        return out;
-    } catch {
-        // degrade: 坏输入降级为空结果，不抛错
-        return [];
-    }
-}
-
-/**
  * 双冷却判定。lastInjectedStep <= 0 或 lastInjectedTurn <= 0 ⇒ 从未注入过 ⇒ false（不冷却）。
  * 否则：当前未冷却 ⇔ (currentStep - lastInjectedStep >= 24) AND (currentTurn - lastInjectedTurn >= 4)。
  * 返回 true = 仍在冷却 / 应挡下。
@@ -474,15 +333,15 @@ export function milestoneReminderCoolingDown({ currentStep, currentTurn, lastInj
 }
 
 /**
- * 生成注入文案（文案 B，逐字，唯一一份）；无命中 → ''。不点名条目、不拼 milestoneId。
+ * 生成注入文案（文案 B，逐字，唯一一份）；未勾项数组为空 / 非法 → ''。不点名条目、不拼 milestoneId。
  *
- * @param {any} matches 命中条目数组。
+ * @param {any} pendingItems 未勾项数组（只判是否存在有效项；文案不逐项拼接）。
  * @returns {string}
  */
-export function milestoneReminderText(matches) {
+export function milestoneReminderText(pendingItems) {
     try {
-        const has = Array.isArray(matches)
-            && matches.some((one) => one && typeof one === 'object' && !Array.isArray(one)
+        const has = Array.isArray(pendingItems)
+            && pendingItems.some((one) => one && typeof one === 'object' && !Array.isArray(one)
                 && String(one.key ?? '').trim() !== '');
         return has ? MILESTONE_REMINDER_TEXT : '';
     } catch {
