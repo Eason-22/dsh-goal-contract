@@ -36,6 +36,9 @@ const BANNED_WORDS = Object.freeze([
  *     · 登记文件里出现未登记给它的词（例如 tools.js 里写 agent_teams）照旧红；
  *     · 登记表本身封闭核对：文件必须存在于 src/、词必须在 BANNED_WORDS 内且真的出现在该文件、
  *       理由 ≥8 字、证据行必须是 `src/<文件>.js:<行号> …` 且行号不越界（失效豁免当场红，不许静默放行）。
+ *     · ★ t8（复审 F1）：证据行光「行号在范围内」不算数 —— 必须回到 src 原文，该行号上的那一行
+ *       仍包含**该文件登记过的**至少一个豁免词（逐词精确大小写 includes，不折叠空格/大小写），
+ *       且证据摘录本身也带着某个登记词；行号漂移或原文不再含词 ⇒ 校验报错（见下方反证用例）。
  *   ★ 扫描读数（文件数 / 格数 / 放行格数 / 违规数）全部由扫描现算，不写死。
  *
  *   豁免文件 × 词清单（4 个文件）：
@@ -61,9 +64,9 @@ const ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
         reason: '工具层只读任务联动：goal_milestone(list) 任务联动块 / bindingGuidance / schema 描述按契约点名 AgentTeams、coverageOf 与 .agent-teams 证据路径（契约 §4.5/§5.3）',
         evidence: Object.freeze([
             'src/tools.js:4466 description: \'coverageOf 绑定引导…把里程碑 id（如 "m2"）、验收键（如 "m1/a1"）或精确标题写进 AgentTeams 任务的 coverageOf。\'',
-            'src/tools.js:4844 const header = `任务联动（AgentTeams，团队 ${teamId}；只读，不会自动勾选；验收仍走既有判据）：`;',
-            'src/tools.js:4913 description: \'只读任务联动（AgentTeams coverageOf 绑定）：ready/pending/blocked 与证据线索…\'',
-            'src/tools.js:6109 // ★★★ 2026-12-26（B+C）：**只读任务联动回调**（由 index.js 注入：读契约 + 账本 + `<workspace>/.agent-teams`',
+            'src/tools.js:4929 const header = `任务联动（AgentTeams，团队 ${teamId}；只读，不会自动勾选；验收仍走既有判据）：`;',
+            'src/tools.js:4998 description: \'只读任务联动（AgentTeams coverageOf 绑定）：ready/pending/blocked 与证据线索…\'',
+            'src/tools.js:6194 // ★★★ 2026-12-26（B+C）：**只读任务联动回调**（由 index.js 注入：读契约 + 账本 + `<workspace>/.agent-teams`',
         ]),
     }),
     'src/milestone-reminder.js': Object.freeze({
@@ -86,11 +89,12 @@ const ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
  * 校验豁免登记表本身（封闭核对；不改任何源码）。
  *
  * @param {Map<string, string>} sourcesByName 文件名 → 源码全文。
+ * @param {typeof ECOSYSTEM_WORD_EXEMPTIONS} [registry] 登记表（默认就是正本；反证用例可传入内存变异体，不改正本）。
  * @returns {string[]} 问题清单（空 = 登记表干净）。
  */
-function validateEcosystemExemptions(sourcesByName) {
+function validateEcosystemExemptions(sourcesByName, registry = ECOSYSTEM_WORD_EXEMPTIONS) {
     const problems = [];
-    for (const [file, entry] of Object.entries(ECOSYSTEM_WORD_EXEMPTIONS)) {
+    for (const [file, entry] of Object.entries(registry)) {
         const name = file.startsWith('src/') ? file.slice(4) : '';
         const text = sourcesByName.get(name);
         if (!text) {
@@ -110,7 +114,9 @@ function validateEcosystemExemptions(sourcesByName) {
         if (typeof entry.reason !== 'string' || entry.reason.trim().length < 8) {
             problems.push(`${file} 没写清豁免理由（≥8 字）`);
         }
-        const total = text.split('\n').length;
+        const sourceLines = text.split('\n');
+        const total = sourceLines.length;
+        const registeredWords = Array.isArray(entry.words) ? entry.words : [];
         if (!Array.isArray(entry.evidence) || entry.evidence.length === 0) {
             problems.push(`${file} 没登记证据行（src/<文件>.js:<行号> 原文摘录）`);
         } else {
@@ -122,7 +128,24 @@ function validateEcosystemExemptions(sourcesByName) {
                 }
                 if (`src/${m[1]}` !== file) problems.push(`${file} 的证据行指向了别的文件：${JSON.stringify(line)}`);
                 const no = Number(m[2]);
-                if (no < 1 || no > total) problems.push(`${file} 的证据行号越界（该文件 ${total} 行）：${JSON.stringify(line)}`);
+                if (no < 1 || no > total) {
+                    problems.push(`${file} 的证据行号越界（该文件 ${total} 行）：${JSON.stringify(line)}`);
+                    continue;
+                }
+                // ★ t8（复审 F1）：回到登记行号的原文核对（只读；不改源码）。
+                //   口径：该行原文必须包含**该文件登记的**至少一个豁免词 —— 逐词精确大小写 includes，
+                //   不折叠大小写/空格（登记词本身不含空白），避免把别的词或普通文字当作豁免依据。
+                const actualLine = sourceLines[no - 1] ?? '';
+                const excerpt = line.slice(m[0].length);
+                if (!registeredWords.some((word) => actualLine.includes(word))) {
+                    problems.push(
+                        `${file} 的证据行原文不含任何登记豁免词（行号可能已漂移，或该行已不再提及豁免词；`
+                        + `登记词：${JSON.stringify(registeredWords)}）：${JSON.stringify(line)}`,
+                    );
+                } else if (!registeredWords.some((word) => excerpt.includes(word))) {
+                    // 证据摘录本身也必须带着某个登记词（不能只写个行号、摘录里却把词丢了）。
+                    problems.push(`${file} 的证据摘录里不含任何登记豁免词：${JSON.stringify(line)}`);
+                }
             }
         }
     }
@@ -495,6 +518,74 @@ test('★ 通用性反证：C 的生态词豁免是窄的 —— 非集成文件
     ]));
     assert.ok(staleProblems.length >= 4, '★ 每个登记文件的豁免词都不再出现时必须逐文件报问题（失效豁免要删）');
     assert.ok(staleProblems.some((line) => line.includes('src/task-readiness.js')), '★ 问题必须点名失效的登记文件');
+});
+
+test('★ 通用性反证（t8/F1）：证据行号漂移或原文不再含登记豁免词 ⇒ validateEcosystemExemptions 必须报错', () => {
+    const sourcesByName = new Map(readSources().map(({ name, text }) => [name, text]));
+    // 正例：当前真实源码 + 当前登记表 ⇒ 必须干净（否则主守卫也会红）。
+    assert.deepEqual(validateEcosystemExemptions(sourcesByName), [], '★ 正例：登记表与真实源码对齐时校验必须无问题');
+
+    const toolsEntry = ECOSYSTEM_WORD_EXEMPTIONS['src/tools.js'];
+    const toolsText = sourcesByName.get('tools.js');
+    const toolsLines = toolsText.split('\n');
+    const toolsWords = toolsEntry.words;
+    const firstEvidence = toolsEntry.evidence[0];
+    const firstNo = Number(firstEvidence.match(/^src\/tools\.js:(\d+)\s/u)[1]);
+    assert.ok(toolsWords.some((word) => (toolsLines[firstNo - 1] ?? '').includes(word)),
+        '★ 正例前提：tools.js 第一条证据登记的行号，其原文确实含登记豁免词');
+
+    // 反证 ①（行号漂移）：只改登记行号 —— 把它指到 tools.js 里一条不含任何登记豁免词的普通行（摘录原样保留）。
+    const cleanLineNo = toolsLines.findIndex((one) => !toolsWords.some((word) => one.includes(word))) + 1;
+    assert.ok(cleanLineNo >= 1 && cleanLineNo !== firstNo, '★ 要能在 tools.js 里找到另一条不含任何登记豁免词的行来做反证');
+    const driftedEntry = {
+        ...toolsEntry,
+        evidence: [
+            firstEvidence.replace(/^src\/tools\.js:(\d+)/u, `src/tools.js:${cleanLineNo}`),
+            ...toolsEntry.evidence.slice(1),
+        ],
+    };
+    const driftProblems = validateEcosystemExemptions(sourcesByName, {
+        ...ECOSYSTEM_WORD_EXEMPTIONS,
+        'src/tools.js': driftedEntry,
+    });
+    assert.equal(driftProblems.length, 1,
+        `★ 行号漂到不含登记词的第 ${cleanLineNo} 行后必须且只该报 1 条问题（实际：${JSON.stringify(driftProblems)}）`);
+    assert.ok(driftProblems[0].includes('src/tools.js') && driftProblems[0].includes('证据行原文不含任何登记豁免词'),
+        `★ 行号漂移的问题必须点名 tools.js 且说明原文不含登记词（实际：${driftProblems[0]}）`);
+
+    // 反证 ②（词换错）：把 tools.js 的登记词换成同一批里仅剩带连字符的 agent-teams（原文别处仍有它 ⇒ 文件级检查过），
+    //   但前几条证据所在行写的是 AgentTeams / AgentTeam ⇒ 证据行核对必须逐条报错（大小写不折叠）。
+    const wrongWordEntry = { ...toolsEntry, words: Object.freeze(['agent-teams']) };
+    const wrongWordProblems = validateEcosystemExemptions(sourcesByName, {
+        ...ECOSYSTEM_WORD_EXEMPTIONS,
+        'src/tools.js': wrongWordEntry,
+    });
+    const expectedWrongWordCount = toolsEntry.evidence.filter((line) => {
+        const mm = line.match(/^src\/tools\.js:(\d+)\s/u);
+        return mm && !(toolsLines[Number(mm[1]) - 1] ?? '').includes('agent-teams');
+    }).length;
+    assert.ok(expectedWrongWordCount >= 1, '★ 反证前提：tools.js 至少有 1 条证据行只写了不含 agent-teams 的登记词');
+    assert.equal(wrongWordProblems.length, expectedWrongWordCount,
+        `★ 登记词换成 agent-teams 后，每条原文不含该词的证据都要报错（预期 ${expectedWrongWordCount}，实际：${JSON.stringify(wrongWordProblems)}）`);
+    assert.ok(wrongWordProblems.every((one) => one.includes('src/tools.js') && one.includes('证据行原文不含任何登记豁免词')),
+        `★ 词换错的问题必须全部点名 tools.js 证据行原文不含登记豁免词（实际：${JSON.stringify(wrongWordProblems)}）`);
+
+    // 反证 ③（原文改写）：登记表不动，把真实源码副本里第一条证据所在行改成不含豁免词的普通注释 ⇒ 默认登记表校验必须红。
+    const mutatedLines = [...toolsLines];
+    mutatedLines[firstNo - 1] = '// 变异：这一行已被改写，不再提及任何登记豁免词';
+    const mutatedSources = new Map(sourcesByName);
+    mutatedSources.set('tools.js', mutatedLines.join('\n'));
+    const rewrittenProblems = validateEcosystemExemptions(mutatedSources);
+    assert.equal(rewrittenProblems.length, 1,
+        `★ 原文不再含登记词后必须且只该报 1 条问题（实际：${JSON.stringify(rewrittenProblems)}）`);
+    assert.ok(rewrittenProblems[0].includes('src/tools.js') && rewrittenProblems[0].includes('证据行原文不含任何登记豁免词'),
+        `★ 原文改写后的问题必须点名 tools.js 证据行（实际：${rewrittenProblems[0]}）`);
+    console.log(
+        `  ✔ t8/F1 反证读数：正例问题 ${validateEcosystemExemptions(sourcesByName).length} 条；`
+        + `行号漂移（${firstNo}→${cleanLineNo}）${driftProblems.length} 条；`
+        + `词换错（tools.js→只认 agent-teams）${wrongWordProblems.length}/${expectedWrongWordCount} 条；`
+        + `原文改写后 ${rewrittenProblems.length} 条`,
+    );
 });
 
 test('★ 通用性：包依赖里不许有别的插件（只能有官方基础库）', () => {
