@@ -467,13 +467,13 @@ computeTaskReadiness({ contract, entries, teamRead = null, now = Date.now() } = 
 
 4. **`buildMilestoneProgressLine({ contract, entries, taskReadiness = null } = {})` → `{ text, fingerprint, pendingCount, readyCount }`**
    - 不 eligible → `{ text:'', fingerprint:'', pendingCount:0, readyCount:0 }`。
-   - `pendingItems = collectPendingMilestoneItems`，`pendingCount = pendingItems.length`；`readyCount` = `taskReadiness.items` 中 `state==='ready'` 且 `targetKey` 属于当前未处理目标（`pendingItems` 的 key，或契约里未 done 的里程碑 id；简单起见可只数 `state==='ready'` 且 `targetKey` 非空的项，由 computeTaskReadiness 保证范围）的数量。
+   - `pendingItems = collectPendingMilestoneItems`，`pendingCount = pendingItems.length`；`readyCount` = `taskReadiness.items` 中 `state==='ready'`、`targetKey` 为非空字符串、且 `targetKey` **属于 `pendingItems` 的 key 集合**（即该 ready 项本身就是未勾项：验收叶子 `m1/a1`，或无子项的里程碑 `m2`）的项数；同一 key 去重只计一次。**父里程碑节点 ready 不计入 `readyCount`**：带未勾验收子项的父节点（如 `m1`）不在 `pendingItems` 里，既不计入 `已达标·待确认 R 项`，也不会把任何未勾子验收标成就绪、不会在「下一项」上带 `（已达标·待确认）`；但 planner 的 `readyKeys` / `readyPending` / readiness 提醒（提醒一次，任务签名变化再提醒）与 `fingerprint` 仍按 §3.3 / §5.2.3.3 / §5.2.3.6 含父节点（父节点就绪 / 任务签名变化仍算状态变化，可触发进度行）。坏 / 过期 readiness 中不在 `pendingItems` 里的 ready 项同样不计；空 `targetKey` / 非 ready 不计。>80 码点病态 key 的已知边界见本节末 t5-F4。
    - `fingerprint = milestoneProgressFingerprint(...)`；`text` 必须单行、以 `MILESTONE_PROGRESS_LINE_HEADLINE` 开头、含 `未勾 ${pendingCount} 项`；`readyCount > 0` 时含 `已达标·待确认 ${readyCount} 项`；含 `下一项：${key}`（优先第一个未就绪的 pending 项，否则第一个 pending 项；可附截短标题 ≤24 码点；就绪的下一项可标 `（已达标·待确认）` 若放得下）；可附尾提示 `｜goal_milestone(action:"list") 看证据`。超 120 码点时先缩短/去掉标题，再去掉尾提示，保留抬头、计数、就绪计数与下一项 key；最终 `Array.from(text).length <= 120`。不抛错。
    - 文案示例（仅示例，实现可微调连接符，但必含项与上限是硬约束）：`【目标进度】未勾 4 项｜已达标·待确认 1 项｜下一项：m2 实现｜goal_milestone(action:"list") 看证据`
 
 5. **`buildMilestoneStaleReminder({ pendingItems = [], readyKeys = [], staleSteps = MILESTONE_STALE_MIN_STEPS, maxItems = MILESTONE_STALE_REMINDER_MAX_ITEMS } = {})` → string**
    - 有效 pending 项（key 非空）为空 → `''`。`maxItems` 夹在 `1..10`；每项标题截到 40 码点；总长 ≤800 码点（超出时减少列出条数并注明其余用 list 查看）。
-   - 文本以 `MILESTONE_STALE_REMINDER_HEADLINE` 开头，说明已连续 `staleSteps` 个模型步没有验收更新且仍有未勾项，提示用 `goal_milestone(action:"list")` 对照清单、能交的按既有判据提交 `goal_milestone(action:"accept", …)`、做不了的如实告知；列出未勾清单（`· ${key} ${短标题}`；`readyKeys` 内的项标 ` [已达标·待确认]`，仅此标记可用达标标签）；超过 maxItems 时追加 `…其余 ${n} 项用 goal_milestone(action:"list") 查看。`。不出现「已自动记为完成」等虚假已勾措辞，不调工具、不写账本。
+   - 文本以 `MILESTONE_STALE_REMINDER_HEADLINE` 开头，说明已连续 `staleSteps` 个模型步没有验收更新且仍有未勾项，提示用 `goal_milestone(action:"list")` 对照清单、能交的按既有判据提交 `goal_milestone(action:"accept", …)`、做不了的如实告知；列出未勾清单（`· ${key} ${短标题}`；`readyKeys` 内的项标 ` [已达标·待确认]`，仅此标记可用达标标签）；超过 maxItems 时追加 `…其余 ${n} 项用 goal_milestone(action:"list") 查看。`。不出现「已自动记为完成」等虚假已勾措辞，不调工具、不写账本。ready 标记与清单 key 的规范化差异见本节末 t5-F3。
 
 6. **`planMilestoneReminderStep({ entry, contract, ledgerEntries, taskReadiness = null, currentStep = 0, currentTurn = 0, allowProgress = true, now = Date.now() } = {})` → `Plan`**
    - 输入 `entry` 为某会话的 v3 状态项（坏/缺 → 默认值）；`ledgerEntries` 为账本条目数组；`taskReadiness` 可空/坏（当作无就绪）。不修改任何入参。
@@ -522,6 +522,10 @@ computeTaskReadiness({ contract, entries, teamRead = null, now = Date.now() } = 
    - `type === 'readiness'`：从 `readyPending` 删除 `action.keys` 中的 key；把 `action.notified`（有效 `{key, taskIds}`）写入/更新到 `readyNotified`（`at: now`）；若 `injected === true` 置 `lastInjectedStep = currentStep`、`lastInjectedTurn = currentTurn`、`lastInjectedAt = now`；`suppressed` 时也执行移除/写 notified（该事件不再重试），但**不更新** `lastInjected*`；`injected === false && suppressed === false` → 不改任何字段（事件留在 `readyPending` 下次重试）。
    - `type === 'stale'`：若 `injected || suppressed` 置 `lastStaleAttemptStep = currentStep`；若 `injected` 同时更新 `lastInjected*`；`suppressed` 不更新 `lastInjected*`；两者皆 false 不改。
    - `type === 'progress'`：若 `injected || suppressed` 置 `lastProgressFingerprint = String(action.fingerprint ?? '')`（≤128）、`lastProgressTurn = currentTurn`、`lastProgressAt = now`；`suppressed` 同样记（只抑制当前指纹，避免关开关后每步重复审计）；**永不**改 `lastInjected*`；两者皆 false 不改。
+
+> **已知低危边界（t5 审计 F3 / F4；只登记，本轮不修行为；正常 key 不受影响）**
+> - **F3（low，stale 的 ready 标记与清单 key 的规范化不一致）**：`buildMilestoneStaleReminder` 判断未勾项是否 ready，用 `raw.key.trim()` 与 `readyKeys`（trim 后）比对；而清单行显示的 key 经 `singleLine` 折叠内部空白 / 换行为单个空格。正常 key（不含内部空白或换行）两种形态一致，不受影响。含内部空白或换行的病态 key 两种形态不同：`readyKeys` 若取折叠后的展示形态（或与 pending 原始 key 的空白形态不一致），该项就不会命中 ` [已达标·待确认]` 标记（同源原始 key 仍可命中，只是展示键与比对键不一致）。不修行为，仅登记。
+> - **F4（info，>80 码点病态 key 不计 `readyCount`）**：`currentReadyTargets` 把 ready key 截到 `MILESTONE_STATE_TRACK_KEY_MAX = 80` 码点（`fingerprint` 用截断后的 key），而 `pendingItems` 的 key 不截；因此超过 80 码点的病态 key 因两 key 不相等，其 ready 项不计入 `buildMilestoneProgressLine` 的 `readyCount`，也不会带「下一项」的就绪标记。≤80 码点的正常 key 两侧等价，不受影响。不修行为，仅登记。
 
 #### 5.2.4 状态文件 v3（`normalizeMilestoneReminderState(raw)` 输出形状）
 

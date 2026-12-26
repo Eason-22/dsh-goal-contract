@@ -19,6 +19,10 @@
  *   · 父里程碑节点口径（唯一口径）：进度行 readyCount / 下一项就绪标记只数本身就是未勾项（collectPendingMilestoneItems）的 ready 项，
  *     带未勾子项的父里程碑节点 m1 不计入、不把子验收标成 ready；指纹仍含所有有效 ready 项；planner 就绪集 / 提醒仍含父节点
  *     （父节点就绪只代表该节点自身，不代表未勾子验收达标；提醒正文由 index 用 buildTaskReadinessNotice 生成，不得说整个里程碑完成）；
+ *   · 已知低危边界（t5 审计 F3 / F4，只登记不修，正常 key 不受影响；详见 docs/requirements-reminder-bc-20261226.md §5.2.3 末）：
+ *     F3 stale 的 [已达标·待确认] 标记按 raw.key.trim() 比对 readyKeys，而清单行 key 经 singleLine 折叠内部空白 / 换行——
+ *        含内部空白或换行的病态 key 在 readyKeys 取折叠后的展示形态（或两侧空白形态不一致）时不命中标记；
+ *     F4 ready key 在 currentReadyTargets 截到 80 码点而 pendingItems 的 key 不截——>80 码点的病态 key 不计入进度行 readyCount；
  *   · 无 IO：纯模块不 import fs / node:fs / 其它模块（仅 rules.js 与 ledger.js）。
  *
  * 注意：本文件只用字符串拼接写旧设计名字，避免自己命中「旧符号全仓 0 残留」扫描。
@@ -1173,7 +1177,7 @@ test('buildMilestoneProgressLine：有就绪目标 → 含「已达标·待确�
     assert.ok(codepointLength(allLine.text) <= 120);
     assert.equal(allLine.text.includes('已完成'), false);
 
-    // 就绪项不在未勾集合里（坏 / 过期 readiness）仍按 ready 项计数（由 computeTaskReadiness 保证范围）；空 key / 非 ready 不计。
+    // 只数「本身就是未勾项」（targetKey 在 pendingItems 的 key 集合里）的 ready 项：不在未勾集合里的 ready 项（父里程碑节点 m1、坏 / 过期 readiness 的其它 key）不计入 readyCount；空 key / 非 ready 不计。父节点口径见下方「父里程碑节点口径」用例。
     const noisy = readinessOf([
         readyItem('m2', ['t2']),
         { state: 'ready', targetKey: '', tasks: [] },
