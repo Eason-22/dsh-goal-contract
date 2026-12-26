@@ -258,8 +258,12 @@ test('★★★ 2026-12-26（B+C）回退路径：list 带 taskReadiness（ready
     const lines = text.split('\n');
     const header = '任务联动（AgentTeams，团队 team-abc；只读，不会自动勾选；验收仍走既有判据）：';
     assert.ok(lines.includes(header), '首行逐字 = 契约模板');
-    const readyLine = `- [${TASK_READINESS_LABEL}] m1/a1 甲一 — 任务 t2、t4 已通过；证据线索：.agent-teams/team-abc/team.json → tasks[id=t2]、tasks[id=t4]…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：${ready.nextStep}`;
+    // F4（t21）：ready 行紧凑形态 = 标签 + targetKey/标题 + 通过任务 + 关键证据线索（路径 → pointers）+ 完整 nextStep，
+    // 整行 ≤300 码点（常规内容放得下完整 nextStep，无需压缩后缀）。
+    const readyLine = `- [${TASK_READINESS_LABEL}] m1/a1 甲一 — 任务 t2、t4 已通过；证据线索：.agent-teams/team-abc/team.json → tasks[id=t2]、tasks[id=t4]；下一步：${ready.nextStep}`;
     assert.ok(lines.includes(readyLine), `ready 行必须逐字给出标签 + 标题 + 通过任务 + 证据线索 + 可照抄 nextStep（实际：\n${text}）`);
+    assert.ok(Array.from(readyLine).length <= 300, `ready 整行 ≤300 码点（实际 ${Array.from(readyLine).length}）`);
+    assert.equal(readyLine.endsWith(`下一步：${ready.nextStep}`), true, '常规长度：完整可照抄 nextStep 逐字保留');
     assert.ok(lines.includes('- [待完成] m2 里程碑二 — 任务 t5 in_progress；尚未达标。'), 'pending 行逐字 = 契约模板');
     assert.ok(lines.includes('- [被阻止] m3 里程碑三 — 任务 t8 completed / verdict=needs_revision；被阻止，未通过前不会达标。'), 'blocked（verdict 非 pass）行逐字 = 契约模板');
     assert.ok(lines.includes('- [被阻止] m4 里程碑四 — 任务 t9 failed / verdict=空；被阻止，未通过前不会达标。'), 'blocked（failed，verdict 空）行逐字 = 契约模板');
@@ -397,8 +401,9 @@ test('★★★ 2026-12-26（B+C）：注入 taskReadinessOf 优先（异步、�
     assert.deepEqual(listed.taskReadiness.readyKeys, ['m2']);
     const text = renderMilestone(env.milestone, { action: 'list', status: 'all' }, listed);
     assert.ok(text.includes('任务联动（AgentTeams，团队 inj-team；只读，不会自动勾选；验收仍走既有判据）：'));
-    assert.ok(text.includes(`- [${TASK_READINESS_LABEL}] m2 里程碑二 — 任务 t10 已通过；证据线索：.agent-teams/inj-team/team.json → tasks[id=t10]…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：${injected.items[0].nextStep}`),
-        `注入的 ready 项必须渲染标签 + 证据线索 + 下一步：\n${text}`);
+    const injectedLine = `- [${TASK_READINESS_LABEL}] m2 里程碑二 — 任务 t10 已通过；证据线索：.agent-teams/inj-team/team.json → tasks[id=t10]；下一步：${injected.items[0].nextStep}`;
+    assert.ok(text.includes(injectedLine), `注入的 ready 项必须渲染标签 + 证据线索 + 下一步：\n${text}`);
+    assert.ok(Array.from(injectedLine).length <= 300, `注入的 ready 行也 ≤300 码点（实际 ${Array.from(injectedLine).length}）`);
 
     // 过滤到 m1：注入的是 m2 的 ready 项 ⇒ 被过滤掉（不串范围、不虚构）。
     const onlyM1 = await env.milestone.execute({ action: 'list', milestoneId: 'm1' }, env.exec);
@@ -628,7 +633,7 @@ test('★★★ 2026-12-26（B+C）：goal_lifecycle declare / 重复声明按�
 // ⑥ 渲染上限：长内容整块 ≤2000 码点、超出用「…另有 N 项用结构化 taskReadiness 查看」收尾
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('★★★ 2026-12-26（B+C）：任务联动块超长时整块 ≤2000 码点，放不下的目标用「…另有 N 项用结构化 taskReadiness 查看」收尾，已显示的 nextStep 仍可照抄', async () => {
+test('★★★ 2026-12-26（B+C + t21/F4）：任务联动块超长时整块 ≤2000 码点，放不下的目标用「…另有 N 项用结构化 taskReadiness 查看」收尾；每个 ready 行 ≤300 且保留可执行 nextStep 开头 + 关键证据线索', async () => {
     const longTitle = '很长很长的里程碑标题'.repeat(20); // 归一化会截到 ≤120 码点
     const longNextStep = `用 goal_milestone(action:"accept", milestoneId:"m2", evidence:"<引用任务 t2、t4、t6、t8、t10、t12、t14、t16 的通过记录原文；见 .agent-teams/long-team/team.json；并逐条核对 acceptanceResults 与 commandsRun 的实际退出码、输出摘要和改动文件清单，确保每条验收判据都有对应证据可查>") 提交验收；仍按既有判据判定。`;
     assert.ok(Array.from(longNextStep).length <= TASK_READINESS_MAX_NEXT_STEP_CHARS, '夹具 nextStep 本身在契约上限内');
@@ -653,11 +658,15 @@ test('★★★ 2026-12-26（B+C）：任务联动块超长时整块 ≤2000 码
         }],
         nextStep,
     });
-    // 只用「本身就是未勾项」的 ready 目标（验收叶子 m1/a1、m1/a2 与无子项里程碑 m2/m3/m4）——
+    // 只用「本身就是未勾项」的 ready 目标（验收叶子 m1/a1… 与无子项里程碑 m2/m3/m4）——
     // 父节点 m1 带未勾子验收时按父子口径不显示完整达标标签（另有专测），这里不混入。
+    // 共 8 项：每行被压到 ≤300 后，整块 2000 码点仍放不下全部 ⇒ 触发溢出提示（⑥ 的溢出机制仍有判别力）。
     const targets = [
         ['m1/a1', 'acceptance', 'a1', 'milestoneId:"m1", acceptanceId:"a1"'],
         ['m1/a2', 'acceptance', 'a2', 'milestoneId:"m1", acceptanceId:"a2"'],
+        ['m1/a3', 'acceptance', 'a3', 'milestoneId:"m1", acceptanceId:"a3"'],
+        ['m1/a4', 'acceptance', 'a4', 'milestoneId:"m1", acceptanceId:"a4"'],
+        ['m1/a5', 'acceptance', 'a5', 'milestoneId:"m1", acceptanceId:"a5"'],
         ['m2', 'milestone', '', 'milestoneId:"m2"'],
         ['m3', 'milestone', '', 'milestoneId:"m3"'],
         ['m4', 'milestone', '', 'milestoneId:"m4"'],
@@ -669,18 +678,18 @@ test('★★★ 2026-12-26（B+C）：任务联动块超长时整块 ≤2000 码
         longTitle,
         longNextStep.replace('milestoneId:"m2"', locator),
     ));
-    assert.equal(new Set(items.map((item) => item.nextStep)).size, 5, '夹具：五个目标各有自己的 nextStep');
+    assert.equal(new Set(items.map((item) => item.nextStep)).size, targets.length, '夹具：每个目标各有自己的 nextStep');
     const full = injectedReadiness({
         status: 'ready',
         teamId: 'long-team',
         teamName: '长标题队',
         items,
-        summary: { items: 5, ready: 5, pending: 0, blocked: 0 },
+        summary: { items: targets.length, ready: targets.length, pending: 0, blocked: 0 },
         readyKeys: targets.map(([targetKey]) => targetKey),
     });
     const env = await makeEnv({ sessionId: 'bc-tools-overflow', taskReadinessOf: async () => jsonClone(full) });
     const listed = await env.milestone.execute({ action: 'list', status: 'all' }, env.exec);
-    assert.equal(listed.taskReadiness.items.length, 5, '结构化 taskReadiness 仍是全量 5 项（渲染才截）');
+    assert.equal(listed.taskReadiness.items.length, targets.length, `结构化 taskReadiness 仍是全量 ${targets.length} 项（渲染才截）`);
     const text = renderMilestone(env.milestone, { action: 'list', status: 'all' }, listed);
     const header = '任务联动（AgentTeams，团队 long-team；只读，不会自动勾选；验收仍走既有判据）：';
     const block = text.slice(text.indexOf(header));
@@ -693,21 +702,37 @@ test('★★★ 2026-12-26（B+C）：任务联动块超长时整块 ≤2000 码
     assert.match(overflow, /^…另有 \d+ 项用结构化 taskReadiness 查看$/u);
     const omitted = Number(overflow.match(/…另有 (\d+) 项/u)[1]);
     assert.ok(omitted >= 1, '至少省略了 1 项');
-    assert.equal(itemLines.length + omitted, 5, '已显示项 + 省略项 = 全部 ready 项（一项不多一项不少）');
+    assert.equal(itemLines.length + omitted, targets.length, '已显示项 + 省略项 = 全部 ready 项（一项不多一项不少）');
     assert.ok(itemLines.length >= 1, '至少显示第一项（不能整块吞掉）');
-    // 已显示的行必须保留完整 nextStep（可照抄），不因整块截断而缺胳膊少腿。
+    // F4：每个 ready 行整行 ≤300 码点。长 nextStep 放不下时：
+    //   · 仍保留可执行调用开头 + 定位参数（goal_milestone(action:"accept", …）——模型知道该调什么；
+    //   · 仍保留关键证据线索（证据文件路径 + 首个 pointer）；
+    //   · 被裁的尾部用 `…` 收尾，行尾指向结构化 taskReadiness（完整 nextStep / 证据线索在那里逐字保留）。
     for (const line of itemLines) {
+        const matchedTarget = targets.find(([targetKey]) => line.startsWith(`- [${TASK_READINESS_LABEL}] ${targetKey} `));
+        assert.ok(matchedTarget, `显示行必须点名结构化 targetKey：${line}`);
+        const [, , , locator] = matchedTarget;
         const matched = items.find((item) => line.startsWith(`- [${TASK_READINESS_LABEL}] ${item.targetKey} `));
-        assert.ok(matched, `显示行必须点名结构化 targetKey：${line}`);
-        assert.ok(line.endsWith(`下一步：${matched.nextStep}`), '已显示的 nextStep 必须逐字完整（可照抄）');
-        assert.ok(Array.from(line).length < 2000);
+        const length = Array.from(line).length;
+        assert.ok(length <= 300, `每个 ready 行整行 ≤300 码点（实际 ${length}）：${line}`);
+        assert.equal(line.isWellFormed(), true, '码点安全：不切坏代理对');
+        assert.ok(line.includes(`任务 t2 已通过`), `保留任务依据：${line}`);
+        assert.ok(line.includes('证据线索：.agent-teams/long-team/team.json → tasks[id=t2]'), `保留关键证据线索（路径 + pointer）：${line}`);
+        assert.ok(line.includes(`下一步：用 goal_milestone(action:"accept", ${locator}, evidence:"<引用任务 t2、`), `保留可执行 nextStep 开头 + 定位参数：${line}`);
+        assert.ok(line.endsWith('…（详见结构化 taskReadiness）'), `超长行用省略收尾并指向结构化 taskReadiness：${line}`);
+        assert.equal(line.endsWith(`下一步：${matched.nextStep}`), false, '这一夹具的 nextStep 本身超出一行预算 ⇒ 必须省略而非撑破 300');
     }
     // 整块 ≤2000，且旧 message/nextStep 在块前。
     assert.ok(text.startsWith(`${listed.message}\n${listed.nextStep}\n${header}`));
-    // 渲染截断不影响结构化数据：五项仍各自带证据线索与完整 nextStep。
+    // 渲染截断不影响结构化数据：全量项仍各自带证据线索与完整 nextStep（逐字、≤300）。
     for (const item of listed.taskReadiness.items) {
         assert.ok(item.evidenceHints.length >= 1);
         assert.ok(Array.from(item.nextStep).length <= TASK_READINESS_MAX_NEXT_STEP_CHARS);
+    }
+    const shownTargetKeys = itemLines.map((line) => targets.find(([targetKey]) => line.startsWith(`- [${TASK_READINESS_LABEL}] ${targetKey} `))[0]);
+    for (const [targetKey] of targets.filter(([key]) => shownTargetKeys.includes(key))) {
+        const structured = listed.taskReadiness.items.find((item) => item.targetKey === targetKey);
+        assert.ok(structured.nextStep.length > 200, '结构化项保留完整长 nextStep，不受渲染截断影响');
     }
 });
 
@@ -741,9 +766,10 @@ test('★★★ 2026-12-26（B+C·父子节点口径）：父节点 m1 仍有未
             pointer: 'tasks[id=t20]', taskId: 't20', taskKind: 'implementation', subject: '父节点实现',
             status: 'completed', verdict: '', outputExcerpt: '节点任务完成', fields: ['output'],
         }],
-        // t2/t6 的 canonical nextStep（含「已达标·待确认」括号注记）；t4 渲染父节点**不照抄**它。
-        nextStep: '节点 m1 的绑定任务已通过（已达标·待确认），但其下验收子项仍未勾（m1/a1、m1/a3）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。',
+        // t2 canonical nextStep（已去掉旧版「（已达标·待确认）」括号注记）；F3（t21）：父节点行**直接逐字渲染**它。
+        nextStep: '节点 m1 的绑定任务已通过；其下验收子项仍未勾（m1/a1、m1/a3）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。',
     };
+    assert.equal(Array.from(parentItem.nextStep).length <= TASK_READINESS_MAX_NEXT_STEP_CHARS, true, 'canonical 父节点 nextStep ≤300');
     const leafItem = {
         targetKey: 'm4',
         kind: 'milestone',
@@ -795,38 +821,63 @@ test('★★★ 2026-12-26（B+C·父子节点口径）：父节点 m1 仍有未
     const lines = text.split('\n');
     const parentLine = lines.find((line) => line.startsWith('- ') && line.includes('m1 里程碑一'));
     assert.ok(parentLine, `父节点 m1 行必须渲染（实际：\n${text}）`);
-    assert.ok(parentLine.startsWith('- [节点绑定已通过·子验收未勾] m1 里程碑一 — 节点 m1 绑定任务已通过（子验收仍未勾）：m1/a1、m1/a3；任务 t20 已通过；证据线索：.agent-teams/parent-team/team.json → tasks[id=t20]…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：'),
-        `父节点行必须用节点口径 + 证据线索（实际：${parentLine}）`);
-    assert.equal(parentLine.includes(TASK_READINESS_LABEL), false, '父节点行不许出现完整达标标签「已达标·待确认」（canonical nextStep 里的括号注记也不照抄）');
+    // F3（t21）：列表行标题保持节点口径「节点绑定已通过·子验收未勾」，下一步逐字等于 canonical item.nextStep。
+    const expectedParentLine = `- [节点绑定已通过·子验收未勾] m1 里程碑一 — 任务 t20 已通过；证据线索：.agent-teams/parent-team/team.json → tasks[id=t20]；下一步：${parentItem.nextStep}`;
+    assert.equal(parentLine, expectedParentLine, `父节点行必须 = 节点口径标签 + 任务依据 + 证据线索 + canonical item.nextStep（实际：${parentLine}）`);
+    assert.equal(parentLine.endsWith(`下一步：${parentItem.nextStep}`), true, 'F3：父节点行直接渲染 canonical item.nextStep（逐字）');
+    assert.ok(Array.from(parentLine).length <= 300, `父节点 ready 行整行 ≤300 码点（实际 ${Array.from(parentLine).length}）`);
+    assert.equal(parentLine.includes(TASK_READINESS_LABEL), false, '父节点行不许出现完整达标标签「已达标·待确认」');
     assert.equal(parentLine.includes('已达标'), false, '父节点行不许说「已达标」');
     assert.equal(parentLine.includes('待确认'), false, '父节点行不许说「待确认」');
     assert.equal(parentLine.includes('action:"accept"'), false, '父节点行不许出现整条 accept 模板');
     assert.equal(parentLine.includes('goal_milestone(action:"accept"'), false, '父节点行不许出现 goal_milestone(action:"accept"…)');
-    assert.ok(parentLine.includes('先按既有判据逐条验收未勾的子验收（m1/a1、m1/a3；可用 goal_milestone(action:"list", milestoneId:"m1") 查看判据）'), '父节点 nextStep 必须逐条验收子项');
-    assert.ok(parentLine.includes('不要直接 accept 整个里程碑节点 m1。'), '父节点 nextStep 必须明确不要整条 accept');
+    assert.ok(parentLine.includes('其下验收子项仍未勾（m1/a1、m1/a3）'), '父节点 nextStep 必须列出仍未勾的子验收子项');
+    assert.ok(parentLine.includes('请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。'), '父节点 nextStep 必须要求逐条验收子项、不要直接 accept 整个节点');
 
-    // 普通 ready（无子项里程碑）仍是原口径：[已达标·待确认] + 证据线索 + 可照抄 nextStep。
+    // 普通 ready（无子项里程碑）仍是原口径：[已达标·待确认] + 证据线索 + 可照抄 nextStep（紧凑行 ≤300）。
     const leafLine = lines.find((line) => line.startsWith('- ') && line.includes('m4 里程碑四'));
-    assert.equal(leafLine, `- [${TASK_READINESS_LABEL}] m4 里程碑四 — 任务 t24 已通过；证据线索：.agent-teams/parent-team/team.json → tasks[id=t24]…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：${leafItem.nextStep}`);
+    const expectedLeafLine = `- [${TASK_READINESS_LABEL}] m4 里程碑四 — 任务 t24 已通过；证据线索：.agent-teams/parent-team/team.json → tasks[id=t24]；下一步：${leafItem.nextStep}`;
+    assert.equal(leafLine, expectedLeafLine, '无子项独立里程碑保持完整达标标签 + 完整 accept nextStep');
+    assert.ok(Array.from(leafLine).length <= 300, `普通 ready 行整行 ≤300 码点（实际 ${Array.from(leafLine).length}）`);
+    assert.equal(leafLine.includes('goal_milestone(action:"accept", milestoneId:"m4"'), true, '普通 ready 保留可执行的 accept nextStep');
     // 可见文案里完整达标标签只出现 1 次（只属于普通 ready 的 m4）。
     assert.equal(text.split(TASK_READINESS_LABEL).length - 1, 1, '完整达标标签只属于普通 ready，不属于父节点');
     // 旧 message / nextStep 不改写（未勾计数仍含子项），任务块只追加在 nextStep 之后。
     assert.ok(text.startsWith(`${listed.message}\n${listed.nextStep}\n任务联动（AgentTeams，团队 parent-team；只读，不会自动勾选；验收仍走既有判据）：`));
-    // 坏形状防御：即使旧形状没带 nodeOnly/pendingChildKeys，只要 list 的 milestones 显示 m1 仍有未勾子项，
-    // 同样按父节点口径渲染（不依赖 canonical 字段才能守住父子口径）。
+    // 坏形状防御：即使旧形状没带 nodeOnly/pendingChildKeys（且 nextStep 还是带括号注记的旧文案），
+    // 只要 list 的 milestones 显示 m1 仍有未勾子项，同样按父节点口径渲染；旧括号注记被剥掉 → 等值对齐 canonical。
     const legacyParent = jsonClone(parentReady);
     legacyParent.items = [{
         ...parentItem,
         label: TASK_READINESS_LABEL,
         nodeOnly: undefined,
         pendingChildKeys: undefined,
+        nextStep: '节点 m1 的绑定任务已通过（已达标·待确认），但其下验收子项仍未勾（m1/a1、m1/a3）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。',
     }];
     const legacyText = renderMilestone(env.milestone, { action: 'list', status: 'all' }, { ...listed, taskReadiness: legacyParent });
     const legacyParentLine = legacyText.split('\n').find((line) => line.startsWith('- ') && line.includes('m1 里程碑一'));
-    assert.ok(legacyParentLine.startsWith('- [节点绑定已通过·子验收未勾] m1 里程碑一 — 节点 m1 绑定任务已通过（子验收仍未勾）：m1/a1、m1/a3；'),
-        `旧形状下也必须从 milestones 的未勾子项识别父节点并降级（实际：${legacyParentLine}）`);
+    assert.equal(legacyParentLine, expectedParentLine, '旧形状：从 milestones 的未勾子项识别父节点 + 剥掉旧括号注记后等值对齐 canonical');
     assert.equal(legacyParentLine.includes(TASK_READINESS_LABEL), false);
+    assert.equal(legacyParentLine.includes('已达标'), false);
+    assert.equal(legacyParentLine.includes('待确认'), false);
     assert.equal(legacyParentLine.includes('action:"accept"'), false);
+
+    // 更坏形状：旧项 nextStep 整段是「已达标·待确认 + 整条 accept 模板」→ 一律不照抄，按节点口径派生兜底。
+    const hostileParent = jsonClone(parentReady);
+    hostileParent.items = [{
+        ...parentItem,
+        nextStep: '节点 m1 已达标·待确认：用 goal_milestone(action:"accept", milestoneId:"m1", evidence:"<节点通过>") 提交验收。',
+    }];
+    const hostileText = renderMilestone(env.milestone, { action: 'list', status: 'all' }, { ...listed, taskReadiness: hostileParent });
+    const hostileParentLine = hostileText.split('\n').find((line) => line.startsWith('- [节点绑定已通过·子验收未勾] m1 '));
+    assert.ok(hostileParentLine, `坏 nextStep 也要按父节点口径渲染（实际：\n${hostileText}）`);
+    assert.equal(hostileParentLine.includes('已达标'), false);
+    assert.equal(hostileParentLine.includes('待确认'), false);
+    assert.equal(hostileParentLine.includes('action:"accept"'), false);
+    assert.equal(hostileParentLine.includes('goal_milestone(action:"accept"'), false);
+    assert.ok(hostileParentLine.includes('下一步：节点 m1 的绑定任务已通过；其下验收子项仍未勾（m1/a1、m1/a3）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。'),
+        `坏 nextStep → 按与 canonical 同形的节点口径派生：${hostileParentLine}`);
+    assert.ok(Array.from(hostileParentLine).length <= 300);
 
     // ② 真实回退路径（未注入 taskReadinessOf）：m1 级绑定任务全过 + m1/a1 仍 pending。
     //    t2/t6 canonical：父节点 m1 state 仍为 ready（planner 仍提醒一次），但 label 置空、nodeOnly:true、
@@ -867,16 +918,244 @@ test('★★★ 2026-12-26（B+C·父子节点口径）：父节点 m1 仍有未
     const realBlockLines = realLines.slice(realBlockStart);
     const realParentLine = realBlockLines.find((line) => line.startsWith('- [节点绑定已通过·子验收未勾] m1 '));
     assert.ok(realParentLine, `真实回退路径里父节点 m1 必须降级为节点口径（实际：\n${realText}）`);
-    assert.ok(realParentLine.includes('节点 m1 绑定任务已通过（子验收仍未勾）：m1/a1、m1/a2'), `必须列出未勾子键：m1/a1（pending）与 m1/a2（未勾）：${realParentLine}`);
+    // F3：canonical nextStep（无括号注记、无整条 accept 模板）逐字出现在「下一步：」之后。
+    assert.ok(realParent.nextStep.includes('；其下验收子项仍未勾（m1/a1、m1/a2）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。'),
+        `canonical nextStep 必须是新节点口径（不带括号注记）：${realParent.nextStep}`);
+    assert.equal(realParent.nextStep.includes('已达标'), false);
+    assert.equal(realParent.nextStep.includes('待确认'), false);
+    assert.equal(realParentLine.endsWith(`下一步：${realParent.nextStep}`), true,
+        `真实回退路径的父节点行必须逐字渲染 canonical item.nextStep（实际：${realParentLine}）`);
+    assert.ok(realParentLine.includes('节点 m1 的绑定任务已通过；其下验收子项仍未勾（m1/a1、m1/a2）'), `必须列出未勾子键：m1/a1（pending）与 m1/a2（未勾）：${realParentLine}`);
     assert.ok(realParentLine.includes('任务 t20 已通过'));
+    assert.ok(Array.from(realParentLine).length <= 300, `真实回退路径父节点行整行 ≤300 码点（实际 ${Array.from(realParentLine).length}）`);
     assert.equal(realParentLine.includes(TASK_READINESS_LABEL), false);
     assert.equal(realParentLine.includes('已达标'), false);
+    assert.equal(realParentLine.includes('待确认'), false);
     assert.equal(realParentLine.includes('action:"accept"'), false);
     assert.ok(realBlockLines.includes('- [待完成] m1/a1 甲一 — 任务 t21 in_progress；尚未达标。'), '子验收 m1/a1 仍是 pending 行');
     for (const line of realBlockLines.filter((one) => one.startsWith('- '))) {
         assert.equal(line.includes(TASK_READINESS_LABEL), false, `m1 父节点 ready 不代表子验收达标：这一屏没有任何完整达标标签（实际：${line}）`);
+        assert.ok(Array.from(line).length <= 300, `每个渲染行 ≤300 码点（实际 ${Array.from(line).length}）：${line}`);
     }
     assert.equal(real.progress.done, 0, '未勾计数仍含子项：不因父节点 ready 变成做完');
     assert.equal(real.milestones.find((one) => one.id === 'm1').acceptance.find((one) => one.id === 'a1').done, false);
     assert.deepEqual(await fb.ledger.history(sessionId), entriesBefore, '不自动 accept、不写账本');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ⑧ F4（t21）：每个 ready 目标整行 ≤300 码点 —— 长 nextStep / 多任务 id / 长路径 / 长标题 / 父节点长 nextStep
+//    超长用省略（…）并指向结构化 taskReadiness；始终保留可执行下一步开头 + 关键证据线索。
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('★★★ 2026-12-26（t21/F4）：长 nextStep、多任务 id、长路径、长标题（emoji）、父节点长 nextStep —— 每个 ready 行 ≤300 码点，保留可执行下一步 + 关键证据线索并指向结构化 taskReadiness', async () => {
+    // 被压缩的行都在行尾追加这个指针（前导 `…` 由被裁字段 / 被裁 nextStep 自己带出）。
+    const pointerSuffix = '（详见结构化 taskReadiness）';
+    const passedTask = (id) => ({
+        id, subject: '实现', kind: 'implementation', quality: false,
+        status: 'completed', verdict: '', outcome: 'passed', reason: '',
+    });
+    const hintOf = (teamId, pathText, taskId) => ({
+        kind: 'team-task', teamId, path: pathText, pointer: `tasks[id=${taskId}]`,
+        taskId, taskKind: 'implementation', subject: '实现', status: 'completed',
+        verdict: '', outputExcerpt: '完成', fields: ['output'],
+    });
+    const shortTeamPath = '.agent-teams/f4-team/team.json';
+
+    // ① 长 nextStep：正好顶到 canonical 上限 300 码点（单它自己就塞不进 300 的整行）。
+    const longHead = '用 goal_milestone(action:"accept", milestoneId:"m2", evidence:"<引用任务 t2、t4、t6、t8、t10 的通过记录原文；见 .agent-teams/f4-team/team.json；';
+    const longTail = '>") 提交验收；仍按既有判据判定。';
+    const longNextStepRaw = `${longHead}${'并逐条核对 acceptanceResults 与 commandsRun 的实际退出码、输出摘要和改动文件清单，确保每条验收判据都有对应证据可查；'.repeat(6)}${longTail}`;
+    assert.ok(Array.from(longNextStepRaw).length > TASK_READINESS_MAX_NEXT_STEP_CHARS);
+    const longNextStep = Array.from(longNextStepRaw).slice(0, TASK_READINESS_MAX_NEXT_STEP_CHARS).join('');
+    assert.equal(Array.from(longNextStep).length, TASK_READINESS_MAX_NEXT_STEP_CHARS);
+    assert.ok(longNextStep.startsWith('用 goal_milestone(action:"accept", milestoneId:"m2", evidence:"'));
+
+    // ② 多任务 id：20 个绑定任务，每个 id 45 字符（规范上限内），pointer 同样一长串。
+    const manyIds = Array.from({ length: 20 }, (_, index) => `task-${String(index + 1).padStart(2, '0')}-${'a'.repeat(40)}`);
+    const manyNextStepRaw = `用 goal_milestone(action:"accept", milestoneId:"m3", evidence:"<引用任务 ${manyIds.join('、')} 的通过记录原文；见 ${shortTeamPath}>") 提交验收；仍按既有判据判定。`;
+    const manyNextStep = Array.from(manyNextStepRaw).slice(0, TASK_READINESS_MAX_NEXT_STEP_CHARS).join('');
+    assert.ok(manyNextStep.startsWith('用 goal_milestone(action:"accept", milestoneId:"m3", evidence:"<引用任务 task-01-'));
+
+    // ③ 长路径 + 长 pointer：团队目录名 225 字符、任务 id 151 字符（都远超行内预算）。
+    const longTeamId = `team-${'p'.repeat(220)}`;
+    const longPath = `.agent-teams/${longTeamId}/team.json`;
+    const longTaskId = `q${'q'.repeat(150)}`;
+    const longPathNextStep = '用 goal_milestone(action:"accept", milestoneId:"m4", evidence:"<引用任务记录原文；见结构化 evidenceHints>") 提交验收；仍按既有判据判定。';
+    assert.ok(Array.from(longPathNextStep).length < 140, '长路径夹具的 nextStep 本身很短 ⇒ 迫使 line 在证据线索阶段就压缩');
+
+    // ④ 长标题（120 个 emoji 码点）：验证按码点截断、不切坏代理对。
+    const emojiTitle = '😀'.repeat(120);
+    const emojiNextStep = '用 goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2", evidence:"<引用任务 e2 的通过记录原文；见 .agent-teams/f4-team/team.json>") 提交验收；仍按既有判据判定。';
+
+    // ⑤ 父节点 canonical nextStep 顶到 300 码点（未勾子键很多）：行内同样必须裁并指向结构化项；
+    //    裁后仍是节点口径（无完整达标标签、无 action:"accept" 整条父里程碑模板）。
+    const longChildren = Array.from({ length: 12 }, (_, index) => `m1/child-${'c'.repeat(50)}-${index}`);
+    const parentLongRaw = `节点 m1 的绑定任务已通过；其下验收子项仍未勾（${longChildren.join('、')}）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。`;
+    const parentLongNextStep = Array.from(parentLongRaw).slice(0, TASK_READINESS_MAX_NEXT_STEP_CHARS).join('');
+    assert.equal(Array.from(parentLongNextStep).length, TASK_READINESS_MAX_NEXT_STEP_CHARS);
+    assert.equal(parentLongNextStep.includes('已达标'), false);
+    assert.equal(parentLongNextStep.includes('待确认'), false);
+    assert.equal(/action\s*:\s*["']accept["']/u.test(parentLongNextStep), false);
+
+    const longNextItem = {
+        targetKey: 'm2', kind: 'milestone', milestoneId: 'm2', acceptanceId: '', title: '长下一步叶子',
+        state: 'ready', label: TASK_READINESS_LABEL, nodeOnly: false, pendingChildKeys: [],
+        tasks: [passedTask('t2')], evidenceHints: [hintOf('f4-team', shortTeamPath, 't2')], nextStep: longNextStep,
+    };
+    const manyIdsItem = {
+        targetKey: 'm3', kind: 'milestone', milestoneId: 'm3', acceptanceId: '', title: '多任务叶子',
+        state: 'ready', label: TASK_READINESS_LABEL, nodeOnly: false, pendingChildKeys: [],
+        tasks: manyIds.map(passedTask),
+        evidenceHints: manyIds.map((id) => hintOf('f4-team', shortTeamPath, id)),
+        nextStep: manyNextStep,
+    };
+    const longPathItem = {
+        targetKey: 'm4', kind: 'milestone', milestoneId: 'm4', acceptanceId: '', title: '长路径叶子',
+        state: 'ready', label: TASK_READINESS_LABEL, nodeOnly: false, pendingChildKeys: [],
+        tasks: [passedTask(longTaskId)],
+        evidenceHints: [hintOf(longTeamId, longPath, longTaskId)],
+        nextStep: longPathNextStep,
+    };
+    const emojiItem = {
+        targetKey: 'm1/a2', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a2', title: emojiTitle,
+        state: 'ready', label: TASK_READINESS_LABEL, nodeOnly: false, pendingChildKeys: [],
+        tasks: [passedTask('e2')], evidenceHints: [hintOf('f4-team', shortTeamPath, 'e2')], nextStep: emojiNextStep,
+    };
+    const parentLongItem = {
+        targetKey: 'm1', kind: 'milestone', milestoneId: 'm1', acceptanceId: '', title: '父节点长下一步',
+        state: 'ready', label: '', nodeOnly: true, pendingChildKeys: longChildren,
+        tasks: [passedTask('t29')], evidenceHints: [hintOf('f4-team', shortTeamPath, 't29')], nextStep: parentLongNextStep,
+    };
+    const full = injectedReadiness({
+        status: 'ready', teamId: 'f4-team', teamName: 'F4 队', items: [longNextItem, manyIdsItem, longPathItem, emojiItem, parentLongItem],
+        summary: { items: 5, ready: 5, pending: 0, blocked: 0 },
+        readyKeys: ['m2', 'm3', 'm4', 'm1/a2', 'm1'],
+    });
+    const env = await makeEnv({ sessionId: 'bc-tools-f4-lines', taskReadinessOf: async () => jsonClone(full) });
+    const listed = await env.milestone.execute({ action: 'list', status: 'all' }, env.exec);
+    assert.equal(listed.ok, true);
+    assert.equal(listed.taskReadiness.items.length, 5, '结构化 taskReadiness 全量 5 项（渲染压缩不影响结构化数据）');
+    const text = renderMilestone(env.milestone, { action: 'list', status: 'all' }, listed);
+    const header = '任务联动（AgentTeams，团队 f4-team；只读，不会自动勾选；验收仍走既有判据）：';
+    const block = text.slice(text.indexOf(header));
+    assert.ok(block.startsWith(header), `渲染里有任务联动块：\n${text}`);
+    assert.ok(Array.from(block).length <= 2000, `整块 ≤2000 码点（实际 ${Array.from(block).length}）`);
+    const blockLines = block.split('\n');
+    const renderedLines = blockLines.filter((line) => line.startsWith('- '));
+    assert.equal(renderedLines.length, 5, `5 个 ready 目标各渲染一行（实际：\n${block}）`);
+    for (const line of renderedLines) {
+        const length = Array.from(line).length;
+        assert.ok(length <= 300, `每个 ready 目标整行 ≤300 码点（实际 ${length}）：${line}`);
+        assert.equal(line.isWellFormed(), true, `码点安全（不切坏 emoji 代理对）：${line}`);
+        assert.ok(line.includes('已通过'), '保留任务依据');
+        assert.ok(line.includes('证据线索：'), '保留证据线索字段');
+        assert.ok(line.includes('下一步：'), '保留可执行下一步字段');
+    }
+
+    // ① 长 nextStep：裁掉尾部 → 省略号 + 指针；开头仍是可执行的 accept 调用（含定位参数），证据线索完整保留。
+    const longLine = renderedLines.find((line) => line.startsWith(`- [${TASK_READINESS_LABEL}] m2 `));
+    assert.ok(longLine, `m2 长 nextStep 行必须渲染：\n${block}`);
+    assert.ok(longLine.includes('任务 t2 已通过'), '保留任务依据');
+    assert.ok(longLine.includes(`证据线索：${shortTeamPath} → tasks[id=t2]`), '保留关键证据线索（路径 + pointer）');
+    assert.ok(longLine.includes('下一步：用 goal_milestone(action:"accept", milestoneId:"m2", evidence:"<引用任务 t2、t4、'), '保留可执行下一步开头与定位参数');
+    assert.ok(longLine.endsWith(`…${pointerSuffix}`), `超长 nextStep 用省略号收尾并指向结构化 taskReadiness：${longLine}`);
+    assert.equal(longLine.includes(longNextStep), false, '300 码点的 nextStep 不可能整段塞进 ≤300 的整行');
+    assert.equal(listed.taskReadiness.items.find((item) => item.targetKey === 'm2').nextStep, longNextStep, '结构化项里的完整 nextStep 逐字保留');
+
+    // ② 多任务 id：任务依据只列前几个（带省略号），首个 pointer 仍可见；完整 20 条在结构化项里。
+    const manyLine = renderedLines.find((line) => line.startsWith(`- [${TASK_READINESS_LABEL}] m3 `));
+    assert.ok(manyLine, `m3 多任务行必须渲染：\n${block}`);
+    assert.ok(manyLine.includes(`任务 ${manyIds[0].slice(0, 6)}`), '任务依据从首个通过任务开始');
+    assert.ok(manyLine.includes('…'), '多任务 id 超长必须有省略号');
+    assert.ok(manyLine.includes(`证据线索：${shortTeamPath} → tasks[id=${manyIds[0].slice(0, 6)}`), '保留证据文件路径 + 首个 pointer');
+    assert.ok(manyLine.includes('下一步：用 goal_milestone(action:"accept", milestoneId:"m3"'), '保留可执行下一步开头与定位参数');
+    assert.ok(Array.from(manyLine).length <= 300);
+    assert.ok(manyLine.endsWith(`…${pointerSuffix}`), `多任务/长 nextStep 超长 → 省略并指向结构化 taskReadiness：${manyLine}`);
+    const manyStructured = listed.taskReadiness.items.find((item) => item.targetKey === 'm3');
+    assert.equal(manyStructured.tasks.length, 20, '结构化项保留全部 20 个通过任务');
+    assert.equal(manyStructured.evidenceHints.length, 20, '结构化项保留全部 20 条证据线索');
+
+    // ③ 长路径 / 长 pointer：行内路径与 pointer 被码点安全截短并带省略号，仍以 `.agent-teams/` 开头、能定位到团队目录前缀。
+    const longPathLine = renderedLines.find((line) => line.startsWith(`- [${TASK_READINESS_LABEL}] m4 `));
+    assert.ok(longPathLine, `m4 长路径行必须渲染：\n${block}`);
+    assert.ok(longPathLine.includes('证据线索：.agent-teams/team-'), `长路径保留可定位前缀：${longPathLine}`);
+    assert.ok(longPathLine.includes('→ tasks[id=q'), '长 pointer 保留任务定位前缀');
+    assert.ok(longPathLine.includes('…'), '长路径/长 pointer 必须用省略号');
+    assert.ok(longPathLine.includes('下一步：用 goal_milestone(action:"accept", milestoneId:"m4"'), '保留完整可执行的短 nextStep');
+    assert.ok(longPathLine.endsWith(pointerSuffix), `字段被截短时行尾指向结构化 taskReadiness：${longPathLine}`);
+    assert.equal(longPathLine.includes(longPath), false, '不能把超长路径整段塞进行里');
+    assert.equal(longPathLine.includes(longTaskId), false, '不能把超长任务 id 整段塞进行里');
+
+    // ④ 长标题（emoji）：按码点截断，不切坏代理对；完整达标标签 + 定位参数 + 证据线索仍在。
+    const emojiLine = renderedLines.find((line) => line.startsWith(`- [${TASK_READINESS_LABEL}] m1/a2 `));
+    assert.ok(emojiLine, `m1/a2 emoji 标题行必须渲染：\n${block}`);
+    assert.ok(emojiLine.includes('m1/a2 😀'), '标题保留 emoji（码点安全）');
+    assert.ok(emojiLine.includes('下一步：用 goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a2"'), '保留可执行下一步开头与定位参数');
+    assert.ok(emojiLine.includes(`证据线索：${shortTeamPath} → tasks[id=e2]`), '保留关键证据线索');
+    assert.ok(emojiLine.endsWith(pointerSuffix), `长标题被截短 → 省略并指向结构化 taskReadiness：${emojiLine}`);
+    assert.equal(emojiLine.includes(emojiTitle), false, '120 个 emoji 的标题不会整段塞进 ≤300 的整行');
+
+    // ⑤ 父节点长 nextStep：F4 行宽优先裁 nextStep 尾部，但开头仍是 canonical 节点口径；
+    //    不出现完整达标标签 / action:"accept"；结构化项里 canonical nextStep 仍是完整 300 码点。
+    const parentLine = renderedLines.find((line) => line.startsWith('- [节点绑定已通过·子验收未勾] m1 '));
+    assert.ok(parentLine, `父节点 m1 行必须渲染：\n${block}`);
+    assert.ok(parentLine.includes('下一步：节点 m1 的绑定任务已通过；其下验收子项仍未勾（m1/child-cccc'), '行内直接渲染 canonical nextStep 的开头（节点口径）');
+    assert.ok(parentLine.endsWith(`…${pointerSuffix}`), `父节点长 nextStep 超长 → 省略并指向结构化 taskReadiness：${parentLine}`);
+    assert.equal(parentLine.includes(TASK_READINESS_LABEL), false, '父节点行不出现完整达标标签');
+    assert.equal(parentLine.includes('已达标'), false);
+    assert.equal(parentLine.includes('待确认'), false);
+    assert.equal(parentLine.includes('action:"accept"'), false);
+    assert.equal(parentLine.includes('goal_milestone(action:"accept"'), false);
+    const parentStructured = listed.taskReadiness.items.find((item) => item.targetKey === 'm1');
+    assert.equal(parentStructured.nextStep, parentLongNextStep, '结构化项里 canonical nextStep 完整保留（≤300）');
+    assert.equal(parentStructured.nodeOnly, true);
+
+    // 完整达标标签只属于 4 个叶子/无子项 ready（m2/m3/m4/m1/a2），不属于父节点 m1。
+    assert.equal(text.split(TASK_READINESS_LABEL).length - 1, 4, '完整达标标签只出现 4 次（父节点不算）');
+});
+
+test('★★★ 2026-12-26（t21/F4）：长 output 正文 / 命令输出 / 敏感尾部不进入渲染 —— 只截结构化字段，每个 ready 行 ≤300、整块 ≤2000', async () => {
+    const workspace = workDir();
+    const sessionId = 'bc-tools-f4-leak';
+    const env = await makeEnv({ sessionId, workspace });
+    const secretTail = 'sk-live-SENSITIVE-TAIL-9f8e7d';
+    const body = `公开开头 ${'正文片段'.repeat(500)} ${secretTail}`;
+    const commandOutput = `命令输出 ${'y'.repeat(3000)} ${secretTail}`;
+    writeTeam(workspace, 'team-leak', {
+        captainSessionId: sessionId,
+        createdAt: 1,
+        name: '泄漏队',
+        tasks: [
+            {
+                id: 't30', subject: '长输出任务', kind: 'implementation', status: 'completed', coverageOf: ['m2'],
+                output: body, acceptanceResults: [{ criterion: '证据', evidence: body }],
+                commandsRun: [{ command: `echo ${secretTail}`, exitCode: 0, output: commandOutput }],
+            },
+            { id: 't31', subject: '另一条长输出', kind: 'implementation', status: 'completed', coverageOf: ['m3'], output: body },
+        ],
+    });
+    const listed = await env.milestone.execute({ action: 'list', status: 'all' }, env.exec);
+    assert.equal(listed.ok, true);
+    assert.equal(listed.taskReadiness.items.length, 2);
+    const hint = listed.taskReadiness.items.find((item) => item.targetKey === 'm2').evidenceHints[0];
+    assert.ok(Array.from(hint.outputExcerpt).length > 0 && Array.from(hint.outputExcerpt).length <= 160, '结构化 outputExcerpt 有 160 码点上限');
+    assert.equal(hint.outputExcerpt.includes(secretTail), false, '敏感尾部在 excerpt 上限之外，结构化摘要里也不带');
+    const text = renderMilestone(env.milestone, { action: 'list', status: 'all' }, listed);
+    const header = '任务联动（AgentTeams，团队 team-leak；只读，不会自动勾选；验收仍走既有判据）：';
+    const block = text.slice(text.indexOf(header));
+    assert.ok(block.startsWith(header), `任务块必须渲染：\n${text}`);
+    assert.ok(Array.from(block).length <= 2000, `整块 ≤2000 码点（实际 ${Array.from(block).length}）`);
+    assert.equal(block.includes(secretTail), false, '不泄漏敏感尾部（output / commandsRun 的证件串）');
+    assert.equal(block.includes('正文片段正文片段'), false, '不输出 output 正文');
+    assert.equal(block.includes('命令输出'), false, '不输出 commandsRun 的命令输出');
+    assert.equal(block.includes('公开开头'), false, '连 outputExcerpt 摘要本身也不进渲染（只渲染任务 id / 路径 / pointer）');
+    assert.equal(block.includes('y'.repeat(80)), false, '不输出长命令输出片段');
+    const renderedLines = block.split('\n').filter((line) => line.startsWith('- '));
+    assert.equal(renderedLines.length, 2);
+    for (const line of renderedLines) {
+        assert.ok(Array.from(line).length <= 300, `ready 行 ≤300 码点（实际 ${Array.from(line).length}）：${line}`);
+        assert.ok(line.includes('任务 t3'), '仍保留任务依据 id');
+        assert.ok(line.includes('证据线索：.agent-teams/team-leak/team.json → tasks[id=t3'), '仍保留关键证据线索');
+        assert.ok(line.includes('下一步：用 goal_milestone(action:"accept", milestoneId:'), '仍保留可执行下一步');
+    }
 });

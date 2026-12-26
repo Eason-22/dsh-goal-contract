@@ -4677,6 +4677,11 @@ function clipTaskReadinessText(text, maxCodepoints) {
     return `${chars.slice(0, Math.max(limit - 1, 0)).join('')}…`;
 }
 
+/** 渲染行是单行结构：标题 / 路径 / pointer / nextStep 里的换行与连续空白折叠为单个空格（防伪造多行）。 */
+function singleLineTaskReadinessText(value) {
+    return String(value ?? '').replace(/\s+/gu, ' ').trim();
+}
+
 /** 去重且去掉空串（保持首次出现顺序）。 */
 function uniqueTaskReadinessStrings(values) {
     const out = [];
@@ -4752,8 +4757,56 @@ function taskReadinessParentNodeInfo(item, milestones, readinessItems) {
     }
 }
 
+// ★ F4（t21）：ready 行超长（>300 码点）被压缩时，行尾统一指向结构化 taskReadiness
+//   （完整 nextStep / 证据线索从结构化项的 nextStep / evidenceHints 取，渲染文本不承载长正文）。
+const TASK_READINESS_RENDER_POINTER = '（详见结构化 taskReadiness）';
+
+/**
+ * ★ F3（t21）：父节点（nodeOnly）ready 行的下一步直接取 canonical `item.nextStep`，不再另写一套文案。
+ *
+ *   t2 canonical 的 nextStep 已去掉旧版「（已达标·待确认）」括号注记，逐字为：
+ *     「节点 m1 的绑定任务已通过；其下验收子项仍未勾（…）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。」
+ *   直接渲染它（trim 后 ≤300 码点）。旧形状若仍带括号注记 → 剥掉注记后再用；
+ *   若剥完仍含完整达标标签 / 整条 accept 模板（action:"accept"）或是空串 → 按同一口径派生兜底，
+ *   保证父节点行永远不出现完整「已达标·待确认」、也不引导 accept 整条父里程碑。
+ *
+ * @param {any} item TaskReadinessItem
+ * @param {{milestoneId: string, pendingChildKeys: string[]}} parentInfo
+ * @returns {string}
+ */
+function parentNodeReadyNextStep(item, parentInfo) {
+    try {
+        const raw = singleLineTaskReadinessText(item?.nextStep);
+        const cleaned = raw
+            .replace(/[（(]\s*已达标\s*[·・]\s*待确认\s*[）)]/gu, '')
+            // 旧版注记剥离后「通过，但其下」与 canonical「通过；其下」等价对齐（只影响旧形状）。
+            .replace(/的绑定任务已通过[，,]\s*但其下/u, '的绑定任务已通过；其下')
+            .trim();
+        const forbidden = (text) => text === ''
+            || text.includes(TASK_READINESS_LABEL)
+            || /已达标|待确认/u.test(text)
+            || /action\s*:\s*["']accept["']/u.test(text);
+        if (!forbidden(cleaned)) return clipTaskReadinessText(cleaned, TASK_READINESS_MAX_NEXT_STEP_RENDER);
+    } catch {
+        // degrade: 读取 nextStep 失败 → 走下面的同口径派生文案
+    }
+    // 与 src/task-readiness.js 的 nodeOnlyNextStep 同形（派生兜底；正常 canonical 不会走到这里）。
+    const milestoneId = clipTaskReadinessText(singleLineTaskReadinessText(parentInfo?.milestoneId), 80);
+    const childKeys = uniqueTaskReadinessStrings(Array.isArray(parentInfo?.pendingChildKeys) ? parentInfo.pendingChildKeys : [])
+        .map(singleLineTaskReadinessText);
+    const children = clipTaskReadinessText(childKeys.join('、'), 80);
+    const derived = `节点 ${milestoneId} 的绑定任务已通过；其下验收子项仍未勾${children === '' ? '' : `（${children}）`}：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。`;
+    return clipTaskReadinessText(derived, TASK_READINESS_MAX_NEXT_STEP_RENDER);
+}
+
 /**
  * 一条任务联动项的渲染行（结构化字段 → 单行文本）。坏项 / 未知 state → ''（不抛）。
+ *
+ * ★ F4（t21）：**每个 ready 目标整行 ≤300 码点**（含标签、任务依据、证据线索、nextStep）。
+ *   先按完整字段拼紧凑形态；放不下时逐级收紧 title / ids / path / pointers 的预算（省略处带 `…`），
+ *   仍放不下才裁 nextStep；任何压缩都会在行尾追加 `（详见结构化 taskReadiness）`。
+ *   压缩时始终保留：达标/节点标签、targetKey、可执行下一步开头（goal_milestone(action:"accept", 定位参数…)）、
+ *   至少一个关键证据线索（证据文件路径 + 首个 pointer）。
  *
  * @param {any} item TaskReadinessItem
  * @param {string} teamId 团队目录名（兜底拼证据文件路径用）
@@ -4763,44 +4816,76 @@ function taskReadinessParentNodeInfo(item, milestones, readinessItems) {
 function buildTaskReadinessRenderLine(item, teamId = '', parentInfo = null) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
     const state = String(item.state ?? '');
-    const targetKey = clipTaskReadinessText(String(item.targetKey ?? '').trim(), 161);
-    const title = clipTaskReadinessText(String(item.title ?? '').trim(), 120);
-    const label = title === '' ? targetKey : `${targetKey} ${title}`;
     const tasks = (Array.isArray(item.tasks) ? item.tasks : [])
         .filter((one) => one && typeof one === 'object' && !Array.isArray(one));
     const hints = (Array.isArray(item.evidenceHints) ? item.evidenceHints : [])
         .filter((one) => one && typeof one === 'object' && !Array.isArray(one));
     const taskIdOf = (one) => String(one?.id ?? '').trim() || '—';
+    // pending / blocked 行用的标题（ready 行在下面按预算自行截取，保证整行 ≤300 码点）。
+    const targetKey = clipTaskReadinessText(singleLineTaskReadinessText(item.targetKey), 161);
+    const title = clipTaskReadinessText(singleLineTaskReadinessText(item.title), 120);
+    const label = title === '' ? targetKey : `${targetKey} ${title}`;
     if (state === 'ready') {
+        const targetKeyRaw = singleLineTaskReadinessText(item.targetKey) || '—';
+        const titleRaw = singleLineTaskReadinessText(item.title);
         // 通过任务 ids：优先取证据线索（只由 passed 任务生成），退回 tasks 里 outcome=passed 的。
-        const hintIds = hints.map((one) => String(one.taskId ?? '').trim()).filter((one) => one !== '');
+        const hintIds = hints.map((one) => singleLineTaskReadinessText(one.taskId)).filter((one) => one !== '');
         const passedIds = tasks.filter((one) => one.outcome === 'passed')
-            .map((one) => String(one.id ?? '').trim()).filter((one) => one !== '');
+            .map((one) => singleLineTaskReadinessText(one.id)).filter((one) => one !== '');
         const ids = uniqueTaskReadinessStrings(hintIds.length > 0 ? hintIds : passedIds);
-        const idsText = clipTaskReadinessText(ids.join('、'), 120) || '—';
-        const pathText = clipTaskReadinessText(
-            uniqueTaskReadinessStrings(hints.map((one) => one.path))[0]
-                || `${TASK_READINESS_STATE_DIR}/${teamId}/${TASK_READINESS_TEAM_FILE}`,
-            160,
-        );
-        const pointers = uniqueTaskReadinessStrings(hints.map((one) => one.pointer));
-        const fallbackPointers = ids.map((id) => `tasks[id=${id}]`);
-        const pointerText = clipTaskReadinessText(
-            (pointers.length > 0 ? pointers : fallbackPointers).join('、'),
-            160,
-        ) || '—';
-        if (parentInfo) {
-            // ★ 父子节点唯一口径：父节点 m1 仍有未勾子验收 ⇒ **不说完整达标标签**、**不引导整条 accept**。
-            //   表述限定为「节点 m1 绑定任务已通过（子验收仍未勾）」+ 未勾子键；未勾计数仍由 list 照旧包含子项。
-            const milestoneId = clipTaskReadinessText(parentInfo.milestoneId, 80);
-            const childKeys = Array.isArray(parentInfo.pendingChildKeys) ? parentInfo.pendingChildKeys : [];
-            const childText = childKeys.length > 0 ? clipTaskReadinessText(childKeys.join('、'), 160) : '';
-            const parentNextStep = `先按既有判据逐条验收未勾的子验收${childText === '' ? '' : `（${childText}；可用 goal_milestone(action:"list", milestoneId:"${milestoneId}") 查看判据）`}；子验收全部勾选或豁免前，不要直接 accept 整个里程碑节点 ${milestoneId}。`;
-            return `- [节点绑定已通过·子验收未勾] ${label} — 节点 ${milestoneId} 绑定任务已通过（子验收仍未勾）${childText === '' ? '' : `：${childText}`}；任务 ${idsText} 已通过；证据线索：${pathText} → ${pointerText}…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：${parentNextStep}`;
+        const idsFull = ids.join('、') || '—';
+        const pathFull = uniqueTaskReadinessStrings(hints.map((one) => singleLineTaskReadinessText(one.path)))[0]
+            || `${TASK_READINESS_STATE_DIR}/${singleLineTaskReadinessText(teamId)}/${TASK_READINESS_TEAM_FILE}`;
+        const rawPointers = uniqueTaskReadinessStrings(hints.map((one) => singleLineTaskReadinessText(one.pointer)));
+        const pointers = rawPointers.length > 0 ? rawPointers : ids.map((id) => `tasks[id=${id}]`);
+        const pointersJoined = pointers.join('、') || '—';
+        // 父节点：直接用 canonical item.nextStep（F3）；普通 ready：canonical item.nextStep（≤300）。
+        const nextStepRaw = parentInfo
+            ? parentNodeReadyNextStep(item, parentInfo)
+            : singleLineTaskReadinessText(item.nextStep);
+        const nextStepFull = clipTaskReadinessText(nextStepRaw, TASK_READINESS_MAX_NEXT_STEP_RENDER);
+        const nextStepTruncatedAtCap = nextStepFull !== nextStepRaw;
+        const tag = parentInfo ? '节点绑定已通过·子验收未勾' : TASK_READINESS_LABEL;
+        const maxLine = TASK_READINESS_RENDER_MAX_LINE_CODEPOINTS;
+
+        const compose = ({
+            targetKeyLimit, titleLimit, idsLimit, pathLimit, pointerLimit, allPointers, nextStep, nextStepClipped,
+        }) => {
+            const targetKey = clipTaskReadinessText(targetKeyRaw, targetKeyLimit);
+            const title = titleLimit > 0 ? clipTaskReadinessText(titleRaw, titleLimit) : '';
+            const label = title === '' ? targetKey : `${targetKey} ${title}`;
+            const idsText = clipTaskReadinessText(idsFull, idsLimit);
+            const pathText = clipTaskReadinessText(pathFull, pathLimit);
+            const pickedPointers = allPointers ? pointers : pointers.slice(0, 1);
+            const pointerJoined = `${pickedPointers.join('、') || '—'}${!allPointers && pointers.length > 1 ? '…' : ''}`;
+            const pointerText = clipTaskReadinessText(pointerJoined, pointerLimit);
+            const truncated = targetKey !== targetKeyRaw
+                || title !== titleRaw
+                || idsText !== idsFull
+                || pathText !== pathFull
+                || pointerText !== pointersJoined
+                || nextStepClipped
+                || nextStepTruncatedAtCap;
+            return `- [${tag}] ${label} — 任务 ${idsText} 已通过；证据线索：${pathText} → ${pointerText}；下一步：${nextStep}${truncated ? TASK_READINESS_RENDER_POINTER : ''}`;
+        };
+
+        // 逐级收紧的预算（先保住完整 nextStep；只有三级都放不下才裁 nextStep）。
+        const levels = [
+            { targetKeyLimit: 161, titleLimit: 120, idsLimit: 120, pathLimit: 160, pointerLimit: 160, allPointers: true },
+            { targetKeyLimit: 80, titleLimit: 24, idsLimit: 40, pathLimit: 72, pointerLimit: 36, allPointers: false },
+            { targetKeyLimit: 48, titleLimit: 12, idsLimit: 24, pathLimit: 48, pointerLimit: 28, allPointers: false },
+        ];
+        for (const level of levels) {
+            const candidate = compose({ ...level, nextStep: nextStepFull, nextStepClipped: false });
+            if (taskReadinessCodepoints(candidate) <= maxLine) return candidate;
         }
-        const nextStep = clipTaskReadinessText(String(item.nextStep ?? '').trim(), TASK_READINESS_MAX_NEXT_STEP_RENDER);
-        // 形如：- [已达标·待确认] m1 标题 — 任务 t2、t4 已通过；证据线索：<path> → tasks[id=t2]…（看 …）；下一步：<nextStep>
-        return `- [${TASK_READINESS_LABEL}] ${label} — 任务 ${idsText} 已通过；证据线索：${pathText} → ${pointerText}…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：${nextStep}`;
+        // 兜底：字段收到最紧，把剩余预算全给 nextStep（保留可执行调用开头 + 定位参数 + 证据线索），
+        // 裁掉的尾部用 `…` 收尾并指向结构化 taskReadiness。
+        const tightest = { targetKeyLimit: 40, titleLimit: 8, idsLimit: 18, pathLimit: 36, pointerLimit: 24, allPointers: false };
+        const probe = compose({ ...tightest, nextStep: '', nextStepClipped: true });
+        const allowance = Math.max(maxLine - taskReadinessCodepoints(probe), 1);
+        const nextStepTail = clipTaskReadinessText(nextStepFull, allowance);
+        return compose({ ...tightest, nextStep: nextStepTail, nextStepClipped: true });
     }
     if (state === 'pending') {
         // 只列还没完成的绑定任务（completed 但目标仍 pending 的任务不会出现在这里；有则退回全部绑定）。
