@@ -84,18 +84,27 @@ import {
     noteFingerprint,
 } from './notes.js';
 // ★★ 2026-12-17：里程碑更新提醒（纯逻辑在 milestone-reminder.js；这里只做接线）。
+// ★★ 2026-12-26（B+C）：旧完成句触发在运行层退场（旧纯函数只留导出兼容）；
+//   pre-step 改为 planner/commit 驱动：任务事件就绪提醒 / 陈旧兜底 / 极短进度行。
 import {
     MILESTONE_FAILED_REMINDER_TEXT,
     MILESTONE_REMINDER_CLASS,
     MILESTONE_REMINDER_STATE_FILE,
-    MILESTONE_REMINDER_TEXT,
     collectPendingMilestoneItems,
-    extractCompletionSentences,
+    commitMilestoneReminderAction,
     isMilestoneReminderEligible,
-    milestoneReminderCoolingDown,
-    milestoneReminderText,
     normalizeMilestoneReminderState,
+    planMilestoneReminderStep,
 } from './milestone-reminder.js';
+// ★★ 2026-12-26（B+C）：任务联动「已达标·待确认」（只读纯模块；index 只做回调和有界/缓存包装）。
+import {
+    TASK_READINESS_NOTICE_MAX_ITEMS,
+    TASK_READINESS_STATE_DIR,
+    buildTaskReadinessNotice,
+    computeTaskReadiness,
+    emptyTaskReadiness,
+    readCaptainTeam,
+} from './task-readiness.js';
 // ★★ 2026-12-17：目标创建提醒（纯逻辑在 goal-create-reminder.js；这里只做接线）。
 import {
     GOAL_CREATE_REMINDER_CLASS,
@@ -4423,6 +4432,151 @@ export const GOAL_UPDATE_TOOLS = Object.freeze([
     'goal_milestone',
 ]);
 
+// ── ★★ 2026-12-26（t6 / t12 F1+F2）：taskReadinessOf 回调的有界等待与按会话短 TTL 缓存 ──────────
+/** 按会话复用的 taskReadiness 短 TTL（毫秒）：TTL 内重复 GET / reader 不再重读团队 + 账本。 */
+export const TASK_READINESS_CACHE_TTL_MS = 2000;
+/** 单次 taskReadinessOf await 的超时上限（毫秒）：超时按 undefined（省略字段）降级，不挂住状态路由 / 投影 reader。 */
+export const TASK_READINESS_AWAIT_TIMEOUT_MS = 800;
+/** 缓存最多保留的会话数（防无限增长；超出按插入顺序淘汰最旧）。 */
+export const TASK_READINESS_CACHE_MAX_SESSIONS = 100;
+
+/**
+ * 造一个带「有界等待 + 按会话短 TTL 缓存 + 单飞」的 taskReadiness 读取器（t12-F1/F2）。
+ *
+ * 行为：
+ *   · 缓存命中（未过 TTL）→ 直接返回上次结果，**不再调用 compute**；不同会话互不串；
+ *   · 同一会话并发请求 → 共用同一个在途 promise（单飞，compute 只调一次）；
+ *   · compute 抛错 / reject → 记 warn，返回 undefined（调用方省略字段）；不产生未处理 rejection；
+ *   · compute 超过 timeoutMs 仍未 settle → 本调用返回 undefined（调用方省略字段 + warn）；
+ *     在途 promise 继续被内部接住；它之后若成功，结果写入缓存供下一次使用；
+ *   · TTL 到期后一定重新 compute，**绝不回退旧的过期值**（刷新失败就按 undefined 省略，不亮错）；
+ *   · compute 返回 null 也原样返回并缓存（状态路由据约定落 unavailable 空对象）；undefined 不缓存。
+ *
+ * @param {{compute?: (sessionId: string) => any, ttlMs?: number, timeoutMs?: number, maxSessions?: number, now?: () => number, logger?: any}} [deps]
+ * @returns {{read: (sessionId: string) => Promise<any>, invalidate: (sessionId?: string) => void, clear: () => void, stats: () => {computeCalls: number, cacheSize: number, inflight: number}}}
+ */
+export function createTaskReadinessCache({
+    compute = null,
+    ttlMs = TASK_READINESS_CACHE_TTL_MS,
+    timeoutMs = TASK_READINESS_AWAIT_TIMEOUT_MS,
+    maxSessions = TASK_READINESS_CACHE_MAX_SESSIONS,
+    now = () => Date.now(),
+    logger = console,
+} = {}) {
+    const ttl = Number.isFinite(Number(ttlMs)) && Number(ttlMs) >= 0 ? Number(ttlMs) : TASK_READINESS_CACHE_TTL_MS;
+    const limitMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : TASK_READINESS_AWAIT_TIMEOUT_MS;
+    const cap = Number.isFinite(Number(maxSessions)) && Number(maxSessions) > 0 ? Math.floor(Number(maxSessions)) : TASK_READINESS_CACHE_MAX_SESSIONS;
+    const clock = () => {
+        try {
+            const value = Number(typeof now === 'function' ? now() : Date.now());
+            return Number.isFinite(value) ? value : 0;
+        } catch {
+            // degrade: 时钟读不到 → 0（缓存仍按首次时间工作，绝不抛穿调用方）
+            return 0;
+        }
+    };
+    const cache = new Map();
+    const inflight = new Map();
+    const generations = new Map();
+    let epoch = 0;
+    let computeCalls = 0;
+    const read = async (sessionId) => {
+        const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+        if (id === '' || typeof compute !== 'function') return undefined;
+        const stamp = clock();
+        const cached = cache.get(id);
+        if (cached && cached.expiresAt > stamp) return cached.value;
+        if (cached) cache.delete(id); // 过期即弃：刷新失败也不回退旧值
+        let pending = inflight.get(id);
+        if (!pending) {
+            computeCalls += 1;
+            // ★ 失效代次：invalidate/clear 之后才落地的旧在途结果不得回写缓存，也不得误删新的在途 promise。
+            const tokenEpoch = epoch;
+            const tokenGeneration = generations.get(id) ?? 0;
+            pending = (async () => {
+                try {
+                    return { ok: true, value: await compute(id) };
+                } catch (error) {
+                    // degrade: 任务联动只读失败 → 省略字段（fail-open），不形成未处理 rejection
+                    logger?.warn?.(`[dsh-goal-contract] 任务联动就绪读取失败（fail-open 省略 taskReadiness）: ${error?.message ?? error}`);
+                    return { ok: false };
+                }
+            })()
+                .then((result) => {
+                    try {
+                        const fresh = epoch === tokenEpoch && (generations.get(id) ?? 0) === tokenGeneration;
+                        if (fresh && result.ok === true && result.value !== undefined) {
+                            const at = clock();
+                            if (cache.size >= cap && !cache.has(id)) {
+                                const oldest = cache.keys().next().value;
+                                cache.delete(oldest);
+                            }
+                            cache.set(id, { value: result.value, expiresAt: at + ttl });
+                        }
+                    } catch {
+                        // degrade: 写缓存失败不影响本次返回
+                    }
+                    return result;
+                })
+                .finally(() => {
+                    try {
+                        if (inflight.get(id) === pending) inflight.delete(id);
+                    } catch {
+                        // degrade: 清理失败不影响结果
+                    }
+                });
+            inflight.set(id, pending);
+        }
+        let timer = null;
+        const timeout = new Promise((resolve) => {
+            timer = setTimeout(() => resolve({ timedOut: true }), limitMs);
+            try { timer.unref?.(); } catch { /* degrade: unref 不支持不影响定时器 */ }
+        });
+        let outcome;
+        try {
+            outcome = await Promise.race([pending, timeout]);
+        } catch (error) {
+            // degrade: 理论上 pending 不会 reject；兜底仍按省略字段
+            logger?.warn?.(`[dsh-goal-contract] 任务联动就绪等待异常（fail-open 省略 taskReadiness）: ${error?.message ?? error}`);
+            return undefined;
+        } finally {
+            if (timer !== null) clearTimeout(timer);
+        }
+        if (outcome && outcome.timedOut === true) {
+            logger?.warn?.(`[dsh-goal-contract] 任务联动就绪读取超时（>${limitMs}ms；fail-open 省略 taskReadiness）`);
+            return undefined;
+        }
+        if (!outcome || outcome.ok !== true) return undefined;
+        return outcome.value;
+    };
+    const invalidate = (sessionId) => {
+        try {
+            if (typeof sessionId === 'string' && sessionId.trim() !== '') {
+                const id = sessionId.trim();
+                cache.delete(id);
+                generations.set(id, (generations.get(id) ?? 0) + 1);
+                // 解除该会话当前在途：下一次 read 立刻重新 compute；旧在途结果因代次不符不会回写缓存。
+                inflight.delete(id);
+            } else {
+                epoch += 1;
+                generations.clear();
+                cache.clear();
+                inflight.clear();
+            }
+        } catch {
+            // degrade: 失效失败不影响功能
+        }
+    };
+    const clear = () => {
+        epoch += 1;
+        generations.clear();
+        cache.clear();
+        inflight.clear();
+    };
+    const stats = () => ({ computeCalls, cacheSize: cache.size, inflight: inflight.size });
+    return { read, invalidate, clear, stats };
+}
+
 /**
  * ★★ 2026-12-15（t10，用户拍板）：这个会话名下**还有几个子代理正在跑**？
  *
@@ -5836,14 +5990,13 @@ export function apply(ctx, config = {}) {
   //   ★ 顺带把 stderr 调试开关也定下来（默认关：探针只写文件，不挤宿主 stderr）。
   configureProjProbe({ stateDir: diagnosticDir });
 
-  // ── ★★ 2026-12-17：里程碑更新提醒的运行态（2026-12-19 起冷却中命中当场丢弃、不再落盘待发）──
+  // ── ★★ 2026-12-17：里程碑更新提醒的运行态（2026-12-26 B+C：旧内存命中已删除，改状态 v3 planner/commit）──
   //   ★ 全部放在 apply 的闭包里（不跨实例共享，避免测试 / 多次挂载串状态）：
-  //     · milestoneFinalReply：会话 → 最新一步的用户可见回复正文（{turn, step, texts}）；
-  //     · milestonePendingHits：会话 → 冷却已满足的新命中（仅内存、只给紧接的一个模型步；pre-step 读后即删，
-  //       不落盘、不跨步、不跨重启 —— 旧状态文件里的旧待发字段一律忽略且不再写回）；
-  //     · milestoneReminderState：状态文件的内存副本（stepSeq / 上次实际注入 / 未过提醒 / 未过水位）。
+  //     · milestoneFinalReply：会话 → 最新一步的用户可见回复正文（{turn, step, texts}；只给「待用户决定提醒」用）；
+  //     · milestoneReminderState：状态文件的内存副本（v3：stepSeq / 上次实际注入 / 未过提醒 / 未过水位 /
+  //       就绪 pending+notified / 进度指纹 / 陈旧计时；旧 v1/v2 读入即归一化）。
+  //     · milestonePendingHits（旧冷却命中内存箱）已随旧完成句路径一并删除。
   const milestoneFinalReply = new Map();
-  const milestonePendingHits = new Map();
   let milestoneReminderState = null;
   const milestoneSessionStateOf = (sessionId) => {
       if (milestoneReminderState === null) {
@@ -5859,6 +6012,15 @@ export function apply(ctx, config = {}) {
               lastInjectedAt: 0,
               pendingFailedReminder: false,
               acceptanceFailedWatermark: -1,
+              // v3 新字段（与 normalizeMilestoneReminderState 的默认值一致）
+              lastProgressFingerprint: '',
+              lastProgressTurn: 0,
+              lastProgressAt: 0,
+              lastPendingSignature: '',
+              lastPendingChangeStep: 0,
+              lastStaleAttemptStep: 0,
+              readyPending: [],
+              readyNotified: [],
           };
           Object.defineProperty(sessions, sessionId, {
               value: entry,
@@ -5869,6 +6031,18 @@ export function apply(ctx, config = {}) {
       }
       // 旧状态文件里残留的旧待发标记由 normalize 归一化时丢弃（不补发），这里拿到的 entry 已是现行白名单字段。
       return entry;
+  };
+
+  // ── ★★ 2026-12-26（t6 / t12 F1+F2）：taskReadinessOf 回调（只读、有界等待、按会话短 TTL 缓存）─────
+  //   · 引擎在 ledger 建好后初始化（见下）；tools / state-route / projection reader 三处共用同一个回调；
+  //   · 工具调用事件（tool/call、tool/result 等）与目标工具写成功时失效该会话缓存，避免 TTL 内亮旧状态；
+  //   · 回调超时/失败只返回 undefined（状态路由/reader 省略字段、仍 200），不阻塞、不留未处理 rejection。
+  let taskReadinessEngine = null;
+  const taskReadinessOf = (sessionId) => (
+      taskReadinessEngine === null ? Promise.resolve(undefined) : taskReadinessEngine.read(sessionId)
+  );
+  const invalidateTaskReadiness = (sessionId) => {
+      try { taskReadinessEngine?.invalidate(sessionId); } catch { /* degrade: 缓存失效失败不影响功能 */ }
   };
   // ── ★★ 2026-12-17：目标创建提醒的运行态（只在 apply 闭包内；每 root 会话独立）────
   //   · goalCreateReminderState：状态文件的内存副本（上次实际注入或抑制的 turn 键 + 完成冻结起点）；
@@ -5990,6 +6164,8 @@ export function apply(ctx, config = {}) {
                 ledger: goalContractLedger,
                 stateDir: diagnosticDir,
                 logger,
+                // ★★ 2026-12-26（t6 / t5 接口）：投影读取路径同样下发 taskReadiness（有界+缓存回调）
+                taskReadinessOf,
               });
               return readGoalContractState(targetSessionId);
             },
@@ -6091,6 +6267,104 @@ export function apply(ctx, config = {}) {
     //   ⇒ 被 publisher 的 catch 吃掉 ⇒ 状态永远发不出去（read-failed）。
     //   task-85 那次只搬走了声明（块作用域的坑），**回填那一行没写**。
     goalContractLedger = ledger;
+
+    // ★★ 2026-12-26（t6）：任务联动就绪回调 — 只读账本 + 只读 `.agent-teams/<teamId>/team.json`；
+    //   外面套 createTaskReadinessCache（按会话 2000ms TTL + 单飞 + 800ms 有界等待）。
+    try {
+        taskReadinessEngine = createTaskReadinessCache({
+            logger,
+            compute: async (targetSessionId) => {
+                const id = String(targetSessionId ?? '').trim();
+                if (id === '') return emptyTaskReadiness('unavailable');
+                let contract = null;
+                let entries = [];
+                try {
+                    contract = await ledger.read(id);
+                    entries = await ledger.history(id);
+                } catch (error) {
+                    // degrade: 账本读失败 → 空 degraded（不抛、不写账本）
+                    logger?.warn?.(`[${name}] 任务联动读账本失败（降级为空）: ${error?.message ?? error}`);
+                    return emptyTaskReadiness('degraded');
+                }
+                let workspaceRoot = '';
+                try {
+                    const sessions = [];
+                    try {
+                        const handle = resolveGoalContractSessionHandle(ctx, id);
+                        if (handle) sessions.push(handle);
+                    } catch {
+                        // degrade: 会话句柄取不到 → 试 agents 服务
+                    }
+                    try {
+                        let agentsService = null;
+                        try {
+                            agentsService = serviceOf(ctx, 'agents');
+                        } catch {
+                            // degrade: agents 服务经 reflect 取不到 → 退回 ctx.get（再取不到就按无 agents）
+                            agentsService = null;
+                        }
+                        if (!agentsService && typeof ctx?.get === 'function') {
+                            try {
+                                agentsService = ctx.get('agents') ?? null;
+                            } catch {
+                                // degrade: ctx.get('agents') 不可用 → 当作没有 agents 服务
+                                agentsService = null;
+                            }
+                        }
+                        const agent = agentsService && typeof agentsService.get === 'function' ? agentsService.get(id) : null;
+                        if (agent?.session) sessions.push(agent.session);
+                        else if (agent) sessions.push(agent);
+                    } catch {
+                        // degrade: agents 服务取不到 → 继续用已有候选
+                    }
+                    for (const session of sessions) {
+                        try {
+                            const root = sessionWorkspaceOf({ session }, {
+                                hostDirectoryOf: (inner) => {
+                                    const svc = typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : null;
+                                    if (!svc || typeof svc.get !== 'function') return '';
+                                    const s = inner?.session ?? inner?.agent?.session;
+                                    if (!s || typeof s !== 'object') return '';
+                                    return svc.get(s);
+                                },
+                                headerCwdOf: (inner) => {
+                                    const s = inner?.session ?? inner?.agent?.session;
+                                    const cwd = s?.header?.cwd;
+                                    return typeof cwd === 'string' ? cwd : '';
+                                },
+                                rememberedOf: () => '',
+                            });
+                            if (root !== '') { workspaceRoot = root; break; }
+                        } catch {
+                            // degrade: 单个会话候选解析失败 → 试下一个
+                        }
+                    }
+                } catch (error) {
+                    // degrade: 工作区解析异常 → 按无工作区降级，绝不抛穿回调
+                    logger?.debug?.(`[${name}] 任务联动工作区解析失败: ${error?.message ?? error}`);
+                }
+                if (workspaceRoot === '') {
+                    return computeTaskReadiness({
+                        contract,
+                        entries,
+                        teamRead: { ok: false, status: 'degraded', reason: 'no-workspace', teamId: '', captainSessionId: '', createdAt: 0, team: null, scanned: 0, skipped: 0, readAt: Date.now() },
+                        now: Date.now(),
+                    });
+                }
+                const teamRead = readCaptainTeam({
+                    workspaceRoot,
+                    sessionId: id,
+                    stateDir: TASK_READINESS_STATE_DIR,
+                    now: Date.now(),
+                });
+                return computeTaskReadiness({ contract, entries, teamRead, now: Date.now() });
+            },
+        });
+    } catch (error) {
+        // degrade: 引擎初始化失败 → 回调返回 undefined（工具/面板省略字段，其它功能照旧）
+        taskReadinessEngine = null;
+        logger?.warn?.(`[${name}] 任务联动回调初始化失败（将省略 taskReadiness）: ${error?.message ?? error}`);
+    }
 
     // ★★ t99：账本分片**保留策略**（用户拍板：只保留最近 30 天）——
     //   启动时清一次（节流：apply() 再被调用也不重扫），只动 `<stateDir>/ledger/` 这一层的 `.jsonl`。
@@ -9598,6 +9872,8 @@ const rememberAction = (sessionId, execution) => {
         //   （实现在 runMilestoneReviewEvidence，位于挂载主链之外）。这里只转发、不含 await
         //   （挂载主链守卫 rules.test.mjs 要求）；payload 键集保持不变，parent Agent 走第二参数。
         reviewEvidence: (payload, callContext) => runMilestoneReviewEvidence(payload, callContext),
+        // ★★ 2026-12-26（t6 / t4 接口）：工具层 goal_milestone(list) 注入同一份只读任务联动回调
+        taskReadinessOf,
         onToolsRegistered: (count) => {
           service.toolsRegistered = count > 0;
           if (count <= 0) {
@@ -9864,6 +10140,8 @@ const rememberAction = (sessionId, execution) => {
       logger,
       // 人话附注（老记录的人话）在插件状态目录里，与账本同目录。
       stateDir: diagnosticDir,
+      // ★★ 2026-12-26（t6 / t5 接口）：状态路由下发 taskReadiness（有界+缓存回调；抛错/超时省略字段仍 200）
+      taskReadinessOf,
       // ★★ t5：待答问题的答案写回（面板点「提交」→ 用 steer 送回模型）。
       //   ★ registerStateRoute 会把它转发给 createStateRouteHandler（不转发 = 点了没反应）。
       answerGoalQuestion,
@@ -10742,15 +11020,14 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
-                    // ── ★★ 2026-12-17：里程碑更新提醒与未过提醒（事件触发 → 下一个模型步注入）──────
-                    //   ★ 2026-12-19 方案模块 2.1：冷却中命中已在 turn-stopping 当场丢弃（不写待发、不排下次）；
-                    //     冷却满足后的新命中只在内存 milestonePendingHits 里等紧接的一个模型步（pre-step 读后即删，不落盘/不跨重启）。
-                    //     本步再核资格（目标仍 active + 有未勾项 + 不在等拍板/待确认完成 + 无待确认完成申请）与开关；失格、读失败或仍在冷却都丢弃不补发。
-                    //     开关关掉时仍走统一注入出口写 injected:false 审计；只有真正 injected 才更新 lastInjected*。
-                    //   ★ 未过提醒：按账本条目形状识别「验收被拒 reject / 验收相关 owe（reviewer-down: / milestone-lock:）」，
-                    //     用持久水位只对新出现的事件在下一个模型步注入一次；旧账本首见只记水位不补提醒；不受 24 步/4 turn 冷却限制。
-                    //   ★ 两类共用 class 'milestone-reminder' 与同一个设置开关，都走统一出口 injectWithAudit。
-                    //   ★ 整块 fail-open：出错只 debug，绝不影响这一轮。
+                    // ── ★★ 2026-12-26（B+C / t6）：里程碑提醒 = 任务事件就绪提醒 + 陈旧兜底 + 极短进度行 + 一次性未过提醒 ──
+                    //   · 旧完成句路径已退场：不再读最终回复完成句、不再用 milestonePendingHits/旧双冷却/固定 179 字文案驱动运行层。
+                    //   · 纯逻辑在 milestone-reminder.js（plan/commit）与 task-readiness.js（只读团队 + 任务绑定）；
+                    //     这里只做接线：观测 → 逐个动作经统一出口 injectWithAudit（class=milestone-reminder，共用总开关）→ 按实际结果 commit。
+                    //   · 冷却只限频、不丢未解决事件（readyPending/readyNotified 持久在状态 v3）；进度行不更新 lastInjected*。
+                    //   · 开关关闭：仍走统一出口写 injected:false/chars:0；suppressed 提交各自已抑制标记，不更新 lastInjected*、重开不补发。
+                    //   · 未过提醒：行为逐字不变（持久水位、一次性、不按冷却卡、不更新 lastInjected*）。
+                    //   · 整块 fail-open：出错只 debug，绝不影响这一轮。
                     try {
                         const milestoneEntry = milestoneSessionStateOf(sessionId);
                         const currentStep = Math.max(0, Number(milestoneEntry.stepSeq) || 0);
@@ -10758,6 +11035,14 @@ const rememberAction = (sessionId, execution) => {
                             ? Number(injectionContext.turn)
                             : 0;
                         let milestoneStateDirty = false;
+                        let currentEntry = milestoneEntry;
+                        const replaceMilestoneEntry = (nextEntry) => {
+                            if (!nextEntry || typeof nextEntry !== 'object' || Array.isArray(nextEntry)) return;
+                            if (milestoneReminderState && milestoneReminderState.sessions) {
+                                milestoneReminderState.sessions[sessionId] = nextEntry;
+                            }
+                            currentEntry = nextEntry;
+                        };
                         // ① 未过事件水位：读账本，识别新出现的验收未过条目（reject / 验收相关 owe）。
                         let milestoneLedgerEntries = null;
                         try {
@@ -10768,89 +11053,202 @@ const rememberAction = (sessionId, execution) => {
                         }
                         if (Array.isArray(milestoneLedgerEntries)) {
                             const failureCount = countMilestoneAcceptanceFailures(milestoneLedgerEntries);
-                            const previousWatermark = Number.isInteger(milestoneEntry.acceptanceFailedWatermark)
-                                ? milestoneEntry.acceptanceFailedWatermark
+                            const previousWatermark = Number.isInteger(currentEntry.acceptanceFailedWatermark)
+                                ? currentEntry.acceptanceFailedWatermark
                                 : -1;
                             if (previousWatermark < 0) {
                                 // 旧账本 / 首次遇到：先把水位记到当前值，不翻旧账补提醒。
-                                milestoneEntry.acceptanceFailedWatermark = failureCount;
+                                currentEntry.acceptanceFailedWatermark = failureCount;
                                 milestoneStateDirty = true;
                             } else if (failureCount > previousWatermark) {
-                                milestoneEntry.acceptanceFailedWatermark = failureCount;
-                                milestoneEntry.pendingFailedReminder = true;
+                                currentEntry.acceptanceFailedWatermark = failureCount;
+                                currentEntry.pendingFailedReminder = true;
                                 milestoneStateDirty = true;
                             } else if (failureCount < previousWatermark) {
                                 // 账本被重置 / 换新：水位回落到当前数量，但不制造提醒。
-                                milestoneEntry.acceptanceFailedWatermark = failureCount;
+                                currentEntry.acceptanceFailedWatermark = failureCount;
                                 milestoneStateDirty = true;
                             }
                         }
-                        // ② 里程碑更新提醒：只消费上一轮 turn-stopping 在冷却满足后留下的内存命中（读后即删，只此一次）。
-                        const milestonePendingHit = milestonePendingHits.get(sessionId) ?? null;
-                        milestonePendingHits.delete(sessionId);
-                        if (milestonePendingHit) {
-                            let eligibleForReminder = null;
-                            let milestoneContractForStep = null;
-                            let milestoneEntriesForStep = null;
+                        // ② 新提醒（就绪 / 陈旧 / 进度行）：账本 entries 读成功才规划；契约读失败（异常）不推进/不清状态。
+                        if (Array.isArray(milestoneLedgerEntries)) {
+                            let milestoneContractForStep;
                             try {
                                 milestoneContractForStep = await ledger.read(sessionId);
-                                milestoneEntriesForStep = Array.isArray(milestoneLedgerEntries)
-                                    ? milestoneLedgerEntries
-                                    : await ledger.history(sessionId);
-                                eligibleForReminder = isMilestoneReminderEligible(milestoneContractForStep, milestoneEntriesForStep);
                             } catch (error) {
-                                // degrade: 资格预检失败 ⇒ 本次命中丢弃（不再留待下一步补发）
-                                eligibleForReminder = null;
-                                logger.debug?.(`[${name}] 里程碑更新提醒资格预检失败（本次命中丢弃）: ${error?.message ?? error}`);
+                                // degrade: 读契约失败 → 本步不规划、不推进/不清就绪或进度状态
+                                milestoneContractForStep = undefined;
+                                logger.debug?.(`[${name}] 里程碑提醒读契约失败（本步不提醒、不推进）: ${error?.message ?? error}`);
                             }
-                            if (eligibleForReminder === true) {
-                                const cooling = milestoneReminderCoolingDown({
-                                    currentStep,
-                                    currentTurn,
-                                    lastInjectedStep: milestoneEntry.lastInjectedStep,
-                                    lastInjectedTurn: milestoneEntry.lastInjectedTurn,
-                                });
-                                if (!cooling) {
-                                    let pendingKeys = '';
-                                    let reminderText = MILESTONE_REMINDER_TEXT;
+                            if (milestoneContractForStep !== undefined) {
+                                const eligibleForStep = isMilestoneReminderEligible(milestoneContractForStep, milestoneLedgerEntries);
+                                let readinessForStep = null;
+                                if (eligibleForStep) {
+                                    let workspaceRootForStep = '';
                                     try {
-                                        const pendingItems = collectPendingMilestoneItems(
-                                            milestoneContractForStep,
-                                            milestoneEntriesForStep,
-                                        );
-                                        pendingKeys = pendingItems.map((one) => one.key).join('、');
-                                        const composed = milestoneReminderText(pendingItems);
-                                        if (composed !== '') reminderText = composed;
+                                        workspaceRootForStep = sessionWorkspaceOf(payload, {
+                                            hostDirectoryOf: (inner) => {
+                                                const svc = typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : null;
+                                                if (!svc || typeof svc.get !== 'function') return '';
+                                                const s = inner?.session ?? inner?.agent?.session;
+                                                if (!s || typeof s !== 'object') return '';
+                                                return svc.get(s);
+                                            },
+                                            headerCwdOf: (inner) => {
+                                                const s = inner?.session ?? inner?.agent?.session;
+                                                const cwd = s?.header?.cwd;
+                                                return typeof cwd === 'string' ? cwd : '';
+                                            },
+                                            rememberedOf: (inner) => {
+                                                try {
+                                                    const innerId = sessionIdOf(inner ?? {});
+                                                    return innerId === '' ? '' : String(sessionRoots.get(innerId) ?? '');
+                                                } catch {
+                                                    // degrade: 可信根台账取不到 → 当作没有记住的根
+                                                    return '';
+                                                }
+                                            },
+                                        });
                                     } catch {
-                                        // degrade: 审计理由里的未勾项清单取不到不影响注入（仍用固定文案 B）
-                                        pendingKeys = '';
+                                        // degrade: 会话工作区解析失败 → 按无工作区降级（不读团队）
+                                        workspaceRootForStep = '';
                                     }
-                                    const reminderOut = injectWithAudit(decision, {
-                                        stateDir: diagnosticDir,
-                                        sessionId,
-                                        turn: currentTurn,
-                                        toggles: injectionToggles,
-                                        className: MILESTONE_REMINDER_CLASS,
-                                        text: reminderText,
-                                        reason: `命中可能的完成句且存在未勾项${pendingKeys === '' ? '' : `（未勾 ${pendingKeys}）`}`,
-                                    });
-                                    decision = reminderOut.decision;
-                                    if (reminderOut.injected) {
-                                        // 只有实际注入成功才更新冷却时间（开关关掉/未注入不更新）。
-                                        milestoneEntry.lastInjectedStep = currentStep;
-                                        milestoneEntry.lastInjectedTurn = currentTurn;
-                                        milestoneEntry.lastInjectedAt = Date.now();
-                                        milestoneStateDirty = true;
-                                        logger.info?.(`[${name}] 里程碑更新提醒已注入（step=${currentStep} turn=${currentTurn}）`);
+                                    if (workspaceRootForStep === '') {
+                                        readinessForStep = emptyTaskReadiness('degraded');
+                                    } else {
+                                        try {
+                                            const teamReadForStep = readCaptainTeam({
+                                                workspaceRoot: workspaceRootForStep,
+                                                sessionId,
+                                                stateDir: TASK_READINESS_STATE_DIR,
+                                                now: Date.now(),
+                                            });
+                                            readinessForStep = computeTaskReadiness({
+                                                contract: milestoneContractForStep,
+                                                entries: milestoneLedgerEntries,
+                                                teamRead: teamReadForStep,
+                                                now: Date.now(),
+                                            });
+                                        } catch (error) {
+                                            // degrade: 任务联动读盘/判定失败 → 空 degraded（不回退完成句旧路）
+                                            readinessForStep = emptyTaskReadiness('degraded');
+                                            logger.debug?.(`[${name}] 任务联动计算失败（按空降级）: ${error?.message ?? error}`);
+                                        }
                                     }
                                 }
-                                // cooling === true：本次命中丢弃（不留待发）。
+                                const allowProgress = currentTurn > 0
+                                    ? Number(currentEntry.lastProgressTurn) !== currentTurn
+                                    : true;
+                                const plan = planMilestoneReminderStep({
+                                    entry: currentEntry,
+                                    contract: milestoneContractForStep,
+                                    ledgerEntries: milestoneLedgerEntries,
+                                    taskReadiness: readinessForStep,
+                                    currentStep,
+                                    currentTurn,
+                                    allowProgress,
+                                    now: Date.now(),
+                                });
+                                if (plan && plan.entry && typeof plan.entry === 'object') {
+                                    let entryChanged = plan.changed === true;
+                                    if (!entryChanged) {
+                                        try {
+                                            entryChanged = JSON.stringify(plan.entry) !== JSON.stringify(currentEntry);
+                                        } catch {
+                                            // degrade: 序列化比较失败 → 按有变化处理（宁可多重写一次状态）
+                                            entryChanged = true;
+                                        }
+                                    }
+                                    if (entryChanged) {
+                                        replaceMilestoneEntry(plan.entry);
+                                        milestoneStateDirty = true;
+                                    }
+                                }
+                                const actions = Array.isArray(plan?.actions) ? plan.actions : [];
+                                for (const action of actions) {
+                                    try {
+                                        let reminderText = '';
+                                        if (action?.type === 'readiness') {
+                                            // 待提醒就绪项按 planner 的 readyPending 顺序排（前 3 条 = action.keys），
+                                            // 把全部 pending-ready 项交给 builder：它自取前 3 并提示「另有 N 条」。
+                                            const byKey = new Map();
+                                            for (const item of (readinessForStep?.items ?? [])) {
+                                                if (!item || item.state !== 'ready') continue;
+                                                const key = String(item.targetKey ?? '');
+                                                if (key !== '' && !byKey.has(key)) byKey.set(key, item);
+                                            }
+                                            const orderedItems = [];
+                                            for (const pendingEntry of (currentEntry.readyPending ?? [])) {
+                                                const item = byKey.get(String(pendingEntry?.key ?? ''));
+                                                if (item) orderedItems.push(item);
+                                            }
+                                            if (orderedItems.length === 0) {
+                                                for (const key of (Array.isArray(action.keys) ? action.keys : [])) {
+                                                    const item = byKey.get(String(key));
+                                                    if (item) orderedItems.push(item);
+                                                }
+                                            }
+                                            let pendingItemsForNotice = [];
+                                            try {
+                                                pendingItemsForNotice = collectPendingMilestoneItems(milestoneContractForStep, milestoneLedgerEntries);
+                                            } catch {
+                                                // degrade: 未勾清单取不到 → 文案不带未勾 N（不影响节点口径/提醒）
+                                                pendingItemsForNotice = [];
+                                            }
+                                            reminderText = buildTaskReadinessNotice({
+                                                teamId: readinessForStep?.teamId ?? '',
+                                                items: orderedItems,
+                                                pendingItems: pendingItemsForNotice,
+                                            }, { maxItems: TASK_READINESS_NOTICE_MAX_ITEMS });
+                                        } else if (action?.type === 'stale' || action?.type === 'progress') {
+                                            reminderText = String(action.text ?? '');
+                                        }
+                                        if (reminderText === '') continue;
+                                        const reminderOut = injectWithAudit(decision, {
+                                            stateDir: diagnosticDir,
+                                            sessionId,
+                                            turn: currentTurn,
+                                            toggles: injectionToggles,
+                                            className: MILESTONE_REMINDER_CLASS,
+                                            text: reminderText,
+                                            reason: String(action?.reason ?? ''),
+                                        });
+                                        decision = reminderOut.decision;
+                                        const suppressed = injectionToggles?.[MILESTONE_REMINDER_CLASS] === false;
+                                        const committed = commitMilestoneReminderAction({
+                                            entry: currentEntry,
+                                            action,
+                                            injected: reminderOut.injected === true,
+                                            suppressed,
+                                            currentStep,
+                                            currentTurn,
+                                            now: Date.now(),
+                                        });
+                                        if (committed && typeof committed === 'object') {
+                                            let committedChanged = false;
+                                            try {
+                                                committedChanged = JSON.stringify(committed) !== JSON.stringify(currentEntry);
+                                            } catch {
+                                                // degrade: 序列化比较失败 → 按有变化处理（宁可多重写一次状态）
+                                                committedChanged = true;
+                                            }
+                                            if (committedChanged) {
+                                                replaceMilestoneEntry(committed);
+                                                milestoneStateDirty = true;
+                                            }
+                                        }
+                                        if (reminderOut.injected) {
+                                            logger.info?.(`[${name}] 里程碑提醒已注入（type=${String(action?.type ?? '')} step=${currentStep} turn=${currentTurn}）`);
+                                        }
+                                    } catch (error) {
+                                        // degrade: 单个提醒动作失败不影响其余动作与这一轮
+                                        logger.debug?.(`[${name}] 里程碑提醒动作处理失败（跳过该动作）: ${error?.message ?? error}`);
+                                    }
+                                }
                             }
-                            // eligibleForReminder !== true：目标失格（非 active / 无未勾项 / 等拍板 / 待确认完成 / 无契约）
-                            // 或读失败 ⇒ 本次命中丢弃，不写注入审计、不补发旧提醒。
                         }
                         // ③ 一次性未过提醒：新 reject / 验收相关 owe 之后的下一个模型步注入一次（不按冷却卡）。
-                        if (milestoneEntry.pendingFailedReminder === true) {
+                        if (currentEntry.pendingFailedReminder === true) {
                             const failedOut = injectWithAudit(decision, {
                                 stateDir: diagnosticDir,
                                 sessionId,
@@ -10861,7 +11259,7 @@ const rememberAction = (sessionId, execution) => {
                                 reason: '验收未过提醒：新出现验收被拒或验收员未评审（一次性，共用里程碑更新提醒开关）',
                             });
                             decision = failedOut.decision;
-                            milestoneEntry.pendingFailedReminder = false;
+                            currentEntry.pendingFailedReminder = false;
                             milestoneStateDirty = true;
                             if (failedOut.injected) {
                                 logger.info?.(`[${name}] 里程碑未过提醒已注入（turn=${currentTurn}）`);
@@ -12042,6 +12440,9 @@ const rememberAction = (sessionId, execution) => {
                             ?? '',
                         ).trim();
                         if (evtSid !== '') {
+                            // ★★ 2026-12-26（t6 / t12-F2）：目标工具写成功 → 失效该会话任务联动缓存，
+                            //   随后 publish 重建载荷时现读团队/账本（不让 TTL 内的旧就绪/旧勾选态继续下发）。
+                            invalidateTaskReadiness(evtSid);
                             void publishGoalContractState(evtSid)
                                 .then((published) => {
                                     // ★★★ t147：默认不打（见 GOAL_DEBUG_ENABLED）。
@@ -12517,6 +12918,19 @@ const rememberAction = (sessionId, execution) => {
             }
 
             ctx.on('session/event', (session, event) => {
+                // ★★ 2026-12-26（t6 / t12-F2）：任何工具调用事件都可能改变团队任务状态或账本进度 →
+                //   失效该会话的 taskReadiness 短 TTL 缓存（下一步状态请求/投影 reader 现读最新；不给旧徽章/旧就绪）。
+                //   未知事件（含宿主 0.4 的 environment/change）不做任何计数/状态变更，原样安全忽略。
+                try {
+                    const evtType = typeof event?.type === 'string' ? event.type : '';
+                    if (evtType.startsWith('tool/')) {
+                        const cacheSid = String(session?.id ?? '');
+                        if (cacheSid !== '') invalidateTaskReadiness(cacheSid);
+                    }
+                } catch (error) {
+                    // degrade: 缓存失效失败不影响事件处理
+                    logger.debug?.(`[${name}] 任务联动缓存失效失败（忽略）: ${error?.message ?? error}`);
+                }
                 // ★★★ t31：新检测器 —— 记「模型正文」（只认 assistant/message；检测器自己会判）。
                 //   ★ 放在最前面：下面那些累积逻辑对形状有自己的要求（拿不到 sid 就早退），
                 //     新检测器不该被那些早退连带饿死。
@@ -13175,11 +13589,10 @@ const rememberAction = (sessionId, execution) => {
                     // 抓不到承诺是缺陷，但不许因此让整个 turn-stopping 崩掉。
                     logger.warn?.(`[${name}] 承诺捕获失败（本轮继续）：${error?.message ?? error}`);
                 }
-                // ── ★★ 2026-12-17：里程碑更新提醒 —— 评估本轮**最终回复**（必须 await）────
-                //   ★ 2026-12-19：最终可见回复**只读一次**，同时喂「里程碑更新评估」与「待用户决定分类」，之后统一清理。
-                //   ★ 里程碑：证据只取最终一步用户可见正文（已去 reasoning / 工具 / 注入区域）；正文含至少一句明确完成句（且未勾项目标可评估）后**先判冷却**：
-                //     仍在冷却（未同时满 24 模型步且 4 turn）⇒ 当场丢弃、不写待发、不保留候选；
-                //     冷却满足 ⇒ 只在内存 milestonePendingHits 记这次命中，等紧接的一个模型步 pre-step 再核资格与开关后注入一次。
+                // ── ★★ 2026-12-19：待用户决定提醒的最终回复读取 ────
+                //   ★ 2026-12-26（B+C）：旧「里程碑更新提醒只靠最终回复完成句」的评估分支已整体退场
+                //     （不再调用 extractCompletionSentences / 旧冷却 / milestonePendingHits）—— 新提醒在 pre-step 由
+                //     任务事件就绪 / 陈旧兜底 / 进度行驱动；本段最终可见回复只喂「待用户决定提醒」这一位消费者。
                 //   ★ 待用户决定提醒（仅主会话 root；不要求目标 active）：最终回复末尾 500 字命中「向用户要决定」⇒ 记一条待提醒
                 //     （一次只留一条，新问句重置起点）；本 turn 已调 goal_ask / 有挂起问题 ⇒ 抑制并清旧待提醒。
                 //     turn-end 只置到期（提问后紧接的下一 turn 结束），下一 pre-step 才注入。
@@ -13192,47 +13605,7 @@ const rememberAction = (sessionId, execution) => {
                         && Array.isArray(finalReply.texts)
                         && finalReply.texts.length > 0;
                     const replyText = hasFinalReply ? stripInjectedRegions(finalReply.texts.join('\n')).text : '';
-                    if (String(replyText ?? '').trim() !== '') {
-                        // ① 里程碑更新提醒评估（独立 try/catch：一处出错不连累另一消费者）。
-                        try {
-                            const reminderContract = await ledger.read(sessionId);
-                            const reminderEntries = await ledger.history(sessionId);
-                            if (isMilestoneReminderEligible(reminderContract, reminderEntries)) {
-                                const completionSentences = extractCompletionSentences(replyText);
-                                if (completionSentences.length > 0) {
-                                    const milestoneEntry = milestoneSessionStateOf(sessionId);
-                                    const hitTurnRaw = Number(currentTurns.get(sessionId));
-                                    const replyTurnRaw = Number(finalReply.turn);
-                                    const hitTurn = Number.isFinite(replyTurnRaw) && replyTurnRaw > 0
-                                        ? replyTurnRaw
-                                        : (Number.isFinite(hitTurnRaw) && hitTurnRaw > 0 ? hitTurnRaw : 0);
-                                    const hitStep = Math.max(0, Number(milestoneEntry.stepSeq) || 0);
-                                    const cooling = milestoneReminderCoolingDown({
-                                        currentStep: hitStep,
-                                        currentTurn: hitTurn,
-                                        lastInjectedStep: milestoneEntry.lastInjectedStep,
-                                        lastInjectedTurn: milestoneEntry.lastInjectedTurn,
-                                    });
-                                    if (cooling) {
-                                        // 冷却中命中：当场丢弃（不写待发、不排下次、不保留候选）。
-                                        milestonePendingHits.delete(sessionId);
-                                        logger.debug?.(`[${name}] 里程碑更新提醒命中在冷却期内，已丢弃（step=${hitStep} turn=${hitTurn}）`);
-                                    } else {
-                                        // 冷却满足：仅有这次新命中可在紧接的一个模型步注入（只存内存，pre-step 读后即删）。
-                                        milestonePendingHits.set(sessionId, {
-                                            at: Date.now(),
-                                            step: hitStep,
-                                            turn: hitTurn,
-                                        });
-                                    }
-                                }
-                            }
-                        } catch (error) {
-                            // degrade: 里程碑评估失败只记调试日志，不影响另一消费者与回合结束
-                            logger.debug?.(`[${name}] 里程碑更新提醒评估失败（不影响这一轮）: ${error?.message ?? error}`);
-                        }
-                    }
-                    // ② 待用户决定提醒分类（与里程碑共用上面这一次最终回复读取；不要求目标 active）。
+                    // 待用户决定提醒分类（不要求目标 active；无最终回复时仍要在 turn 结束推进到期判定）。
                     try {
                         if (sessionId !== '') {
                             const followupReplyLineage = describeSession(sessionId);

@@ -22,6 +22,137 @@ const BANNED_WORDS = Object.freeze([
     'dsh-mnemon', 'dsh-secret-vault', 'dsh-autorestart', 'dsh-agent-teams',
 ]);
 
+/**
+ * ★★★ 2026-12-26（B+C 任务联动，用户批准；契约 docs/requirements-reminder-bc-20261226.md §4.1/§4.5/§5.2/§5.3/§5.6）：
+ *
+ *   B+C 明确要求显式集成 AgentTeams：只读 `<workspace>/.agent-teams/<teamId>/team.json`，
+ *   在 goal_milestone(list) / bindingGuidance / 提醒里按契约点名 AgentTeams 与 coverageOf。
+ *   ⇒ 原「src 里不许出现具体生态名」守卫**保留其目的**（通用能力仍不许写死某家插件的工具名单），
+ *     只对真正实现 C 的 4 个 src 文件做**文件 × 词**级窄豁免（逐条写理由 + 证据行）。
+ *
+ *   ★ 不放宽的地方：
+ *     · 未登记的文件一律照旧扫 BANNED_WORDS（包括与集成无关的文件出现 `.agent-teams`）；
+ *     · 其它生态词（dsh-mnemon / dsh-secret-vault / dsh-autorestart / dsh-agent-teams）对**任何**文件都不豁免；
+ *     · 登记文件里出现未登记给它的词（例如 tools.js 里写 agent_teams）照旧红；
+ *     · 登记表本身封闭核对：文件必须存在于 src/、词必须在 BANNED_WORDS 内且真的出现在该文件、
+ *       理由 ≥8 字、证据行必须是 `src/<文件>.js:<行号> …` 且行号不越界（失效豁免当场红，不许静默放行）。
+ *   ★ 扫描读数（文件数 / 格数 / 放行格数 / 违规数）全部由扫描现算，不写死。
+ *
+ *   豁免文件 × 词清单（4 个文件）：
+ *     · src/task-readiness.js → agent-teams, agent_teams, AgentTeams, AgentTeam
+ *     · src/tools.js          → agent-teams, AgentTeams, AgentTeam
+ *     · src/milestone-reminder.js → AgentTeams, AgentTeam（仅 JSDoc）
+ *     · src/index.js          → agent-teams（仅注释）
+ */
+const ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
+    'src/task-readiness.js': Object.freeze({
+        words: Object.freeze(['agent-teams', 'agent_teams', 'AgentTeams', 'AgentTeam']),
+        reason: 'C 任务联动唯一读盘模块：只读工作区 .agent-teams/<teamId>/team.json，coverageOf 绑定引导逐字含 AgentTeams 与 agent_teams_create_task / agent_teams_edit_plan（契约 §4.1/§4.5/§5.1.1）',
+        evidence: Object.freeze([
+            'src/task-readiness.js:4 * ★ 它只做一件事：读当前工作区 `.agent-teams/<teamId>/team.json`（只读），把 AgentTeams 任务的通过记录',
+            "src/task-readiness.js:28 export const TASK_READINESS_STATE_DIR = '.agent-teams';",
+            'src/task-readiness.js:54 export const TASK_BINDING_GUIDANCE_TEXT = ... AgentTeams ... agent_teams_create_task ... agent_teams_edit_plan ...',
+            'src/task-readiness.js:561 : `.agent-teams/${tid}/${TASK_READINESS_TEAM_FILE}`,',
+            'src/task-readiness.js:870 path: `.agent-teams/${teamId}/${TASK_READINESS_TEAM_FILE}`,',
+        ]),
+    }),
+    'src/tools.js': Object.freeze({
+        words: Object.freeze(['agent-teams', 'AgentTeams', 'AgentTeam']),
+        reason: '工具层只读任务联动：goal_milestone(list) 任务联动块 / bindingGuidance / schema 描述按契约点名 AgentTeams、coverageOf 与 .agent-teams 证据路径（契约 §4.5/§5.3）',
+        evidence: Object.freeze([
+            'src/tools.js:4466 description: \'coverageOf 绑定引导…把里程碑 id（如 "m2"）、验收键（如 "m1/a1"）或精确标题写进 AgentTeams 任务的 coverageOf。\'',
+            'src/tools.js:4844 const header = `任务联动（AgentTeams，团队 ${teamId}；只读，不会自动勾选；验收仍走既有判据）：`;',
+            'src/tools.js:4913 description: \'只读任务联动（AgentTeams coverageOf 绑定）：ready/pending/blocked 与证据线索…\'',
+            'src/tools.js:6109 // ★★★ 2026-12-26（B+C）：**只读任务联动回调**（由 index.js 注入：读契约 + 账本 + `<workspace>/.agent-teams`',
+        ]),
+    }),
+    'src/milestone-reminder.js': Object.freeze({
+        words: Object.freeze(['AgentTeams', 'AgentTeam']),
+        reason: '仅模块头 JSDoc 说明提醒语义「AgentTeams 绑定任务全部通过 → 已达标·待确认」（契约 §5.2）；本模块不读团队文件、不依赖 AgentTeams，只 import rules.js / ledger.js',
+        evidence: Object.freeze([
+            'src/milestone-reminder.js:5 *   · 观测驱动：就绪提醒（AgentTeams 绑定任务全部通过 → 「已达标·待确认」）、',
+        ]),
+    }),
+    'src/index.js': Object.freeze({
+        words: Object.freeze(['agent-teams']),
+        reason: '仅注释说明 taskReadinessOf 回调读取 <workspace>/.agent-teams/<teamId>/team.json 的只读路径（契约 §5.6）；实际读盘在 src/task-readiness.js',
+        evidence: Object.freeze([
+            'src/index.js:6271 // ★★ 2026-12-26（t6）：任务联动就绪回调 — 只读账本 + 只读 `.agent-teams/<teamId>/team.json`；',
+        ]),
+    }),
+});
+
+/**
+ * 校验豁免登记表本身（封闭核对；不改任何源码）。
+ *
+ * @param {Map<string, string>} sourcesByName 文件名 → 源码全文。
+ * @returns {string[]} 问题清单（空 = 登记表干净）。
+ */
+function validateEcosystemExemptions(sourcesByName) {
+    const problems = [];
+    for (const [file, entry] of Object.entries(ECOSYSTEM_WORD_EXEMPTIONS)) {
+        const name = file.startsWith('src/') ? file.slice(4) : '';
+        const text = sourcesByName.get(name);
+        if (!text) {
+            problems.push(`${file} 不在 src/ 源码里（失效豁免，应删）`);
+            continue;
+        }
+        if (!Array.isArray(entry.words) || entry.words.length === 0) {
+            problems.push(`${file} 没有登记任何豁免词（不许整文件放行）`);
+        }
+        for (const word of entry.words ?? []) {
+            if (!BANNED_WORDS.includes(word)) {
+                problems.push(`${file} 登记了不在 BANNED_WORDS 里的词「${word}」`);
+            } else if (!text.includes(word)) {
+                problems.push(`${file} 登记豁免词「${word}」但该文件里已不出现（失效豁免，应删）`);
+            }
+        }
+        if (typeof entry.reason !== 'string' || entry.reason.trim().length < 8) {
+            problems.push(`${file} 没写清豁免理由（≥8 字）`);
+        }
+        const total = text.split('\n').length;
+        if (!Array.isArray(entry.evidence) || entry.evidence.length === 0) {
+            problems.push(`${file} 没登记证据行（src/<文件>.js:<行号> 原文摘录）`);
+        } else {
+            for (const line of entry.evidence) {
+                const m = typeof line === 'string' ? line.match(/^src\/([\w.-]+\.js):(\d+)\s/u) : null;
+                if (!m) {
+                    problems.push(`${file} 的证据行格式应为 src/<文件>.js:<行号> 原文摘录：${JSON.stringify(line)}`);
+                    continue;
+                }
+                if (`src/${m[1]}` !== file) problems.push(`${file} 的证据行指向了别的文件：${JSON.stringify(line)}`);
+                const no = Number(m[2]);
+                if (no < 1 || no > total) problems.push(`${file} 的证据行号越界（该文件 ${total} 行）：${JSON.stringify(line)}`);
+            }
+        }
+    }
+    return problems;
+}
+
+/**
+ * 按「文件 × 词」扫生态名（纯函数：同一份实现给主守卫与反证用例共用）。
+ *
+ * @param {Array<{name: string, text: string}>} sources src/ 文件清单（name 为相对 src/ 的文件名）。
+ * @returns {{cells: number, exempted: Array<{file: string, word: string, occurrences: number}>, violations: Array<{file: string, word: string, occurrences: number}>}}
+ */
+function scanEcosystemWords(sources) {
+    const exempted = [];
+    const violations = [];
+    let cells = 0;
+    for (const { name, text } of sources) {
+        const file = `src/${name}`;
+        const allowed = new Set(ECOSYSTEM_WORD_EXEMPTIONS[file]?.words ?? []);
+        for (const word of BANNED_WORDS) {
+            cells += 1;
+            if (!text.includes(word)) continue;
+            const occurrences = text.split(word).length - 1;
+            if (allowed.has(word)) exempted.push({ file, word, occurrences });
+            else violations.push({ file, word, occurrences });
+        }
+    }
+    return { cells, exempted, violations };
+}
+
 /** 读 src/ 下所有 .js 源码。 */
 function readSources() {
     const files = readdirSync(SRC_DIR).filter((name) => name.endsWith('.js'));
@@ -285,19 +416,85 @@ function scanServiceUsages() {
     return found;
 }
 
-test('★ 通用性：src/ 里不许出现任何具体生态名（源码零耦合，上架硬要求）', () => {
+test('★ 通用性：src/ 里不许出现任何具体生态名（只对 C 集成的 4 个文件×词窄豁免，上架硬要求）', () => {
     const sources = readSources();
     assert.ok(sources.length >= 5, `要真的扫到源码文件（实际 ${sources.length} 个）`);
-    for (const { name, text } of sources) {
-        for (const word of BANNED_WORDS) {
-            assert.ok(
-                !text.includes(word),
-                `★ src/${name} 里出现了具体生态名「${word}」——`
-                + '上架要求「认形状不认名字」：用 send_message / *_task 这类通用后缀判断，'
-                + '不要写死某家插件的全名（那样换个生态就废了）',
-            );
-        }
-    }
+    // ① 豁免登记表自身必须干净：文件存在、词在 BANNED_WORDS 且真出现、有理由、有合法证据行（失效即红）。
+    const problems = validateEcosystemExemptions(new Map(sources.map(({ name, text }) => [name, text])));
+    assert.deepEqual(problems, [], `★ 生态词豁免登记表不干净（${problems.length} 条）：\n  - ${problems.join('\n  - ')}`);
+    // ② 逐文件 × 逐词扫描：登记过的「文件 × 词」放行并计入读数；其余任何命中都是违规。
+    const scan = scanEcosystemWords(sources);
+    assert.deepEqual(
+        scan.violations.map((one) => `${one.file}:${one.word}`),
+        [],
+        `★ src/ 里出现了未登记的生态词（白名单外一律红）：\n`
+        + scan.violations.map((one) => `  ${one.file} → 「${one.word}」×${one.occurrences}`).join('\n')
+        + '\n（上架要求「认形状不认名字」；C 任务联动的明确集成点须在 ECOSYSTEM_WORD_EXEMPTIONS 里按 文件×词 登记理由+证据；'
+        + '其它生态词 / 其它文件不豁免）',
+    );
+    // ③ 读数如实：豁免格数来自真实扫描（每个登记词都必须在文件里真的出现，validate 已逐条核对）。
+    assert.ok(scan.exempted.length > 0, '豁免读数必须来自真实扫描（登记词确实出现在登记文件里）');
+    assert.equal(
+        new Set(scan.exempted.map((one) => one.file)).size,
+        Object.keys(ECOSYSTEM_WORD_EXEMPTIONS).length,
+        '每个登记文件都必须至少有一格真实命中（否则就是整文件空登记）',
+    );
+    console.log(
+        `  ✔ 通用性·生态词读数：扫 ${sources.length} 个 src 文件 × ${BANNED_WORDS.length} 个生态词 = ${scan.cells} 格；`
+        + `豁免 ${scan.exempted.length} 格（${Object.keys(ECOSYSTEM_WORD_EXEMPTIONS).length} 个登记文件：${Object.keys(ECOSYSTEM_WORD_EXEMPTIONS).map((one) => one.slice(4)).join(' / ')}）；`
+        + `白名单外违规 ${scan.violations.length} 格`,
+    );
+});
+
+test('★ 通用性反证：C 的生态词豁免是窄的 —— 非集成文件 / 未登记给该文件的词 / 其它生态词照旧红', () => {
+    // 正例：登记文件 × 登记词 → 放行，且确实计入豁免读数（不是恒过）。
+    const positive = scanEcosystemWords([{ name: 'task-readiness.js', text: "const dir = '.agent-teams'; // AgentTeams" }]);
+    assert.deepEqual(positive.violations, [], '★ 登记文件 + 登记词应放行');
+    assert.ok(positive.exempted.length > 0, '★ 正例必须真的走豁免分支（exempted 计数 > 0）');
+    assert.ok(positive.exempted.some((one) => one.file === 'src/task-readiness.js' && one.word === 'agent-teams'));
+    // ① 非集成文件（rules.js）写 agent-teams ⇒ 照旧失败（原守卫核心不许松动）。
+    const nonIntegration = scanEcosystemWords([{ name: 'rules.js', text: "const x = 'agent-teams';" }]);
+    assert.deepEqual(
+        nonIntegration.violations.map((one) => `${one.file}:${one.word}`),
+        ['src/rules.js:agent-teams'],
+        '★ 非集成 src 文件塞 agent-teams 必须仍被报违规',
+    );
+    assert.deepEqual(nonIntegration.exempted, [], '★ 非集成文件不享受任何豁免');
+    // ② 登记文件里出现**未登记给该文件**的词（tools.js 只登记了带连字符/AgentTeams，没登记 agent_teams）⇒ 失败。
+    const wrongWord = scanEcosystemWords([{ name: 'tools.js', text: "const x = 'agent_teams';" }]);
+    assert.deepEqual(
+        wrongWord.violations.map((one) => `${one.file}:${one.word}`),
+        ['src/tools.js:agent_teams'],
+        '★ 豁免按 文件×词 精确生效：tools.js 里写 agent_teams 照旧红',
+    );
+    // ③ 登记文件里出现其它生态词（dsh-mnemon …）⇒ 任何文件都不豁免。
+    const otherEcosystem = scanEcosystemWords([
+        { name: 'task-readiness.js', text: "const a = '.agent-teams'; const b = 'dsh-mnemon'; // AgentTeams" },
+        { name: 'index.js', text: "const c = 'dsh-secret-vault'; const d = '.agent-teams';" },
+    ]);
+    assert.deepEqual(
+        otherEcosystem.violations.map((one) => `${one.file}:${one.word}`).sort(),
+        ['src/index.js:dsh-secret-vault', 'src/task-readiness.js:dsh-mnemon'],
+        '★ 其它生态词在登记文件里也照旧红（豁免只列了 C 的 AgentTeams 词）',
+    );
+    // ④ 换一个没登记的文件名 / 子目录文件，同样的词照样红（按文件×词登记，不按词全局放行）。
+    const renamed = scanEcosystemWords([{ name: 'not-integration.js', text: "const dir = '.agent-teams'; // AgentTeams" }]);
+    assert.deepEqual(
+        renamed.violations.map((one) => one.word).sort(),
+        ['AgentTeam', 'AgentTeams', 'agent-teams'],
+        '★ 未登记文件里的同一批词全部违规',
+    );
+    const nested = scanEcosystemWords([{ name: 'upstream/task-readiness.js', text: "const dir = '.agent-teams';" }]);
+    assert.deepEqual(nested.violations.map((one) => one.word), ['agent-teams'], '★ 登记只认精确的 src/<文件>，子目录同名文件不沾光');
+    // ⑤ 登记表校验必须能抓出失效豁免（登记的词不再出现 / 登记文件不存在）—— 不许静默失效或整文件放行。
+    const staleProblems = validateEcosystemExemptions(new Map([
+        ['task-readiness.js', '// 这个文件里已经没有任何被豁免的生态词了'],
+        ['tools.js', '// 同样没有'],
+        ['milestone-reminder.js', '// 同样没有'],
+        ['index.js', '// 同样没有'],
+    ]));
+    assert.ok(staleProblems.length >= 4, '★ 每个登记文件的豁免词都不再出现时必须逐文件报问题（失效豁免要删）');
+    assert.ok(staleProblems.some((line) => line.includes('src/task-readiness.js')), '★ 问题必须点名失效的登记文件');
 });
 
 test('★ 通用性：包依赖里不许有别的插件（只能有官方基础库）', () => {

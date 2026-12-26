@@ -33,6 +33,7 @@ import { readFileSync } from 'node:fs';
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { MILESTONE_PLAN_SYNC_REQUIREMENT } from '../src/rules.js';
+import { TASK_BINDING_GUIDANCE_TEXT } from '../src/task-readiness.js';
 
 // 威胁句式（英文稿的等价物）：只会让模型敷衍地摆个空句应付，而不是照着做。
 // ★ 2026-12-15（t17）：四条主描述换成用户逐字确认的英文稿 ⇒ 「威胁句式」词表也跟着换成
@@ -331,4 +332,36 @@ test('★★★ t5 F2：goal_note 的英文 description 把边界写清，且与
         '★ index.js 的捕获提示要写「新东西 → goal_milestone(action:"add")」');
     assert.match(indexSource, /以上都不是\*\*[^\n]*→ goal_note\(action:"add"\)/u,
         '★ index.js 的捕获提示要写「以上都不是 → goal_note(action:"add")」');
+});
+
+// ★★★ 2026-12-26（B+C）：coverageOf 绑定引导**走成功回执**（bindingGuidance 字段 + message 末尾），
+//   **不加进工具 description** —— 四条主描述仍是用户逐字确认稿（不改一个字、长度仍 ≤1100 码点），
+//   也不新增动作 / 参数（引导只告诉模型去 AgentTeams 任务里写 coverageOf，不改变 goal_* 工具形态）。
+test('★★★ 2026-12-26（B+C）：coverageOf 绑定引导走 goal_lifecycle 成功回执，四条工具 description 仍逐字等于确认稿、不含引导', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const lifecycle = defs.find((d) => d.name === 'goal_lifecycle');
+  assert.ok(lifecycle, 'goal_lifecycle 必须在注册表里');
+  const exec = { agent: { session: { id: 'tool-descriptions-binding-guidance' } } };
+  const declared = await lifecycle.execute({
+    action: 'declare',
+    objective: '绑定引导走回执',
+    milestones: [{ id: 'm1', title: '甲', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] }],
+  }, exec);
+  assert.equal(declared.ok, true, '前置：声明成功');
+  // ① 成功回执真的把引导交给模型（结构化字段 + message 末尾同一段）。
+  assert.equal(declared.bindingGuidance, TASK_BINDING_GUIDANCE_TEXT, '回执 bindingGuidance 逐字等于唯一来源常量');
+  assert.equal(declared.message.endsWith(`\n\n${TASK_BINDING_GUIDANCE_TEXT}`), true, 'message 末尾附同一段引导');
+  assert.equal(lifecycle.output.render({ action: 'declare' }, declared).map((one) => one.text).join('\n'), declared.message, '宿主交给模型的 render 产物带引导');
+  // ② 四条 description 一字未改：仍逐字等于确认稿、仍 ≤1100 码点、仍不含引导 / coverageOf。
+  for (const name of ['goal_lifecycle', 'goal_milestone', 'goal_note', 'goal_ask']) {
+    const text = String(textOf(name) ?? '');
+    assert.equal(text, CONFIRMED_DESCRIPTIONS[name], `${name} 的 description 必须仍逐字等于确认稿`);
+    assert.ok(Array.from(text).length <= MAX_CODEPOINTS, `${name} 的 description 仍 ≤${MAX_CODEPOINTS} 码点`);
+    assert.equal(text.includes('【任务绑定引导】'), false, `${name} 的 description 不许混入绑定引导`);
+    assert.equal(text.includes('coverageOf'), false, `${name} 的 description 不许点名 coverageOf（引导走回执）`);
+  }
+  // ③ 引导文本常量本身：唯一一处来源（task-readiness.js），不超过契约冻结长度（341 码点）。
+  assert.ok(Array.from(TASK_BINDING_GUIDANCE_TEXT).length <= 341, '引导文本 ≤341 码点');
+  assert.equal(TASK_BINDING_GUIDANCE_TEXT.includes('不会自动勾选'), true);
 });

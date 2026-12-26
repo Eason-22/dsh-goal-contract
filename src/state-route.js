@@ -72,6 +72,8 @@ import { acceptanceItems, findMilestone } from './ledger.js';
 import { reduceAcceptanceState } from './ledger.js';
 // ★★ v5（P3-3）：注入清理的口径（纯函数在 rules.js；rules.js 不 import 本文件 ⇒ 不成环）。
 import { INJECTION_TOGGLE_CLASSES, INJECTION_TOGGLE_DEFAULTS, normalizeInjectionAudit } from './rules.js';
+// ★★ B+C（t5）：任务联动就绪的规范化口径（纯模块；只依赖 rules.js / ledger.js ⇒ 不成环）。
+import { normalizeTaskReadinessPayload } from './task-readiness.js';
 
 import {
     DEBT_PAYLOAD_KINDS,
@@ -2896,7 +2898,7 @@ function buildPendingQuestionsPayload(raw) {
     return { pendingCount: pending.length, pending };
 }
 
-export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, pending, onboarding, criticUnreviewed, visibleEntries, entryTotal, entriesTruncated, entryLimit } = {}) {
+export function buildStatePayload({ sessionId, contract, revision, entries, plainNotes, recalls, injectionToggles, injectionAudit, critic, stuck, nativeGoal, nativeSync, sources, goalStatus, align, debts, now, goalChangePending, goalGateDebug, contractStale, approvalPending, pending, onboarding, criticUnreviewed, visibleEntries, entryTotal, entriesTruncated, entryLimit, taskReadiness } = {}) {
     // ★★★ T3（回包瘦身）：**派生字段一律按全量算**，只有 `entries` 字段被裁剪。
     //   `allEntries` = 全量条目（派生字段的数据源）；
     //   `visibleEntries` = 调用方裁好的那一份（回给面板的那一份）。
@@ -3060,6 +3062,11 @@ export function buildStatePayload({ sessionId, contract, revision, entries, plai
         //   `reason` 只有四个取值：disabled / unavailable / timeout / invalid-output；
         //   正常评审过就是 null。形状永远是 `{ reason, at }`。
         ...(criticUnreviewed === undefined ? {} : { criticUnreviewed: normalizeCriticUnreviewedPayload(criticUnreviewed) }),
+        // ★★ B+C（t5）：任务联动就绪（「已达标·待确认」/ pending / blocked 等，形状见 task-readiness.js）。
+        //   ★ **只有显式传了才带这个键**：未传（undefined）⇒ 载荷逐字节同旧版；传了任何其它值（含 null / 坏值）
+        //     ⇒ 一律经 normalizeTaskReadinessPayload 归一（null / 坏 → unavailable 空对象），坏数据不抛错。
+        //   ★ 只读数据，不进 goalContractStateFingerprint（generatedAt 易变，纳入会让指纹每次变化）。
+        ...(taskReadiness === undefined ? {} : { taskReadiness: normalizeTaskReadinessPayload(taskReadiness) }),
         // ★ 契约保鲜（第⑦条）：用户发过话但还没对账 → 面板亮红。
         //   判据来自账本里的自动欠账（kind=owe、source=auto、内容含「契约对账」），
         //   所以它是**纯数据推导**，不依赖内存状态（重启后仍在）。
@@ -3147,6 +3154,12 @@ export function createStateRouteHandler({
     //   签名：`() => { reason: string|null, at: number }`（也可以是 Promise）。
     //   ★ **不抛**：读不到就当「没有未评审」（= 正常评审过）。
     criticUnreviewed = null,
+    // ★★ B+C（t5）：任务联动就绪（只读）：载荷里的 `taskReadiness` 键的数据源。
+    //   签名：`(sessionId) => TaskReadiness | null`（也可以是 Promise）。
+    //   ★ 可空：没注入 ⇒ 不传字段（旧载荷逐字节不变）；回调抛错 ⇒ 省略字段（fail-open，路由仍 200）；
+    //     返回 null / 坏值 ⇒ 字段存在但归一成 `unavailable` 空对象。
+    //   ★ **只用请求里的那个 sessionId 调它**（不查别的会话）。
+    taskReadinessOf = null,
 } = {}) {
     if (!ledger || typeof ledger.read !== 'function') {
         throw new Error('状态路由需要一个账本（ledger）');
@@ -4530,6 +4543,22 @@ export function createStateRouteHandler({
             }
             // ★ 契约保鲜（第⑦条）用的债务清单：只算一次，debts 与 contractStale 共用。
             const debtsForState = typeof ledger.debts === 'function' ? await ledger.debts(wanted) : [];
+            // ★★ B+C（t5）：任务联动就绪（「已达标·待确认」等）—— **只读**、可空回调，组装时取数。
+            //   ★ 只以请求里的 `wanted` 调它（不查别的会话）；回调未注入 ⇒ 不传字段（旧载荷逐字节不变）。
+            //   ★ 回调抛错 ⇒ fail-open：省略 `taskReadiness` 字段、其余字段照常、路由仍 200。
+            //   ★ 回调返回 null / 坏值 ⇒ 字段存在且归一成 `unavailable` 空对象（见 buildStatePayload）。
+            let taskReadiness; // undefined = 不传字段
+            if (typeof taskReadinessOf === 'function') {
+                try {
+                    taskReadiness = await taskReadinessOf(wanted);
+                } catch (error) {
+                    // degrade: 任务联动只读回调失败 ⇒ 省略 taskReadiness 字段（其余字段照常返回，路由仍 200）
+                    logger?.warn?.(
+                        `[dsh-goal-contract] 任务联动就绪读取失败（省略 taskReadiness，其余照常）: ${error?.message ?? error}`,
+                    );
+                    taskReadiness = undefined;
+                }
+            }
             return res.end(JSON.stringify(buildStatePayload({
                 sessionId: wanted,
                 contract,
@@ -4601,6 +4630,8 @@ export function createStateRouteHandler({
                 goalGateDebug: typeof goalGateDebug === 'function'
                     ? (goalGateDebug(wanted) ?? null)
                     : null,
+                // ★★ B+C（t5）：任务联动就绪（回调未注入 / 抛错 ⇒ 不带这个键；返回 null ⇒ 归一成 unavailable）。
+                ...(taskReadiness === undefined ? {} : { taskReadiness }),
             })));
         } catch (error) {
             logger?.warn?.(`[dsh-goal-contract] 状态路由读取账本失败: ${error?.message ?? error}`);
@@ -4682,6 +4713,11 @@ export function registerStateRoute(ctx, {
     onboardingState = null,
     // ★★ 二审「最近一次为什么没评审」（只读）：载荷里的 `criticUnreviewed` 键的数据源。
     criticUnreviewed = null,
+    // ★★ B+C（t5）：任务联动就绪（只读）：载荷里的 `taskReadiness` 键的数据源。
+    //   ★ **必须收下并转发给 createStateRouteHandler**（收、转、用三处纪律 ——
+    //     「收了没转发 = 面板那条路整个是死的」本仓踩过不止一次）。
+    //   签名：`(sessionId) => TaskReadiness | null`（也可以是 Promise）；可空；抛错只降级。
+    taskReadinessOf = null,
 } = {}) {
     // ★★ t4：审批卡片的两条通道 —— 从**插件自己的服务**上取（t2 挂在 ctx 上的那个 goalContract 服务）。
     //   ★ 每次请求时**现取**（不缓存快照）：那三个通道是服务挂上之后才有的，
@@ -4751,6 +4787,8 @@ export function registerStateRoute(ctx, {
         //   （不传 = 载荷里永远没有这两个键 ⇒ 客户端读不到 ⇒ 引导一直弹 / 未评审一直看不见）。
         onboardingState,
         criticUnreviewed,
+        // ★★ B+C（t5）：任务联动就绪回调**真的传下去**（不传 = 状态载荷里永远没有 taskReadiness 字段）。
+        taskReadinessOf,
     });
     const inject = ctx?.inject;
     if (typeof inject !== 'function') {

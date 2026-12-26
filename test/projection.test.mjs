@@ -832,3 +832,31 @@ test('★★ task-95：账本没建好时，读状态给出**说人话的**错�
         '★ 账本为 null 时必须抛出一条**可诊断**的错误',
     );
 });
+
+test('★★ t5：reader 的 taskReadinessOf 可空 —— 未注入/抛错不带字段、返回 null 归一为 unavailable（载荷其余照常）', async () => {
+    const { createLedger, memoryLedgerPort } = await import('../src/ledger.js');
+    const ledger = createLedger(memoryLedgerPort());
+    // ① 未注入：旧载荷（不含 taskReadiness），其余照常。
+    const plain = createGoalContractStatePayloadReader({ ledger, stateDir: '' });
+    const oldPayload = await plain('sess-t5');
+    assert.strictEqual(oldPayload.ok, true);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(oldPayload, 'taskReadiness'), false, '未注入 ⇒ 不带字段');
+    // ② 回调抛错：省略字段、不抛穿、其余照常。
+    const failing = createGoalContractStatePayloadReader({
+        ledger,
+        stateDir: '',
+        logger: { warn() {}, info() {}, debug() {} },
+        taskReadinessOf: async () => { throw new Error('readiness exploded'); },
+    });
+    const failedPayload = await failing('sess-t5');
+    assert.strictEqual(failedPayload.ok, true, '回调抛错不许把读状态打挂');
+    assert.strictEqual(failedPayload.sessionId, 'sess-t5');
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(failedPayload, 'taskReadiness'), false, '抛错 ⇒ 省略字段');
+    // ③ 返回 null：字段存在，归一成 unavailable 空对象。
+    const nullReader = createGoalContractStatePayloadReader({ ledger, stateDir: '', taskReadinessOf: async () => null });
+    const nullPayload = await nullReader('sess-t5');
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(nullPayload, 'taskReadiness'), true, '返回 null ⇒ 字段存在');
+    assert.strictEqual(nullPayload.taskReadiness.status, 'unavailable');
+    assert.strictEqual(nullPayload.taskReadiness.degraded, true);
+    assert.deepEqual(nullPayload.taskReadiness.items, []);
+});

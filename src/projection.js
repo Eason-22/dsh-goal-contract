@@ -2038,8 +2038,11 @@ export function createGoalContractStatePublisher({
  *   listRelatedSessions?: (sessionId: string) => string[],
  *   nativeGoalState?: (sessionId: string, objective: string) => any,
  *   syncStore?: any,
+ *   taskReadinessOf?: (sessionId: string) => any,
  *   logger?: any,
  * }} deps 依赖。
+ *   `taskReadinessOf`：任务联动就绪（只读）回调，可空 —— 没给/抛错 ⇒ 载荷不带 `taskReadiness` 字段；
+ *   返回 null / 坏值 ⇒ 字段存在但归一成 `unavailable` 空对象（与状态路由同形，见 buildStatePayload）。
  * @returns {(sessionId: string) => Promise<any>} 读状态（失败抛错，由调用方降级）。
  */
 export function createGoalContractStatePayloadReader({
@@ -2051,6 +2054,8 @@ export function createGoalContractStatePayloadReader({
     listRelatedSessions = null,
     nativeGoalState = null,
     syncStore = null,
+    // ★★ B+C（t5）：任务联动就绪（只读）回调；可空、抛错只降级（省略字段）。
+    taskReadinessOf = null,
     logger = console,
 } = {}) {
     const readCritic = () => {
@@ -2202,6 +2207,21 @@ export function createGoalContractStatePayloadReader({
         //     ⚠ 别把「200 条」当成体积承诺 —— 同样 200 条，条目越大回包越大
         //     （test/state-payload-limit.test.mjs 的 T3-12 就是钉这条的）。
         const trimmed = trimEntriesToLimit(entries, PANEL_ENTRY_LIMIT);
+        // ★★ B+C（t5）：任务联动就绪（只读）—— 与状态路由同一口径：只以本会话 sessionId 调它；
+        //   回调缺失 ⇒ 不传字段（旧载荷逐字节不变）；抛错 ⇒ 省略字段（fail-open，载荷照常返回）；
+        //   返回 null / 坏值 ⇒ 字段存在且归一成 unavailable 空对象（由 buildStatePayload 归一）。
+        let taskReadiness; // undefined = 不传字段
+        if (typeof taskReadinessOf === 'function') {
+            try {
+                taskReadiness = await taskReadinessOf(sessionId);
+            } catch (error) {
+                // degrade: 任务联动只读回调失败 ⇒ 省略 taskReadiness 字段（其余载荷照常返回）
+                logger?.warn?.(
+                    `[dsh-goal-contract] 任务联动就绪读取失败（省略 taskReadiness，其余照常）: ${error?.message ?? error}`,
+                );
+                taskReadiness = undefined;
+            }
+        }
         return buildStatePayload({
             sessionId,
             contract,
@@ -2226,6 +2246,8 @@ export function createGoalContractStatePayloadReader({
             sources,
             debts,
             align: null,
+            // ★★ B+C（t5）：任务联动就绪（回调未注入 / 抛错 ⇒ 不带这个键；返回 null ⇒ 归一成 unavailable）。
+            ...(taskReadiness === undefined ? {} : { taskReadiness }),
         });
     };
 }

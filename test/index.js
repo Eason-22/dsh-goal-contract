@@ -666,6 +666,22 @@ import './injection-v4-behavior.test.mjs';
 //     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
 //   · temp-sandbox-guard.test.mjs：test/ 与 scripts/ 临时落点静态守卫 + 代表族/负例/回收失败可见性机器断言。
 import './temp-sandbox-guard.test.mjs';
+
+// ── 2026-12-26 B+C 任务联动 + 宿主 0.4 小兼容新增用例登记 ─────────────────────
+//   ★ 垫片自检的规矩：目录里每多一份 *.test.mjs，这里就必须多一次引用，
+//     否则 `node --test test/` 跑不到它 ⇒ 假绿灯。
+//   · task-readiness.test.mjs：C 核心纯模块（只读团队 / coverageOf 绑定 / 就绪判据 / 证据线索 / 归一化）。
+//   · task-readiness-state.test.mjs：状态载荷接线 taskReadiness（state-route + projection reader；回调可空 / 抛错降级 / 不串会话）。
+//   · task-readiness-tools.test.mjs：goal_milestone(list) 任务联动块 + goal_lifecycle 成功回执 bindingGuidance。
+//   · task-readiness-client.test.mjs：面板徽章纯校验/透传/渲染（ready 才出徽章，不自动勾选）。
+//   · task-readiness-wiring.test.mjs：index 运行层接线（就绪/进度/陈旧提醒、预算、缓存失效、不自动 accept）。
+//   · host-0-4-compat.test.mjs：宿主 0.4 小兼容（schemastery peer 范围 + environment/change 未知事件原样返回）。
+import './task-readiness.test.mjs';
+import './task-readiness-state.test.mjs';
+import './task-readiness-tools.test.mjs';
+import './task-readiness-client.test.mjs';
+import './task-readiness-wiring.test.mjs';
+import './host-0-4-compat.test.mjs';
 const SHIM_SOURCE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
 /**

@@ -217,6 +217,14 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '消息状态守卫的窗口常量与证据判定：真机走 sentinel 运行时那条路，这两个只被测试直接读；清理归「旧死代码」单',
     },
     {
+        // ★★ 2026-12-26（B+C / t19 收口）：t3 把运行层改为 planner / commit 驱动后，这两个**旧纯函数**按契约
+        //   §5.2.1「旧导出全部保留、语义不变」继续导出（兼容旧调用方/单测），但生产代码已不再调用它们
+        //   （index.js 只 import planner/commit 等新函数）。逐项登记；清理归「旧死代码」单，删它要改契约。
+        file: 'src/milestone-reminder.js',
+        names: ['milestoneReminderCoolingDown', 'milestoneReminderText'],
+        why: '旧里程碑提醒纯函数的兼容保留导出（契约 §5.2.1 要求旧导出全部保留、语义不变；运行层已改走 planner/commit，不再调用这两个旧函数）：只有测试与证据脚本在用；清理归「旧死代码」单',
+    },
+    {
         file: 'src/queue.js',
         names: ['queueStatusAfterRoute', 'reduceAllQueueEntries'],
         why: '排队能力下线后的残留（0.5.0 已把排队归位到 note）：真机没有调用点，只有测试在用；清理归「旧死代码」单',
@@ -265,6 +273,63 @@ const TEST_ONLY_WHITELIST = Object.freeze([
 /** 「只有测试在用」白名单摊平成 {file, name, why}。 */
 const TEST_ONLY_ROWS = TEST_ONLY_WHITELIST
     .flatMap((group) => group.names.map((name) => ({ file: group.file, name, why: group.why })));
+
+/**
+ * ★★★ 2026-12-26（B+C / t19 收口）：**尚未 `git add` 的新增源码文件**里「模块内自用 + 契约单测直接断言」的导出登记。
+ *
+ * ★ 为什么单列（不是普通零引用白名单，也不是放宽）：
+ *   · t198 的调用点宇宙是 `git ls-files`（CI 干净检出口径；t207 已钉死）。
+ *   · B+C 新增的 `src/task-readiness.js`（t2）在本轮工作树里**还没被 git add**（本轮要求不 commit），
+ *     `git ls-files` 看不到它 ⇒ 扫描器连它**自己模块内**的使用也不计入 counts / productionCounts，
+ *     于是这些「模块内自用」的导出暂时落进 hits（全仓零引用）。等文件被 git add，它们自然从 hits 消失。
+ *   · ⇒ 逐项登记（文件 → 名字 + 理由），**不是整文件放行**；只有同时满足下面三条才生效：
+ *       ① 该名字当前确实在 hits（零引用）里；
+ *       ② 该文件当前确实**未被 git 跟踪**（一旦 add/commit 就自然休眠，不要求再改一次测试）；
+ *       ③ 该名字在该文件自身源码里出现 ≥2 次（定义之外至少有一处真实自用；只定义不用的死导出照旧红）。
+ *   · 休眠行不算「失效白名单」；若将来这些名字真的变成全仓零引用 / 只在测试里用，仍按普通白名单规则照常红。
+ *   · 本表只登记 B+C 新增文件 `src/task-readiness.js` 的以下 15 个导出（契约 §5.1.1 冻结常量 / §5.1.3 目标枚举函数）：
+ *     它们在模块内计算/归一化/提醒文案里被直接引用，且被 test/task-readiness*.test.mjs 逐项断言。
+ *
+ * @type {Readonly<Record<string, {names: readonly string[], why: string}>>}
+ */
+const PENDING_UNTRACKED_SRC_SELF_USE = Object.freeze({
+    'src/task-readiness.js': Object.freeze({
+        names: Object.freeze([
+            'TASK_READINESS_VERSION',
+            'TASK_READINESS_NOTICE_HEADLINE',
+            'TASK_READINESS_STATUSES',
+            'TASK_READINESS_ITEM_STATES',
+            'QUALITY_TASK_KINDS',
+            'TASK_READINESS_MAX_TEAM_FILES',
+            'TASK_READINESS_MAX_TEAM_BYTES',
+            'TASK_READINESS_MAX_ITEMS',
+            'TASK_READINESS_MAX_BOUND_TASKS',
+            'TASK_READINESS_MAX_ID_CHARS',
+            'TASK_READINESS_MAX_TITLE_CHARS',
+            'TASK_READINESS_MAX_SUBJECT_CHARS',
+            'TASK_READINESS_MAX_EXCERPT_CHARS',
+            'TASK_READINESS_NOTICE_MAX_CODEPOINTS',
+            'listPendingReadinessTargets',
+        ]),
+        why: 'B+C 任务联动纯模块（t2 新文件，本轮尚未 git add）：以上 15 项是契约 §5.1.1 / §5.1.3 冻结的公开常量与目标枚举函数，均在 src/task-readiness.js 模块内被引用（自用 ≥1 处）且被 task-readiness*.test.mjs 逐项断言；git add 后模块内引用自然计入，本行休眠',
+    }),
+});
+
+/** 「尚未 git add 的新增源码自用导出」摊平成 {file, name, why}。 */
+const PENDING_SELF_USE_ROWS = Object.entries(PENDING_UNTRACKED_SRC_SELF_USE)
+    .flatMap(([file, group]) => group.names.map((name) => ({ file, name, why: group.why })));
+
+/**
+ * 数一个标识符在源码里按「整词」出现的次数（定义本身算 1 次；≥2 表示至少有一处真实引用）。
+ *
+ * @param {string} source 源码全文。
+ * @param {string} name 导出名。
+ * @returns {number} 出现次数。
+ */
+function identifierOccurrences(source, name) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return (source.match(new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`, 'g')) ?? []).length;
+}
 
 /**
  * 扫描器报的是**绝对路径**，白名单写的是**仓库相对路径** ⇒ 这里按后缀对上。
@@ -345,14 +410,35 @@ test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零
     const realScanned = listSourceFiles(SRC, ['.js']).length;
     assert.equal(result.scanned, realScanned,
         `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
-    const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
+    // ★★★ t19：尚未 git add 的新增源码文件里的「模块内自用」导出 —— 逐项核对后才从 hits 扣除
+    //   （只认仍未被 git 跟踪 + 名字在自身文件里自用 ≥2 次 + 写了理由；详见 PENDING_UNTRACKED_SRC_SELF_USE）。
+    const pendingProblems = [];
+    const pendingAdmitted = [];
+    for (const row of PENDING_SELF_USE_ROWS) {
+        const inHits = result.hits.some((one) => sameFile(one.file, row.file) && one.name === row.name);
+        const isTracked = (trackedNow.files ?? []).some((one) => sameFile(one, row.file));
+        if (!inHits || isTracked) continue; // 已有调用点 / 文件已纳入 git 跟踪 ⇒ 该行自然休眠（不算失效白名单）
+        const abs = path.join(ROOT, row.file);
+        const source = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : '';
+        const selfUses = identifierOccurrences(source, row.name);
+        if (selfUses >= 2 && String(row.why ?? '').trim().length >= 8) {
+            pendingAdmitted.push(row);
+        } else {
+            pendingProblems.push(`${row.file} / ${row.name}：自身文件内出现 ${selfUses} 次（需 ≥2 才算模块内自用）、理由 ${String(row.why ?? '').trim().length} 字（需 ≥8）`);
+        }
+    }
+    assert.deepEqual(pendingProblems, [],
+        '★★ PENDING_UNTRACKED_SRC_SELF_USE 里登记了并不「在自身文件里自用」或没写清理由的导出（不许拿它放行死导出）：\n'
+        + pendingProblems.join('\n'));
+    const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name)
+        && !pendingAdmitted.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     // ★★★ t239 机制②：**只有测试 / 脚本在用**（生产代码零引用）的导出 —— 白名单外一律红。
     const testOnly = result.testOnlyHits ?? [];
     const testOnlyOutside = testOnly.filter((one) => !TEST_ONLY_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     console.log(`  ✔ t198 机制一①读数：扫了 ${result.scanned} 个 src 文件 / ${result.exports} 个导出；`
         + `调用点宇宙 ${result.trackedUniverse} 个文件（${result.gitTracked ? 'git 跟踪口径' : '目录遍历口径（无 git）'}）；`
         + `生产代码引用面 ${result.productionUniverse ?? 0} 个文件（前缀 ${(result.productionPrefixes ?? []).join(' / ')}）；`
-        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，白名单外 ${hits.length} 个）；`
+        + `零引用 ${result.hits.length} 个（白名单 ${WHITELIST_ROWS.length} 条，未跟踪新文件自用登记 ${pendingAdmitted.length} 条，白名单外 ${hits.length} 个）；`
         + `只有测试在用 ${testOnly.length} 个（白名单 ${TEST_ONLY_ROWS.length} 条，白名单外 ${testOnlyOutside.length} 个）`);
     assert.deepEqual(hits, [],
         '★★ src 里有导出**全仓都没有调用点**（死代码）：\n'

@@ -96,6 +96,13 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 
 **需要 DSH 宿主 0.2.1-alpha.4 或更新版本**（目标契约面板、待答问题清单、空转哨兵、答案回传等能力要用到）。更早的宿主上插件仍会尝试加载，但不保证全部功能可用。该要求写在 `package.json` 的 `engines.dsh` 字段里；宿主从 `0.2.1-alpha.4` 起才会读取并执行这个字段。
 
+**宿主 0.4 小兼容（0.4.0-alpha.1）**：
+
+- `peerDependencies["@deepseek-ai/schemastery"]` 为 `^3.18.4 || ^3.20.2-alpha.3`（两段并集）：第一段继续容纳使用 3.18.4 到 3.20.1 的旧宿主（本机 web 3.18.5、desktop 3.20.0 均被覆盖）；第二段放行宿主 0.4.0-alpha.1 所依赖的 `~3.20.2-alpha.3` 预发布版本族（0.4.0-alpha.2 的 `~3.20.2-alpha.4` 同族也在内）。`engines.dsh` 仍为 `>=0.2.1-alpha.4`，版本号不变；没有新增依赖。
+- 宿主新增的会话事件 `environment/change` 会被安全忽略：不抛错、不推进模型步 / 回合 / 里程碑提醒状态、不写注入审计、不触发投影刷新；夹在正常事件流里也不影响会话日志解析与后续的 pre-step / turn-stopping。
+- **本次不接 `auxiliary-model`**：不引用、不新增依赖 / 配置 / 模型调用；现有抽取模型与验收员（二审）接线原样不动。
+- 兼容守卫见 `test/host-0-4-compat.test.mjs`；本轮为未发布工作树改动，只抬文档口径，不抬版本号、不发布、不推送。
+
 ## 五分钟上手
 
 四步就能看到它在替你盯着。
@@ -136,6 +143,8 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 | 中 | 未完结事项 | 欠账 + **备忘（未结 note）** 同列；备忘带线索、已召回次数、来源；另有「异常提醒（纯提醒，不用处理）」。卡标题右边是「召回记录」 |
 
 > 原右侧「变更台账」整张卡已删除，变更记录统一从「改动记录」浮窗查看。
+
+**任务联动徽章（只读提示）**：绑定的 AgentTeams 任务全部 `completed` 且 verdict 为空或 `pass`、而目标本身仍未勾 / 未豁免时，左列会在对应的验收条目或无子项的独立里程碑旁显示一个轻量徽章「已达标·待确认」，鼠标悬停写明任务依据（哪些任务 `completed`、verdict 为空或 `pass`）以及「不会自动勾选，仍需按既有判据验收」。它不改变勾选状态、验收计数、进度条或写回逻辑；pending / blocked 不显示徽章，带未勾子验收的父里程碑节点也不会得到完整「已达标·待确认」徽章（只按节点口径提示，见「任务联动」一节）。
 
 **验收可勾选（结案）**：左列里没勾完的那条，下面灰字写「还差 N 个里程碑 / 阶段没勾」；全部勾完时那行字改成「全部里程碑 / 阶段已完成，可以结案了」，条目变删除线变灰。
 
@@ -193,7 +202,7 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 | `goal_milestone` | 里程碑 + 验收条目（4 个动作） | `add` | 加一条里程碑 |
 | | | `accept` | 勾一条验收（**声明了 `checks` 判据的由宿主先跑判据、不用另交证据**：`machine` 全过即完成 / `model` 全过再按冻结 `rubric` 评审 / `human` 仍等你拍板；没判据的老条目才必须附能重跑的证据） |
 | | | `waive` | 明确放弃一条验收（要写理由） |
-| | | `list` | 只读：列出里程碑与验收条目 |
+| | | `list` | 只读：列出里程碑与验收条目；成功回执带只读任务联动 `taskReadiness`（任务通过后的「已达标·待确认」/ 阻止依据 / 证据线索，详见「任务联动」一节；不会自动勾选） |
 | `goal_note` | 未完结事项（3 个动作，**不分类型**） | `add` | 记一条未完结事项（带线索） |
 | | | `list` | 只读：看还欠着什么 |
 | | | `settle` | 结掉一条 |
@@ -201,6 +210,8 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 | | | `void` | 撤掉一条已经不用答的提问 |
 
 **合计 4 个工具 / 14 个动作**（5 + 4 + 3 + 2 = 14）。多一个动作就是违约；这四个名字是本插件对外注册的**唯一**一组工具名。
+
+**成功回执里的绑定引导**：`goal_lifecycle` 的 `declare`（含重复声明按修订落账）、`amend`、`restart` 成功回执会带 `bindingGuidance` 字段，并在 `message` 末尾附同一段「【任务绑定引导】」——告诉模型去 AgentTeams 任务的 `coverageOf` 里写里程碑 id / 验收键 / 精确标题或验收原文；失败 / 拒绝回执不带。它只是引导，不新增动作或参数，不改验收判据，也不会自动 accept。成功回执新增字段属于输出扩围，四条工具的 description 与入参一字未改。
 
 ### 收尾要你点头（0.5.3 起）
 
@@ -212,7 +223,7 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 
 **恢复不需要你点头**：目标结案之后想接着干，模型调 `goal_lifecycle`（`action:"restart"`）就回到「进行中」—— 这条路**没有批准卡、没有问句卡**，而且**已打勾的里程碑/验收条目一条都不丢**（账本是只追加的，恢复不改任何勾选），原生目标也一并重新激活。`paused` 若已不再等你拍板（等待标记已解除，例如确认通过后自动恢复没写成功，或是普通暂停）也可以用 `restart` 恢复；**仍停在「等你拍板」的暂停照旧拒绝**（得先把那件事定了）。`restart` 之后账本状态和阶段轨迹（phase）都回到「进行中」（`declare` / `amend` / `restart` 同一个口径：`active`）。
 
-**修订 / 新声明会作废旧目标的「等你确认完成」**：模型调 `goal_lifecycle`（`action:"amend"`）修订契约或 `action:"declare"` 写入新目标之后，之前那条还没答复的完成申请**作废**（读侧记为 `superseded`，不再算 pending）。旧申请不再挡住里程碑更新提醒、不再让自动续跑判定停在「等你确认完成」，面板上也不再显示「等你确认完成」；之后再要收尾，按新契约重新调 `complete` 申请即可。
+**修订 / 新声明会作废旧目标的「等你确认完成」**：模型调 `goal_lifecycle`（`action:"amend"`）修订契约或 `action:"declare"` 写入新目标之后，之前那条还没答复的完成申请**作废**（读侧记为 `superseded`，不再算 pending）。旧申请不再挡住里程碑提醒、不再让自动续跑判定停在「等你确认完成」，面板上也不再显示「等你确认完成」；之后再要收尾，按新契约重新调 `complete` 申请即可。
 
 **验收没勾完不许申请收尾**：模型调 `goal_lifecycle`（`action:"complete"`）时，收尾闸与里程碑提醒 / 清单用**同一把尺**检查所有未勾的里程碑 / 验收条目——**没有子验收条目的独立里程碑**也算，**老式纯文本验收条（如 `acceptance:['跑通测试']`）落盘后同样按独立里程碑计、同受这道闸约束**（不再有「旧式验收条不拦收尾」的豁免，**老会话同样适用**），已勾 / 已豁免 / 已结案的不算。还有没勾的就拒绝这次完成（本次不写入完成记录），逐条列出还差哪几条，写一条 `complete-blocked` 留痕，并提示用 `goal_milestone(action:"accept")`（带 `milestoneId`）逐条补齐。`goal_milestone(action:"waive")`（需用户批准）**只适用于带验收条目的里程碑**；**独立里程碑（无子验收条目，含旧式纯文本验收条）不能用 waive**——确实做不完就留着，或用 `goal_note(action:"add")` 记一条未完结事项说明原因；两类待办并存时按类型分别提示。带子验收条目的 v5 路径行为不变。
 
@@ -287,13 +298,83 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 - **系统临时目录里的临时物不算待办**：只针对 `source === 'temp-artifact'` 且所有路径都在系统临时目录（`os.tmpdir()`）下的验证脚本临时物。新发现的不再记；历史遗留的读侧立即排除（不进面板 / 不计数 / 不挡收尾），并在回合结束时自动结清、用固定理由写进账本留痕。工作区 `docs/` 的临时文档、用户明确让记的备忘、或同时含工作区路径的不排除。
 - **收尾闸**：`goal_lifecycle`（`action:"complete"`）时还有可处理未结 note 会被拦下来，逐条列出；你明确说「就这样收」，用 `force` 收尾，它们会作为 carryover 原样留在账本里，不丢（不再写任何磁盘文档）。
 
+## 任务联动：AgentTeams 任务通过 → 「已达标·待确认」（只读提示，不自动勾选）
+
+C v1 把里程碑 / 验收条目与 AgentTeams 团队任务绑定：绑定任务全部完成且通过时，在里程碑提醒、面板与 `goal_milestone(action:"list")` 里显示「已达标·待确认」并给出证据线索。**这只是「任务侧证据已就绪、待你确认提交」的提示，不是账本结论**：不写账本、不自动勾选、不绕过验收；验收仍按既有判据走 `goal_milestone(action:"accept")`。
+
+### 数据源与选团队（只读）
+
+- 只读 `<当前会话工作区>/.agent-teams/<teamId>/team.json`（固定目录 `.agent-teams`；不读自定义目录、不递归 `archive/`、不读 `inbox/`、不跟符号链接、不写任何文件或目录）。工作区根取自当前会话，绝不用进程工作目录顶替。
+- 只选 `captainSessionId` 精确等于当前会话 id 的团队；多个时取 `createdAt` 最大者，并列取目录名字典序最大者。候选最多 200 个、单个 `team.json` 超过 4 MiB 跳过；坏 JSON / 不可读 / 关键字段残缺的候选跳过，绝不抛错、绝不伪造 ready。
+- 找不到目录 / 无匹配团队 → `no-team`；候选全部坏 / 入参无效 → `degraded`；团队有效但没有任何绑定命中未处理目标 → `unbound`；目标非进行中（未开始 / 暂停 / 等拍板 / 待确认完成 / 已结案）或已无未勾项 → `inactive`。这些情况全部安静降级为旧行为：不提醒就绪、无徽章、list 不追加任务块、不报错。
+
+### 怎么绑定：任务的 `coverageOf`
+
+- 在 `agent_teams_create_task`（或规划阶段的 `agent_teams_edit_plan` 的 `update_task`）的 `coverageOf: string[]` 里填目标引用，逐项 trim 后按下面优先级解析：
+  1. **验收键**：`里程碑id/验收id`，如 `"m1/a1"` → 只绑定该验收叶子；
+  2. **里程碑 id**：如 `"m1"` → 只绑定该里程碑节点（即使它有子验收）；
+  3. **精确标题 / 验收原文**：与里程碑 `title` 或验收条目 `claim ?? title` 做同一规范化（Unicode NFC、去首尾空白、内部连续空白折叠为单个半角空格）后逐字相等；若同时命中多个目标算歧义，**不绑定任何目标**；
+  4. 都不命中（例如任务还覆盖了别的用户约束）→ 忽略，不算错误。
+- **父节点与子验收互不传染**：绑定到父节点 `m1` 只作用于 `m1` 节点自身；绑定 `m1/a1` 或精确验收原文只作用于该叶子。绑定父节点不会自动让其未勾子验收显示达标，绑定子验收也不会点亮父节点。
+- 只评估仍未勾、未豁免、未结案，且目标仍进行中（`active` 且已开始、不在等拍板 / 等确认完成）的目标；指向已处理目标的引用被忽略，不影响其它目标。
+- 绑定引导也写在成功回执里：`goal_lifecycle` 的 `declare`（含重复声明按修订落账）、`amend`、`restart` 成功回执带 `bindingGuidance` 字段并在 `message` 末尾附同一段【任务绑定引导】；失败 / 拒绝回执不带。不需要改 AgentTeams 代码或工具 description。
+
+### 就绪判据（精确）
+
+对每个仍未勾 / 未豁免的目标，取其绑定任务集合 `B`：
+
+| 条件 | 结果 |
+| --- | --- |
+| `B` 为空 | 未绑定，不进入联动项 |
+| 任一任务 `status` 为 `failed` 或 `cancelled` | 该任务 `blocked`，目标 **被阻止（blocked）** |
+| 任一任务 `status === "completed"`，但 `verdict` 是非空字符串且不是 `"pass"`（如 `needs_revision` / `reject`） | 该任务 `blocked`，目标 **被阻止（blocked）** |
+| 否则任一任务尚未 `completed`（`pending` / `claimed` / `in_progress` / 未知） | 该任务 `pending`，目标 **待完成（pending）** |
+| 全部任务 `status === "completed"` 且 `verdict` 为空（缺失 / `null` / `""` / 纯空白）或 `"pass"` | 全部 `passed`，目标 **`ready`** |
+
+- 优先级 `blocked > pending > ready`；全局 `status`：有任一 blocked → `blocked`，否则有任一 ready → `ready`，否则有任一 pending → `pending`，否则（团队有效但无绑定）→ `unbound`。
+- 「质量任务」= `kind` 为 `requirements` / `review` / `verification`：完成的评审若 `verdict` 为 `needs_revision` / `reject` 等非空非 `pass` 值 → 阻止；verdict 缺失或 `pass` → 可通过。规则对**任何**绑定任务生效。
+- **一票否决只作用于它绑定的目标**：同一目标只要有一个绑定任务未通过就不 ready；但 m4 被 failed 阻止时，m1 仍可 ready（全局 `status` 可为 `blocked`，`readyKeys` 仍含 m1）。
+- 判据完全来自 `team.json` 的 `status` / `verdict`：不读模型口吻、不跑新判定、不调模型、不改团队文件与账本。
+
+### 在哪看
+
+**1）`goal_milestone(action:"list")`**
+
+- 成功回执新增 `taskReadiness`，只描述本次 `status` / `milestoneId` 过滤出的里程碑范围：`status`（`ready` / `pending` / `blocked` / `unbound` / `inactive` / `no-team` / `degraded` / `unavailable`）、`teamId`、`items[]`、`summary`、`readyKeys`。每项带 `targetKey`、`kind`、`milestoneId`、`acceptanceId`、`title`、`state`、`label`、`tasks[]`（绑定任务、`outcome`、`quality`、`verdict`）、`evidenceHints[]`（仅 ready）与 `nextStep`。
+- 有联动项时，在原有 `message` / `nextStep` 之后追加任务联动块；**没有任何绑定项时，渲染与旧版逐字节相同**（不追加块、不输出达标标签）：
+  - 首行：`任务联动（AgentTeams，团队 <teamId>；只读，不会自动勾选；验收仍走既有判据）：`
+  - ready 行：`- [已达标·待确认] <targetKey> <标题> — 任务 <通过任务 ids> 已通过；证据线索：.agent-teams/<teamId>/team.json → tasks[id=<id>]…（看 output / acceptanceResults / commandsRun 等实际非空字段）；下一步：<nextStep>`
+  - pending 行：`- [待完成] <targetKey> <标题> — 任务 <id> <status>；尚未达标。`
+  - blocked 行：`- [被阻止] <targetKey> <标题> — 任务 <id> <status> / verdict=<verdict 或「空」>；被阻止，未通过前不会达标。`
+- 完整路径的结构化 JSON（`结构化（JSON）：…`）在联动项非空时附带 `taskReadiness`；整块 ≤2000 码点，放不下的目标整条省略并以 `…另有 N 项用结构化 taskReadiness 查看` 收尾。只拼结构化字段与短摘要，不输出完整长 output、命令输出或凭据。
+- ready 的 `nextStep` 是可照抄的下一步：`用 goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1", evidence:"<引用任务 t2、t4 的通过记录原文；见 .agent-teams/<teamId>/team.json>") 提交验收；仍按既有判据判定。`（无子项里程碑 / 整条绑定省略 `acceptanceId`；≤300 码点）。pending / blocked 的 `nextStep` 只说明原因（`尚未达标：等待绑定任务完成（…）。` / `被阻止：绑定任务未通过或已失败（…）。`），不给 accept 模板、不含完整达标标签。
+- **父子节点口径**：带未勾验收子项的父里程碑节点 `m1` 即使 m1 级绑定任务全部通过，也只代表**该节点自身**——`state` 仍为 `ready`（就绪提醒与指纹仍把它当真实事件），但 `label` 置空、`nodeOnly:true`，并带 `pendingChildKeys`（其下仍未勾 / 未豁免的验收子键）；`tasks` 与 `evidenceHints` 保留。list 对它的渲染是 `- [节点绑定已通过·子验收未勾] m1 <标题> — 节点 m1 绑定任务已通过（子验收仍未勾）：<pendingChildKeys>；任务 <通过 ids> 已通过；证据线索：…；下一步：先按既有判据逐条验收未勾的子验收（…可用 goal_milestone(action:"list", milestoneId:"m1") 查看判据）；子验收全部勾选或豁免前，不要直接 accept 整个里程碑节点 m1。`——**不出现完整 `[已达标·待确认]` 标签，也不含整条 accept 模板**。只有验收叶子、或无子项的独立里程碑才显示 `[已达标·待确认]` 与完整 accept 模板。
+
+**2）面板**
+
+- 状态载荷与投影视图带同一份 `taskReadiness`（缺失 / 坏形状不渲染、保留旧值；不新增钩子、定时器或请求）。
+- 仅 `state === "ready"` 且 `label === "已达标·待确认"` 的项，在**未勾**的对应验收叶子或无子项里程碑旁显示一个轻量徽章：纯文本 `已达标·待确认`，`data-role="task-readiness-badge"`、`data-target-key`、`data-task-ids`；`title` 写明 `任务依据：<通过任务 ids> 已通过（completed，verdict 为空或 pass）；不会自动勾选，仍需按既有判据验收`。
+- pending / blocked 不显示徽章；父节点 `nodeOnly` 因 `label` 为空不会得到徽章；已勾 / 已豁免 / 非进行中目标没有徽章。徽章不改变 `checked`、验收计数、进度条、既有 `data-role` 层级或 `toggleAcceptance` 写回；不把 ready 当 checked。
+
+**3）证据线索（结构化）**
+
+- 每个 ready 目标带 `evidenceHints[]`（每个通过任务一条，最多 20 条）：`kind:"team-task"`、`teamId`、`path:".agent-teams/<teamId>/team.json"`、`pointer:"tasks[id=<taskId>]"`、`taskId`、`taskKind`、`subject`（≤80 码点）、`status:"completed"`、`verdict`（`""` 或 `"pass"`）、`outputExcerpt`（任务 `output` 折叠空白后的前 ≤160 码点，空则 `""`）、`fields`（该任务实际非空字段名子集，来自 `output` / `acceptanceResults` / `commandsRun` / `changedPaths`）。
+- 看原文请按 `pointer` 到 `.agent-teams/<teamId>/team.json` 的 `tasks[id=…]` 查 `output` / `acceptanceResults` / `commandsRun` 等字段；列表与提醒只展示短摘要和指针，不倾倒完整长输出。
+
+### 安全边界与降级
+
+- **不自动写账本 / 不改勾选**：联动路径不调用 `ledger.append`、不调用 `goal_milestone(action:"accept")` 或复用其内部写路径、不改契约 / 账本 / 团队状态、不改收尾闸或验收员规则。`ready` 不等于已验收：目标仍是未勾项，仍计入进度行的「未勾 N 项」、陈旧兜底与收尾闸；只有既有 `goal_milestone(action:"accept", …)` 按原判据（机器 `checks` / 冻结 `rubric` 评审 / 用户确认 / 既有证据规则）通过后才真正勾选。
+- **不绕过验收、不放松严格性**：不新增免证据通道、不改任何 judge / rubric / checks 处理、不把任务完成当账本完成。
+- **只读 + fail-open**：团队文件读取 / 解析失败、工作区拿不到、回调缺失或抛错 → 只是没有联动提示（`no-team` / `degraded` / `unavailable`），不抛穿工具调用、不阻断任何工具、不写错误到账本；进度行与陈旧兜底照常工作，且**不回退到完成词检测**。
+- **不新增工具 / 动作 / 模型调用 / 轮询**：仍只有 4 个工具 14 个动作；面板徽章随既有状态取数与刷新信号更新；`taskReadiness` 不进状态指纹。
+
 ## 注入策略：每回合 0 注入
 
 0.5.0 起，插件**不再每回合往对话里塞提醒**。留在场上的只有这几类：
 
 | 类 | 什么时候出现 | 出现几次 |
 | --- | --- | --- |
-| 里程碑更新提醒 / 未过提醒 | 目标进行中（active 且已开始）且有未勾的里程碑 / 验收条目，不在等你拍板 / 等你确认完成；助手最终回复只要出现至少一句明确完成句即命中（更新提醒；0.5.8 起不再要求完成句与某个未勾条目共享实词或按条对应，问句 / 否定 / 未完成 / 计划句仍不算）；或新出现验收被拒 / 验收员未评审（未过提醒）；amend / declare 之后旧的「等你确认完成」作废，不再挡住提醒 | 更新提醒受 24 模型步 + 4 turn 双冷却：冷却中命中**当场丢弃、不落盘待发**；两个冷却条件都过、开关开着且出现新的最终回复命中，才在紧接的下一模型步注入一次（不补发旧命中）；未过提醒不按冷却卡、每次新未过事件后的下一个模型步提醒一次；两类文案都不点名条目 |
+| 里程碑提醒（就绪提醒 / 极短进度行 / 陈旧兜底 / 未过提醒，统一类 `milestone-reminder`） | 目标进行中（active 且已开始）且有未勾的里程碑 / 验收条目，不在等你拍板 / 等你确认完成：① **就绪提醒**：只读 AgentTeams 团队里通过 `coverageOf` 绑定的任务出现「全部 completed 且 verdict 为空或 pass」的达标事件（不自动勾选；详见「任务联动」）；② **极短进度行**：每回合首个模型步且状态指纹变化（未勾清单或就绪状态变了）；③ **陈旧兜底**：连续 16 个模型步没有验收更新且仍有未勾项、期间无提醒注入；④ **未过提醒**：新出现验收被拒 / 验收员未评审。**助手最终回复里的完成句不再触发里程碑更新提醒**（旧完成句路径已退场）；amend / declare 之后旧的「等你确认完成」作废，不再挡住提醒 | 就绪提醒：同一就绪签名只提醒一次；就绪 / 陈旧两次实际注入之间至少隔 4 个模型步冷却，冷却中的新就绪事件留在 `readyPending` 不丢、冷却满足且仍 ready 时再提醒一次，每步最多提醒 3 条、其余留到后面；进度行：每回合首步、指纹变化才发一条 ≤120 码点，不占冷却、不更新提醒冷却；陈旧兜底：到点一次、带未勾清单（≤5 条）、之后至少再等 16 步；未过提醒：每个新未过事件下一个模型步一次、不按冷却卡、不更新提醒冷却 |
 | 目标创建提醒 | 主会话**没有正在推进的目标**、且轮到**双数轮**（宿主回合号为正偶数：第 2、4、6…轮）；不看有没有动过手 / 交付证据 | 每个双数轮注入一次（同回合不重复）；目标刚完成时先冻结 2 个 turn（T 回合余下步与 T+1、T+2 静默），自 T+3 起第一个偶数轮改发《目标已完成·后续提醒》（restart / add / amend），不再催 declare 新建；其余时候文案只在已确认实施方案要落地时才让建目标，讨论方案、查资料、改文档这类小活不用建；只有「正在推进的目标」（active 且没有被等待中的确认 / 拍板）才停 |
 | 待用户决定提醒（`goal-ask-followup`，独立开关） | 仅主会话：模型在最终回复末尾 500 个 Unicode 码点内问用户要不要拍板、还没用 `goal_ask` 挂起，且用户一直没回复（自动续跑继续） | 紧接的下一 turn 结束或提问后累计第 12 个模型步先到者，在下一模型步注入一次；用户先回复 / 已挂起 / 已有待答问题不发；每个待提醒只发一次 |
 | 轮次控制 · 软提示（`round-control`，内部审计 class） | 工具连续报同一个错 / 循环检测 / 文本重复提醒 / 空转提醒 / 文本重复截断后的说明 —— 都是**真发生了**才说；由「轮次控制」卡每一行自己的 `soft.*` 开关控制 | 按事件：工具同错与循环检测达阈值后下一轮开头一句；文本重复提前提醒每会话一次；空转同一连续段一次；截断后说明一次 |
@@ -306,27 +387,24 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 
 **按类开关**：只保留**六个事件类**（`subagent-interrupt`、`recall`、`closing-list`、`milestone-reminder`、`goal-create-reminder`、`goal-ask-followup`），落在 `<stateDir>/injection-toggles.json`，面板「设置」页「插话开关（事件类）」卡读的是同一份文件（唯一真相），改了下一轮就生效。旧版里 `round-control` / `idle-guard` / `repeat-soft` / `repeat-correction` / `detector-notice` / `unhandled-message` / `session-status-line` / `pending-question` / `task-notice` 这些按类开关已退场，文件里的旧键读时忽略。
 
-### 里程碑更新提醒 / 未过提醒（`milestone-reminder`，默认开启，可在设置关闭）
+### 里程碑提醒：就绪提醒 / 极短进度行 / 陈旧兜底 / 未过提醒（`milestone-reminder`，默认开启，可在设置关闭）
 
-- **只在目标仍进行中（active 且已开始）且还有未勾的里程碑 / 验收条目时评估更新提醒**；目标未开始、已勾、已豁免、已结案、暂停 / 已完成 / 等你确认完成 / 等你拍板挂起的目标都不提醒。
-- **amend / declare 之后旧的「等你确认完成」作废**：之前那条待确认的完成申请不再算 pending（与 `waitingHumanOf` 在 `amend` / `declare` 时判不再等待对齐）；修订后的新目标不会再被旧申请挡住里程碑提醒，面板上的「等你确认完成」也随之消失。
-- **证据只看助手给用户看的最终回复文本**（不读推理过程、工具调用、工具输出）：按中文 / 英文句末标点与换行切成句子后，只有同时满足「含明确完成表达（中文如 已完成 / 已实现 / 已修复 / 测试通过 / **验收通过** / 已上线；英文如 done / completed / finished / fixed / all tests pass / acceptance passed / acceptance checks passed / acceptance criteria met / validation passed / validated 等）」、不是问句、不含否定 / 失败 / 待办 / 计划 / 将来等词的句子才算完成句。中文「未验收通过」「验收还没通过」「验收未通过」等否定说法不会命中；英文按词边界、大小写不敏感，否定 / 未完成 / 计划（如 not passed yet / will fix next / still broken / pending）与句末问号或句首助动词 / 疑问词问句（Should I… / Which… / Did…）不命中；英文句号切句会避开 `v1.2` / `Node.js` / `e.g.` / `i.e.` / 路径等误切。
-- **不再按具体条目做任何对应或匹配（0.5.8 起）**：只要目标资格满足、最终可见回复里出现至少一句明确完成句，就命中更新提醒——不再要求完成句与某个未勾项的标题 / 验收原文共享实词，也不再有「泛词不算命中」「必须与某条未勾项逐条对应」的门槛。只凭「测试已全绿。」「已完成。」这类不带条目标题的完成句，以前不提醒，现在也会命中；命中与否和完成句提到哪一条无关，也不落盘、不进审计理由（审计理由里列的是当时全部未勾项的 key）。节流只靠 24 模型步 + 4 turn 双冷却与设置开关。旧的按条匹配机制（`matchPendingMilestones` / `contentCluesOf` / `MILESTONE_GENERIC_CLUES`）已在 0.5.8 删除，仅作已废止的历史说明，不是现行触发条件。
-- **软提醒（文案 B（新版文案 2），逐字，179 个 Unicode 码点）**：不再由代码断言「某事已完成」，也不再点名任何里程碑 / 验收条目、不拼接 `milestoneId` / `acceptanceId`；只提示「可能有工作事项已经完成」，请模型自己判断：确实完成就及时用 `goal_milestone(action:"list")` 查看未勾项，再用 `goal_milestone(action:"accept")` 提交验收，坚决不要把里程碑都留到最后再一次性勾选。不列清单、不自动勾选、不阻断工具调用或回合、不要求回复：
+> 设置页里这一行的名字与提示文案仍是旧的「里程碑更新提醒」（界面未改）；它现在统一管下面四类提醒，审计 class 都是 `milestone-reminder`。**旧版「只看助手最终回复里的完成句」已整套退场**：只在最终回复说「已完成 / 测试全绿」而没有任务达标事件、未勾清单变化、也没到陈旧阈值 ⇒ 不发任何里程碑提醒（不保留第二套兜底、不双发）。
 
-```
-【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。
-```
-
-- **双冷却（每会话独立、跨轮累计、持久化）**：距上次**实际注入**至少 **24 个模型步** AND 至少 **4 个 turn**（例如上次在第 t turn 注入，t+1 / t+2 / t+3 都不注入，最早 t+4 且步差 ≥24 才可再次注入）。从未注入过不冷却。模型步序号按会话累计（重启续算），不是每轮重置的 step。冷却只做节流，**冷却中命中当场丢弃、不落盘待发**。
-- **冷却中命中直接丢弃、不补发旧命中**：回合末（`agent/turn-stopping`）读出最终回复并判定其中出现至少一句明确完成句后先判冷却：若 24 模型步与 4 turn 两个条件没有同时满足，本次命中**当场丢弃**——不写待发、不排下次、不保留任何候选，本步不注入、不写该类审计。冷却条件都满足后，只有**新的**最终回复再次命中才在紧接的下一模型步有资格注入（该步仍复核目标 active、仍有未勾项、不在等拍板 / 待确认完成、开关开启）；没有新命中就一直不发，到点也不会把旧命中补发。开关关闭不更新冷却、也不产生补发队列；只有实际注入成功才更新 `lastInjectedStep / lastInjectedTurn / lastInjectedAt`。状态落在 `<stateDir>/milestone-reminder.json`（版本 v2：`stepSeq / lastInjectedStep / lastInjectedTurn / lastInjectedAt / pendingFailedReminder / acceptanceFailedWatermark`）；**已彻底没有 `pendingReminder` 待发字段**，旧 v1 / v2 状态里若还带它读入时一律忽略丢弃、不恢复待发；旧 v1 状态可直接读，其余新字段默认为「没有未过待提醒、水位未初始化(-1)」。
-- **一次性未过提醒（与更新提醒共用同一开关与类）**：只在一轮里**新出现**「验收被拒」或「验收相关未评审」之后提醒一次——账本里新出现带验收载荷的 `reject`，或 `debt.type === 'owed'` 且 `check` 以 `reviewer-down:`（验收员未评审） / `milestone-lock:`（连续补证未过）开头的 `owe`。按持久水位识别新事件：下一个模型步注入一次下方逐字文案；没有新的未过事件不再提；首次遇到旧账本只记水位、不翻旧账补提醒。不受 24 模型步 / 4 turn 冷却限制，也不更新里程碑更新提醒的冷却时间；开关关掉时同样写 `injected:false` 审计并清掉待提醒。它不自动勾选、不阻断、不新增模型调用：
+- **评估时机与资格**：每个模型步开头（`agent/pre-step`）评估一次，数据来自账本 + 只读的 `taskReadiness`（见「任务联动」）。只有全部成立才产生提醒：能读到契约；还有未勾的里程碑 / 验收条目；目标 `active` 且已开始；不在等你拍板、不在等确认完成。资格不满足（暂停 / 完成 / 等拍板 / 等确认完成 / 已无未勾项）时本步不提醒，并清掉就绪待处理与进度指纹（不积攒、恢复后不补发旧提醒）。账本读失败时本步不提醒、不推进状态、不写该类审计，下一步重试。
+- **① 就绪提醒（任务 / 验证事件达标）**：绑定的 AgentTeams 任务出现真实通过（全部 `completed` 且 verdict 为空或 `pass`）且目标仍未勾 / 未豁免时，下一个模型步注入一次就绪提醒：开头 `【已达标·待确认】`（≤600 码点），点名目标与通过任务 id、说明「账本还没勾选、不会自动勾选、验收仍走既有判据」，并引导先用 `goal_milestone(action:"list")` 看证据线索、再按既有判据 `goal_milestone(action:"accept", …)` 提交。每步最多提醒 3 条，其余留在待处理里下一轮再提醒；父节点 `m1` 仍有未勾子验收时只写「节点 m1 绑定任务已通过（已达标·待确认）；仅指该节点，其下未勾验收子项 m1/a1、… 仍未勾」，绝不说整个里程碑 / 其子验收已达标。审计 reason 以 `任务/验证事件达标·待确认（未勾 <keys>；团队 <teamId>；任务 <taskIds>）` 记录。
+- **就绪冷却与「不丢事件」**：就绪事件先记进 `readyPending`，已提醒的记进 `readyNotified`；同一目标的通过任务签名不变就不再重复提醒。上次实际注入（就绪或陈旧）后的 **4 个模型步**内不重复注入（`MILESTONE_NUDGE_MIN_STEPS = 4`）；冷却期间出现的新就绪事件**留在 `readyPending` 不丢**，冷却满足且仍 ready 时再提醒一次；期间目标被勾 / 豁免 / 暂停 / 任务签名变化 → 旧事件移除，变化后的新签名算新事件。只有实际注入才更新 `lastInjectedStep / lastInjectedTurn / lastInjectedAt`。旧的一条完成句冷却（24 步 + 4 turn）只保留纯函数导出兼容，不再驱动运行层。
+- **② 极短进度行（每回合首步、变化才更新）**：仅在「本回合还没发过进度行」且状态指纹变化时注入一条单行进度：以 `【目标进度】` 开头、**≤120 个 Unicode 码点**、含 `未勾 N 项`；有就绪目标时含 `已达标·待确认 R 项`（只统计本身就是未勾项的 ready 目标——验收叶子或无子项里程碑；带未勾子验收的父节点 ready 不计入、也绝不把子项标成就绪）；尽量带 `下一项：<key> <短标题>` 与 `goal_milestone(action:"list")` 提示。指纹由「未勾清单（key + 标题）+ 就绪目标（key + 通过任务签名）」决定，与时间 / 步号无关：状态没变的新回合不发；新回合状态变了才发；同一回合中途再变也不在本回合重复刷，留给下一回合首步。进度行**不更新也不占用**提醒冷却（不写 `lastInjected*`），只记自己的 `lastProgressFingerprint / lastProgressTurn / lastProgressAt`。审计 reason 以 `目标进度行（未勾 N 项；状态变化）` 记录。
+- **③ 陈旧兜底（带未勾清单）**：本步没有就绪提醒、目标仍合格且仍有未勾项，同时满足「距上次未勾清单变化 / 首次合格 ≥ **16 个模型步**」且「距上次实际注入（或上次陈旧尝试）≥ **16 个模型步**」时，注入一条【里程碑更新提醒·兜底】（≤800 码点）：说明已连续 N 个模型步没有验收更新且仍有未勾项，请用 `goal_milestone(action:"list")` 对照清单、能交的按既有判据提交、做不了的如实告知；列出未勾清单（最多 5 条，就绪项标 `[已达标·待确认]`，其余注明用 list 查看）。`accept` / 豁免 / 新增里程碑 / amend / declare 等改变未勾清单都会把陈旧计时重置回当前步；陈旧或就绪提醒实际注入后最早再等 16 步。它**不把任何项写成已完成、不自动勾选**；审计 reason 以 `陈旧兜底：已连续 N 个模型步没有验收更新且仍有未勾项（未勾 <全部未勾 keys>）` 记录。
+- **旧完成句路径已退场**：运行层不再在 `agent/turn-stopping` 读最终回复判完成句、不再维护内存命中、也不再注入旧版 179 字固定文案「【里程碑更新提醒】…」；旧完成句检测 / 旧冷却 / 旧固定文案等常量与函数只在 `milestone-reminder.js` 保留导出兼容，不驱动任何运行逻辑。读不到团队 / 坏文件 / 无绑定 / `taskReadiness` 为 `no-team` / `degraded` / `unavailable` 时，只是没有就绪提醒；进度行与陈旧兜底照常工作，**不回退到完成词检测**。
+- **一次性未过提醒（与其余三类共用同一开关与类）**：只在一轮里**新出现**「验收被拒」或「验收相关未评审」之后提醒一次——账本里新出现带验收载荷的 `reject`，或 `debt.type === 'owed'` 且 `check` 以 `reviewer-down:`（验收员未评审） / `milestone-lock:`（连续补证未过）开头的 `owe`。按持久水位识别新事件：下一个模型步注入一次下方逐字文案；没有新的未过事件不再提；首次遇到旧账本只记水位、不翻旧账补提醒。不受就绪 / 陈旧冷却限制，也不更新 `lastInjected*`；开关关掉时同样写 `injected:false` 审计并清掉待提醒。它不自动勾选、不阻断、不新增模型调用：
 
 ```
 【里程碑未过提醒】你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。
 ```
 
-- **独立开关与审计**：设置页「插话开关（事件类）」卡里有独立一行「里程碑更新提醒」（默认勾选），提示文案逐字为「里程碑可能完成、或验收被拒/未评审时，提醒你自己核对并补交验收；不会自动勾选，也不会拦你。关掉只是不再提醒。」。**更新提醒与未过提醒共用这一个开关**；关掉只停止两类提醒，不影响目标状态 / 判定 / 自动勾选。关掉时到点仍走统一注入出口并写 `injections.jsonl`（`class:"milestone-reminder"`、`injected:false`、`chars:0`）。冷却中命中（已丢弃、本步不注入）/ 无命中 / 目标不满足条件 / 没有新未过事件时不产生该类的审计行。
+- **状态文件 v3（会话独立、跨重启续算）**：落在 `<stateDir>/milestone-reminder.json`，`version: 3`。沿用字段：`stepSeq`、`lastInjectedStep / lastInjectedTurn / lastInjectedAt`（仅就绪 / 陈旧实际注入更新）、`pendingFailedReminder`、`acceptanceFailedWatermark`；新增：`lastProgressFingerprint / lastProgressTurn / lastProgressAt`、`lastPendingSignature / lastPendingChangeStep / lastStaleAttemptStep`、`readyPending[]`（`{key, taskIds, sinceStep}`）、`readyNotified[]`（`{key, taskIds, at}`），两个跟踪数组各最多 100 条。旧 v1 / v2 状态可直接读入并归一化为 v3：保留既有步数 / 冷却 / 未过水位，新字段零值起步；旧 `pendingReminder` 待发字段忽略并丢弃，**不因升级补发旧完成句提醒**，也不回填旧命中；旧 v2 的 `lastInjected*` 作为冷却起点继续生效。
+- **独立开关与审计**：设置页「插话开关（事件类）」卡里仍是一行（默认勾选；界面名与提示文案本次未改）。**它统一管：就绪提醒、极短进度行、陈旧兜底、一次性未过提醒**。关掉只是不再注入，不影响目标状态 / 验收判定 / 勾选写回；到点仍走唯一出口 `injectWithAudit` 并往 `<stateDir>/injections.jsonl` 写 `class:"milestone-reminder"`、`injected:false`、`chars:0`，reason 末尾附「该类注入被设置页开关关掉」。被抑制时：就绪事件照常从 `readyPending` 移入 `readyNotified`（本次不重试、不更新 `lastInjected*`，重开不补发旧事件，新事件才提醒）；陈旧记 `lastStaleAttemptStep` 但不更新 `lastInjected*`；进度行只记当前指纹 / 回合，不更新 `lastInjected*`，重开需状态再变化才发。冷却中（未到点）/ 无可提醒事件 / 目标不合格 / 无新未过事件时不产生该类审计行。
 
 ### 目标创建提醒（`goal-create-reminder`，默认开启，可在设置关闭）
 
@@ -368,7 +446,7 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 
 ### 关键词判定的语言范围（中文 + 英文）
 
-- **以下关键词判定支持中文和英文**：里程碑完成句 / 否定 / 问句（0.5.8 起不再有共有线索判定）、待用户决定提醒、目标完成确认（`completionConfirmationVerdict`）、纯应答（`isPureAck`）、明确无需处理（`hasNoActionDeclaration`）、用户不满快速预筛（`judgeUserReject`）；另有敷衍对账理由（`isLazyAckReason`）的英文整句套话。英文按单词边界与句末标点判定、大小写不敏感，中英混排同样适用；中文既有词表与语义保留。
+- **以下关键词判定支持中文和英文**：待用户决定提醒、目标完成确认（`completionConfirmationVerdict`）、纯应答（`isPureAck`）、明确无需处理（`hasNoActionDeclaration`）、用户不满快速预筛（`judgeUserReject`）；另有敷衍对账理由（`isLazyAckReason`）的英文整句套话。英文按单词边界与句末标点判定、大小写不敏感，中英混排同样适用；中文既有词表与语义保留。里程碑提醒自本轮起不再由最终回复的完成句触发（旧完成句检测函数只保留导出兼容，不驱动运行层），已不属于现行关键词判定范围。
 - **如实边界**：这不是语言识别器，而是确定性的关键词 / 句式 / 标点规则；英文规则以人工构造的正反例单元测试覆盖，**没有与中文同规模的英文线上样本或实测数据，不宣称英文准确率**；承诺 / 欠账抽取（`detectPromises`）的完整英文支持**不在本轮范围**；验收员 / 抽取模型等由 LLM 做语义判断的环节不是关键词表，不在本声明内。
 
 ## 默认关 / 默认留空的项
@@ -382,7 +460,7 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 | 轮次控制 · 强制打断（会停） | **开**，默认 30 档（15 / 30 / 50 / 75 / 100） | `hard.textRepeat` 是**唯一会停的项**；关掉 = 不截断、也不提前/事后提醒；旧配置里的 50 迁移时保留 |
 | 检测器 | **新判定**（唯一一套） | 老判定已于 0.5.3 下架，没有第二档可选 |
 | 注入按类开关（事件类） | **六类全开** | 只保留 `subagent-interrupt` / `recall` / `closing-list` / `milestone-reminder` / `goal-create-reminder` / `goal-ask-followup`；旧九类已退场 |
-| 里程碑更新提醒 / 未过提醒（`milestone-reminder`，两类共用同一类 / 同一开关） | **开** | 可在设置页事件类开关里单独关闭；更新提醒与一次性未过提醒共用这一类与这一个开关；关掉仍审计不注入 |
+| 里程碑提醒（就绪提醒 / 极短进度行 / 陈旧兜底 / 未过提醒，`milestone-reminder`，四类共用同一类 / 同一开关） | **开** | 可在设置页事件类开关里单独关闭（界面那一行仍叫「里程碑更新提醒」）；就绪提醒、极短进度行、陈旧兜底与一次性未过提醒共用这一类与这一个开关；关掉仍审计不注入（`injected:false`、`chars:0`），就绪事件按已抑制记入 `readyNotified`、重开不补发，进度行与陈旧兜底只抑制当前状态 / 记尝试步，均不更新提醒冷却；不会自动勾选、不会阻断工具 |
 | 目标创建提醒（`goal-create-reminder`） | **开** | 可在设置页事件类开关里单独关闭；关掉仍审计（`injected:false`、`chars:0`）但不注入；不会自动建目标，也不阻断工具 |
 | 待用户决定提醒（`goal-ask-followup`） | **开** | 独立于里程碑 / 未过提醒与轮次控制软提醒；可在设置页事件类开关里单独关闭；关掉仍审计（`injected:false`、`chars:0`）、清待提醒且重开不补发；不自动回答问题、不拦工具 |
 

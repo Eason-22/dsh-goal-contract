@@ -43,15 +43,17 @@ import { buildStatePayload, PANEL_ENTRY_LIMIT, flushBoundedAppends } from '../sr
 import { completionRequestOf, createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { apply } from '../src/index.js';
 import {
-    MILESTONE_COMPLETION_EN_MARKERS,
-    MILESTONE_COMPLETION_MARKERS,
     MILESTONE_FAILED_REMINDER_TEXT,
+    MILESTONE_NUDGE_MIN_STEPS,
+    MILESTONE_PROGRESS_LINE_HEADLINE,
+    MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS,
+    MILESTONE_REMINDER_CLASS,
     MILESTONE_REMINDER_STATE_FILE,
     MILESTONE_REMINDER_STATE_VERSION,
     MILESTONE_REMINDER_TEXT,
-    MILESTONE_SENTENCE_EXCLUDE_EN_WORDS,
-    MILESTONE_SENTENCE_EXCLUDE_WORDS,
-    extractCompletionSentences,
+    MILESTONE_STALE_MIN_STEPS,
+    MILESTONE_STALE_REMINDER_HEADLINE,
+    buildMilestoneProgressLine,
     isMilestoneReminderEligible,
     milestoneReminderCoolingDown,
     milestoneReminderText,
@@ -494,198 +496,126 @@ async function checkScopeNeedsApproval() {
 }
 
 /**
- * 2.3 里程碑更新提醒 / 未过提醒（0.5.8 方案 A 口径看门狗）：
- *   · 文案 B / 未过提醒逐字；不点名、不拼 milestoneId、无旧硬断言；
- *   · 只要最终回复含至少一句明确完成句即命中，不要求与未勾项标题 / 验收原文共享实词；
- *     旧按条匹配机制（函数 / 泛词表 / 内容词辅助）零残留；
- *   · 完成句正反例：无共同词也命中；无完成句 / 问句 / 否定 / 未完成 / 计划不命中；中英文与「验收通过」不变；
- *   · 双冷却 24 步 AND 4 turn 真值表；amend/declare 作废旧完成申请恢复资格、新 pending 仍挡住；
- *   · 状态 v2 规整 / 无 pendingReminder / 旧 v1 可读 / 旧数据带 pendingReminder 被忽略丢弃 / 未过待提醒与水位保留；
- *   · 运行层实录（真 apply + 真账本）：冷却中命中当场丢弃、不落盘待发 → 步差 24 到点无新命中不补发 →
- *     新命中且冷却满足后注入文案 B 一次并更新冷却；新 reject 后下一个模型步（即使更新提醒仍冷却）
- *     注入未过提醒一次、推进水位且不改更新提醒冷却。
+ * 2.3 里程碑提醒 / 未过提醒（B+C / 2026-12-26 新口径看门狗）：
+ *   · 旧「最终回复完成句」运行路径退场：index.js 活代码不再出现 extractCompletionSentences / 旧冷却 / milestonePendingHits；
+ *     旧导出仅作兼容保留（milestoneReminderText 逐字不变、旧冷却纯函数仍可调用，但都不是现行触发）；
+ *   · 新常量/状态 v3：nudge 冷却 4 步、陈旧 16 步、进度行 ≤120 码点；v1/v2 可读并迁移，pendingReminder 被丢弃；
+ *   · 进度行纯函数：无就绪项时不含 ready 段，含抬头/未勾计数、≤120 码点；
+ *   · 运行层实录（真 apply + 真账本 + 真 .agent-teams 团队）：就绪提醒 + 进度行各注入一次且审计 class/reason 正确；
+ *     同签名不重复；冷却内新任务签名留 readyPending 不丢，满 4 步后提醒一次；新 reject 未过提醒一次且不改 lastInjectedStep；
+ *     旧完成句最终回复不再触发旧 179 字更新提醒；全程不自动写 accept。
  */
 async function checkMilestoneReminder() {
-    const EXPECTED_TEXT = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。';
+    const EXPECTED_LEGACY = '【里程碑更新提醒】检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。';
     const EXPECTED_FAILED_TEXT = '【里程碑未过提醒】你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。';
-    const pending = [{
-        key: 'm1:a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '导出入口完成',
-    }];
-    // 方案 A：只要正文含至少一句明确完成句即可 —— 不再与未勾项标题比对，也没有 sharedClues / 命中条数。
-    const noSharedWord = extractCompletionSentences('全部完成了。');
-    const genericOnly = extractCompletionSentences('测试已全绿。');
-    // 反例：无完成句 / 问句 / 否定 / 计划 / 将来 ⇒ 都不命中。
-    const noSentence = extractCompletionSentences('导出入口还在做。');
-    const question = extractCompletionSentences('已完成：导出入口？');
-    const negative = extractCompletionSentences('还没有完成：导出入口。');
-    const plan = extractCompletionSentences('接下来完成导出入口。');
-
-    // 中文「验收通过」命中 /「未验收通过」不命中；英文完成句 / 验收通过正反例（词边界、大小写不敏感）。
-    const acceptanceHit = extractCompletionSentences('验收通过：导出入口。');
-    const acceptanceNeg = extractCompletionSentences('未验收通过：导出入口。');
-    const enHit = extractCompletionSentences('All tests passed for the export report.');
-    const enDone = extractCompletionSentences('Done.');
-    const enAccept = extractCompletionSentences('The acceptance checks passed for the export report.');
-    const enNeg = extractCompletionSentences('The tests have not passed yet for the export report.');
-    const enPlan = extractCompletionSentences('The export report will be completed next.');
-    const zhAcceptOk = MILESTONE_COMPLETION_MARKERS.includes('验收通过')
-        && MILESTONE_SENTENCE_EXCLUDE_WORDS.includes('未验收通过')
-        && acceptanceHit.length === 1 && acceptanceHit[0] === '验收通过：导出入口。'
-        && acceptanceNeg.length === 0;
-    const enAcceptOk = MILESTONE_COMPLETION_EN_MARKERS.includes('all tests pass')
-        && MILESTONE_SENTENCE_EXCLUDE_EN_WORDS.includes('not')
-        && enHit.length === 1 && enHit[0] === 'All tests passed for the export report.'
-        && enDone.length === 1 && enDone[0] === 'Done.'
-        && enAccept.length === 1 && enAccept[0] === 'The acceptance checks passed for the export report.'
-        && enNeg.length === 0 && enPlan.length === 0;
-
-    // 双冷却真值表边界（24 步 AND 4 turn 同时满足才可注入）。
-    const cooling23 = milestoneReminderCoolingDown({ currentStep: 123, currentTurn: 20, lastInjectedStep: 100, lastInjectedTurn: 10 });
-    const ready24 = milestoneReminderCoolingDown({ currentStep: 124, currentTurn: 20, lastInjectedStep: 100, lastInjectedTurn: 10 });
-    const coolingTurn = milestoneReminderCoolingDown({ currentStep: 200, currentTurn: 13, lastInjectedStep: 100, lastInjectedTurn: 10 });
-    const readyTurn = milestoneReminderCoolingDown({ currentStep: 200, currentTurn: 14, lastInjectedStep: 100, lastInjectedTurn: 10 });
-
-    // 文案 B 逐字、不点名、不拼 milestoneId、无旧硬断言；空 / 非法输入 → ''；未过提醒逐字。
-    const text = milestoneReminderText(pending);
-    const oldHardAssertion = '你刚才说的事' + '已完成';
-    const oldIdLabel = 'milestoneId' + '="';
-    const textOk = MILESTONE_REMINDER_TEXT === EXPECTED_TEXT
-        && text === EXPECTED_TEXT
+    const pending = [{ key: 'm1/a1', kind: 'acceptance', milestoneId: 'm1', acceptanceId: 'a1', title: '验收一' }];
+    // 旧导出兼容：函数仍在、文案逐字、旧冷却纯函数仍可调用 —— 但运行层不再用它们触发。
+    const legacyText = milestoneReminderText(pending);
+    const legacyCooling23 = milestoneReminderCoolingDown({ currentStep: 123, currentTurn: 20, lastInjectedStep: 100, lastInjectedTurn: 10 });
+    const legacyCooling24 = milestoneReminderCoolingDown({ currentStep: 124, currentTurn: 20, lastInjectedStep: 100, lastInjectedTurn: 10 });
+    const legacyCompatOk = MILESTONE_REMINDER_TEXT === EXPECTED_LEGACY
+        && legacyText === EXPECTED_LEGACY
         && milestoneReminderText([]) === ''
-        && milestoneReminderText(null) === ''
-        && !text.includes(oldHardAssertion)
-        && !text.includes(oldIdLabel)
-        && !text.includes('导出入口完成')
-        && MILESTONE_FAILED_REMINDER_TEXT === EXPECTED_FAILED_TEXT
-        && MILESTONE_FAILED_REMINDER_TEXT.includes('你刚才的验收没有通过（被拒或未评审）');
+        && legacyCooling23 === true && legacyCooling24 === false
+        && MILESTONE_FAILED_REMINDER_TEXT === EXPECTED_FAILED_TEXT;
 
-    // 旧设计连名字删干净：旧常量 / 旧函数 / 旧单槽候选 / 旧按条共有实词匹配在相关源码里 0 残留。
-    // 旧按条匹配符号用拼接字面量，避免这段清单自己命中。
-    const sourceText = ['src/milestone-reminder.js', 'src/index.js', 'src/rules.js']
-        .map((rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')).join('\n');
-    const BANNED_OLD = [
-        oldHardAssertion,
-        'MILESTONE_REMINDER_MAX_ITEMS',
-        'MILESTONE_REMINDER_TITLE_MAX',
-        'displayTitleOf',
-        'idsLabelOf',
-        'milestoneReminderCandidates',
-        'matchPending' + 'Milestones',
-        'content' + 'CluesOf',
-        'MILESTONE_' + 'GENERIC_CLUES',
-    ];
-    const residue = BANNED_OLD.reduce((sum, word) => sum + sourceText.split(word).length - 1, 0);
+    const constantsOk = MILESTONE_REMINDER_STATE_VERSION === 3
+        && MILESTONE_NUDGE_MIN_STEPS === 4
+        && MILESTONE_STALE_MIN_STEPS === 16
+        && MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS === 120
+        && MILESTONE_PROGRESS_LINE_HEADLINE === '【目标进度】'
+        && MILESTONE_STALE_REMINDER_HEADLINE === '【里程碑更新提醒·兜底】';
 
-    const completionOk = noSharedWord.length === 1 && noSharedWord[0] === '全部完成了。'
-        && genericOnly.length === 1 && genericOnly[0] === '测试已全绿。'
-        && noSentence.length === 0 && question.length === 0 && negative.length === 0 && plan.length === 0;
-    const cooldownOk = cooling23 === true && ready24 === false && coolingTurn === true && readyTurn === false;
-
-    // ★★ 死锁修复②：amend / declare 之后旧的「等你确认完成」作废 —— 不再挡住里程碑更新提醒资格。
-    //   修订前旧的 pending 申请挡住提醒；amend / declare 之后 completionRequestOf 记 superseded（不 pending）⇒ 恢复可评估；
-    //   修订之后新产生的 pending 申请仍应挡住提醒（闸不是整个删掉）。
-    const reminderContract = {
+    const contract = {
         objective: '面板收成两列',
         allow: [],
         deny: [],
-        milestones: [{
-            id: 'm1', title: '面板收成两列',
-            acceptance: [{ id: 'a1', claim: '面板收成两列', judge: 'model', rubric: [], waived: false }],
-        }],
+        milestones: [
+            {
+                id: 'm1', title: '里程碑一', trigger: '',
+                acceptance: [
+                    { id: 'a1', claim: '验收一', checks: [], judge: 'model', rubric: [], done: false, doneAt: 0, evidence: '', attempts: 0, waived: false },
+                    { id: 'a2', claim: '已豁免的验收', checks: [], judge: 'model', rubric: [], done: false, doneAt: 0, evidence: '', attempts: 0, waived: true },
+                ],
+            },
+            { id: 'm2', title: '面板收成两列', trigger: '', acceptance: [] },
+        ],
     };
-    const reminderDeclare = {
-        kind: 'declare', revision: 1, at: 1000, from: null, to: reminderContract, reason: '首次声明', by: 'model',
-    };
-    const reminderPending = {
-        kind: 'complete-requested', revision: 1, at: 2000, by: 'model', reason: '申请完成',
-        request: { status: 'pending', reason: '申请完成', summary: '旧目标做完了' },
-    };
-    const reminderAmend = {
-        kind: 'amend', revision: 2, at: 3000, from: reminderContract, to: reminderContract, reason: '修订目标：换新目标', by: 'user',
-    };
-    const reminderRedeclare = { ...reminderDeclare, at: 3000, revision: 2, reason: '重新声明目标' };
-    const entriesBefore = [reminderDeclare, reminderPending];
-    const entriesAfterAmend = [...entriesBefore, reminderAmend];
-    const entriesAfterDeclare = [...entriesBefore, reminderRedeclare];
-    const requestBefore = completionRequestOf(entriesBefore);
-    const requestAfterAmend = completionRequestOf(entriesAfterAmend);
-    const requestAfterDeclare = completionRequestOf(entriesAfterDeclare);
-    const eligibleBefore = isMilestoneReminderEligible(reminderContract, entriesBefore);
-    const eligibleAfterAmend = isMilestoneReminderEligible(reminderContract, entriesAfterAmend);
-    const eligibleAfterDeclare = isMilestoneReminderEligible(reminderContract, entriesAfterDeclare);
-    const newPendingBlocks = isMilestoneReminderEligible(reminderContract, [
-        ...entriesAfterAmend,
-        { ...reminderPending, at: 4000, request: { status: 'pending', reason: '新目标申请完成' } },
-    ]) === false;
-    const amendOk = requestBefore.pending === true && eligibleBefore === false
-        && requestAfterAmend.pending === false && requestAfterAmend.status === 'superseded' && eligibleAfterAmend === true
-        && requestAfterDeclare.pending === false && requestAfterDeclare.status === 'superseded' && eligibleAfterDeclare === true
-        && newPendingBlocks;
+    const declare = { kind: 'declare', revision: 1, at: 1000, from: null, to: contract, reason: '首次声明', by: 'model' };
+    const progress = buildMilestoneProgressLine({ contract, entries: [declare] });
+    const progressOk = progress.text.startsWith(MILESTONE_PROGRESS_LINE_HEADLINE)
+        && progress.text.includes('未勾 2 项')
+        && Array.from(progress.text).length <= MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS
+        && progress.pendingCount === 2 && progress.readyCount === 0
+        && progress.fingerprint !== ''
+        && progress.text.includes('已达标·待确认') === false;
 
-    // 状态 v2：旧 v1 可读且其它新字段默认（未过待提醒 / 水位 -1）；状态彻底没有 pendingReminder，
-    // 旧 v1 / v2 原始数据带着它也被忽略丢弃（不恢复待发）。
-    const milestoneSource = fs.readFileSync(path.join(ROOT, 'src/milestone-reminder.js'), 'utf8');
-    const pendingFieldGone = !milestoneSource.includes('pendingReminder');
+    // 状态 v3：旧 v1 可读且新字段默认；v2 保留继承字段、丢弃 pendingReminder、新字段就绪。
     const v1 = normalizeMilestoneReminderState({
         version: 1,
         sessions: { s1: { stepSeq: 42, lastInjectedStep: 30, lastInjectedTurn: 7, lastInjectedAt: 123 } },
     });
     const v1Session = v1.sessions?.s1 ?? {};
-    const v1Ok = v1.version === MILESTONE_REMINDER_STATE_VERSION && v1.version === 2
+    const v1Ok = v1.version === 3
         && v1Session.stepSeq === 42 && v1Session.lastInjectedStep === 30
         && v1Session.lastInjectedTurn === 7 && v1Session.lastInjectedAt === 123
         && Object.hasOwn(v1Session, 'pendingReminder') === false
-        && v1Session.pendingFailedReminder === false && v1Session.acceptanceFailedWatermark === -1;
+        && v1Session.pendingFailedReminder === false && v1Session.acceptanceFailedWatermark === -1
+        && v1Session.lastProgressFingerprint === '' && v1Session.lastProgressTurn === 0
+        && v1Session.lastPendingSignature === '' && v1Session.lastPendingChangeStep === 0
+        && v1Session.lastStaleAttemptStep === 0
+        && Array.isArray(v1Session.readyPending) && v1Session.readyPending.length === 0
+        && Array.isArray(v1Session.readyNotified) && v1Session.readyNotified.length === 0;
     const v2 = normalizeMilestoneReminderState({
         version: 2,
         sessions: {
             s1: {
                 stepSeq: 50, lastInjectedStep: 40, lastInjectedTurn: 8, lastInjectedAt: 456,
                 pendingReminder: { at: 7, step: 44, turn: 9 },
-                pendingFailedReminder: true,
-                acceptanceFailedWatermark: 3,
+                pendingFailedReminder: true, acceptanceFailedWatermark: 3,
             },
         },
     });
     const v2Session = v2.sessions?.s1 ?? {};
-    const v2Ok = v2.version === 2 && Object.hasOwn(v2Session, 'pendingReminder') === false
+    const v2Ok = v2.version === 3 && Object.hasOwn(v2Session, 'pendingReminder') === false
         && v2Session.stepSeq === 50 && v2Session.lastInjectedStep === 40
         && v2Session.lastInjectedTurn === 8 && v2Session.lastInjectedAt === 456
-        && v2Session.pendingFailedReminder === true && v2Session.acceptanceFailedWatermark === 3;
-    const stateOk = pendingFieldGone && v1Ok && v2Ok;
+        && v2Session.pendingFailedReminder === true && v2Session.acceptanceFailedWatermark === 3
+        && v2Session.readyPending.length === 0 && v2Session.readyNotified.length === 0;
+    const stateOk = v1Ok && v2Ok;
 
-    // 运行层实录：真 apply + 真账本 + 真状态文件（临时目录，仅用内存账本端口，不碰用户目录）。
+    // 旧完成句运行路径已从 index.js 活代码退场（去注释后 0 命中）。
+    const indexSource = fs.readFileSync(path.join(ROOT, 'src/index.js'), 'utf8');
+    const codeOnly = indexSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    const retiredWords = ['extractCompletionSentences', 'milestoneReminderCoolingDown', 'milestoneReminderText', 'milestonePendingHits', 'MILESTONE_REMINDER_TEXT'];
+    const retiredHits = retiredWords.filter((word) => codeOnly.includes(word));
+    const retiredOk = retiredHits.length === 0;
+
     const wiring = await runMilestoneReminderWiring();
-    const ok = completionOk && cooldownOk && textOk && amendOk && stateOk && zhAcceptOk && enAcceptOk && residue === 0 && wiring.ok;
+    const ok = legacyCompatOk && constantsOk && progressOk && stateOk && retiredOk && wiring.ok;
     return {
         ok,
-        reading: `方案A纯完成句：无共同词「全部完成了。」命中 ${noSharedWord.length} 句、泛词完成句「测试已全绿。」命中 ${genericOnly.length} 句`
-            + `｜反例（无完成句/问句/否定/计划）命中 ${[noSentence, question, negative, plan].map((one) => one.length).join('/')}`
-            + `｜双冷却：23 步冷却=${String(cooling23)}、24 步冷却=${String(ready24)}；`
-            + `3 turn 冷却=${String(coolingTurn)}、4 turn 冷却=${String(readyTurn)}`
-            + `｜文案 B 逐字=${String(text === EXPECTED_TEXT)}、不点名/不拼 id=${String(!text.includes('导出入口完成') && !text.includes(oldIdLabel) && !text.includes(oldHardAssertion))}、空→空串=${String(milestoneReminderText([]) === '')}`
-            + `｜未过提醒逐字=${String(MILESTONE_FAILED_REMINDER_TEXT === EXPECTED_FAILED_TEXT)}`
-            + `｜旧按条匹配/旧常量/旧单槽残留 ${residue} 处`
-            + `｜中文验收通过命中/未验收通过不命中=${String(zhAcceptOk)}｜英文完成句/验收通过正反例（词边界）=${String(enAcceptOk)}`
-            + `｜状态 v2 无 pendingReminder=${String(v2Ok)}、旧 v1 兼容且其余字段默认=${String(v1Ok)}、源码无该字段=${String(pendingFieldGone)}`
-            + `｜amend/declare 作废旧完成申请：修订前旧 pending 挡住提醒=${String(requestBefore.pending === true && eligibleBefore === false)}；`
-            + `amend 后 pending=${String(requestAfterAmend.pending)}/status=${requestAfterAmend.status}/恢复可评估=${String(eligibleAfterAmend)}；`
-            + `declare 后 pending=${String(requestAfterDeclare.pending)}/status=${requestAfterDeclare.status}/恢复可评估=${String(eligibleAfterDeclare)}；`
-            + `修订后的新 pending 仍挡住=${String(newPendingBlocks)}`
+        reading: `旧导出兼容（旧文案逐字/旧冷却纯函数仍可调用但不驱动运行层）=${String(legacyCompatOk)}`
+            + `｜新常量 v3/nudge4/stale16/进度≤120=${String(constantsOk)}`
+            + `｜进度行纯函数（未勾2项/无ready段/≤120）=${String(progressOk)}`
+            + `｜状态 v3：v1 可读且新字段默认=${String(v1Ok)}、v2 迁移且丢弃 pendingReminder=${String(v2Ok)}`
+            + `｜index.js 旧完成句运行路径退场（去注释后旧符号命中 ${retiredHits.length}：${retiredHits.join(',') || '无'}）=${String(retiredOk)}`
             + `｜运行层：${wiring.detail}`,
     };
 }
 
 /**
- * `[2.3]` 的运行层实录（临时目录 + 内存账本，结束清理）—— 最终口径「冷却中命中丢弃、无新命中不补发」：
- *   ① 回合末命中 → 下一步步差 23 冷却中：命中当场丢弃，不注入、不写审计、不写待发；
- *   ② 再下一步步差 24 且 turn 差 10：没有新的最终回复命中 ⇒ 仍不注入、不补发旧命中；
- *   ③ 新的最终回复再次命中且冷却满足 ⇒ 注入文案 B 一次、写 `injected:true` 审计、更新冷却；
- *   ④ 追加一条带 accept 载荷的 reject → 下一步即使更新提醒仍冷却，也注入未过提醒一次、水位 0→1、
- *      不更新更新提醒冷却；没有新事件下一步不再注入（审计仍只有 2 行）。
+ * `[2.3]` 运行层实录（临时目录 + 内存账本 + 真 .agent-teams 团队，结束清理）：
+ *   ① 任务 t1（m2）completed → 首步注入就绪提醒（「已达标·待确认」/点名 m2/t1/未勾 3 项）+ 进度行；审计 2 行 injected:true；
+ *   ② 同状态下一步：不重复提醒/不重复进度；
+ *   ③ 冷却内追加 t2（m2）签名变化：readyPending 保留不丢；第 4 步后仍成立才再提醒一次（审计第 3 行）；
+ *   ④ 新 reject → 下一模型步注入未过提醒一次，不清/不改 lastInjectedStep，水位 1；无新事件不重复；
+ *   ⑤ 旧完成句最终回复「全部完成了。」+ turn-stopping：不触发旧 179 字更新提醒、不新增审计；
+ *   ⑥ 全程账本无新增 accept。
  */
 async function runMilestoneReminderWiring() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ev-reminder-'));
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-ev-reminder-ws-'));
     const originalLog = console.log;
     const originalWarn = console.warn;
     console.log = () => {};
@@ -697,6 +627,7 @@ async function runMilestoneReminderWiring() {
             logger: quiet,
             provide: () => {},
             reflect: { get: () => undefined },
+            get: () => null,
             inject: (_deps, cb) => cb({ tools: { register: () => () => {}, guard: () => () => {} }, effect: () => {} }),
             on: (event, handler) => { handlers.set(event, handler); return () => {}; },
         };
@@ -705,31 +636,32 @@ async function runMilestoneReminderWiring() {
             objective: '面板收成两列',
             allow: [],
             deny: [],
-            milestones: [{ id: 'm1', title: '面板收成两列', trigger: '', acceptance: [] }],
-        };
-        fs.writeFileSync(path.join(dir, MILESTONE_REMINDER_STATE_FILE), JSON.stringify({
-            version: 2,
-            sessions: {
-                [sid]: {
-                    stepSeq: 122, lastInjectedStep: 100, lastInjectedTurn: 10, lastInjectedAt: 900,
-                    pendingFailedReminder: false, acceptanceFailedWatermark: 0,
+            milestones: [
+                {
+                    id: 'm1', title: '里程碑一', trigger: '',
+                    acceptance: [{ id: 'a1', claim: '验收一', checks: [], judge: 'model', rubric: [], done: false, doneAt: 0, evidence: '', attempts: 0, waived: false }],
                 },
-            },
+                { id: 'm2', title: '面板收成两列', trigger: '', acceptance: [] },
+            ],
+        };
+        const teamDir = path.join(ws, '.agent-teams', 'team-ev');
+        fs.mkdirSync(teamDir, { recursive: true });
+        const writeTeam = (tasks) => fs.writeFileSync(path.join(teamDir, 'team.json'), JSON.stringify({
+            id: 'team-ev', name: '证据团队', captainSessionId: sid, createdAt: 1000, tasks,
         }), 'utf8');
+        writeTeam([{ id: 't1', subject: '任务 t1', kind: 'implementation', status: 'completed', coverageOf: ['m2'], output: 'evidence output' }]);
         const service = apply(ctx, { stateDir: dir });
         await service.ledger.append({
             goalId: sid, revision: 1, at: 1000, kind: 'declare', from: null,
             to: contract, reason: '首次声明目标契约', by: 'model',
         });
-        const readState = () => JSON.parse(
-            fs.readFileSync(path.join(dir, MILESTONE_REMINDER_STATE_FILE), 'utf8'),
-        ).sessions[sid];
+        const readState = () => JSON.parse(fs.readFileSync(path.join(dir, MILESTONE_REMINDER_STATE_FILE), 'utf8')).sessions[sid];
         const step = async (turn) => {
             const decision = await handlers.get('agent/pre-step')(
-                { agent: { session: { id: sid } }, turn },
+                { agent: { session: { id: sid, header: { cwd: ws } } }, turn },
                 async () => ({
                     messages: [{
-                        role: 'user', id: `u-${turn}`, source: { kind: 'user' },
+                        role: 'user', id: `u-${turn}-${Math.random()}`, source: { kind: 'user' },
                         content: [{ type: 'text', text: '继续' }],
                     }],
                 }),
@@ -740,7 +672,10 @@ async function runMilestoneReminderWiring() {
                     ? message.content.map((part) => String(part?.text ?? '')).join('')
                     : String(message?.content ?? '')));
             return {
-                reminders: texts.filter((one) => one === MILESTONE_REMINDER_TEXT),
+                ready: texts.filter((one) => one.startsWith('【已达标·待确认】')),
+                progress: texts.filter((one) => one.startsWith(MILESTONE_PROGRESS_LINE_HEADLINE)),
+                stale: texts.filter((one) => one.startsWith(MILESTONE_STALE_REMINDER_HEADLINE)),
+                old: texts.filter((one) => one === MILESTONE_REMINDER_TEXT),
                 failed: texts.filter((one) => one === MILESTONE_FAILED_REMINDER_TEXT),
             };
         };
@@ -750,74 +685,97 @@ async function runMilestoneReminderWiring() {
             if (!fs.existsSync(file)) return [];
             return fs.readFileSync(file, 'utf8').split('\n').map((line) => line.trim())
                 .filter((line) => line !== '').map((line) => JSON.parse(line))
-                .filter((row) => row.class === 'milestone-reminder');
+                .filter((row) => row.class === MILESTONE_REMINDER_CLASS);
         };
 
-        // ① 回合末：最终回复含明确完成句（与未勾项标题无共同词）⇒ 命中；下一步步差 23 < 24 冷却中 ⇒ 命中当场丢弃。
-        handlers.get('session/event')({ id: sid }, {
-            type: 'assistant/message',
-            data: { turn: 20, step: 1, message: { content: [{ type: 'text', text: '全部完成了。' }] } },
-        });
-        await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
-        // 第一步：stepSeq 122 → 123，步差 23 < 24；turn 差 10；冷却中命中丢弃、不落盘待发、不注入、不写审计。
-        const cooled = await step(20);
-        const stateCooled = readState();
-        const discarded = cooled.reminders.length === 0 && cooled.failed.length === 0
-            && stateCooled.stepSeq === 123 && stateCooled.lastInjectedStep === 100
-            && stateCooled.lastInjectedTurn === 10
-            && Object.hasOwn(stateCooled, 'pendingReminder') === false
-            && (await audit()).length === 0;
-        // ② 第二步：stepSeq 124，步差 24 且 turn 差 10，但没有新的最终回复命中 ⇒ 不补发旧命中、不注入。
-        const noBackfill = await step(20);
-        const stateNoBackfill = readState();
-        const noBackfillOk = noBackfill.reminders.length === 0 && noBackfill.failed.length === 0
-            && stateNoBackfill.stepSeq === 124 && stateNoBackfill.lastInjectedStep === 100
-            && stateNoBackfill.lastInjectedTurn === 10
-            && Object.hasOwn(stateNoBackfill, 'pendingReminder') === false
-            && (await audit()).length === 0;
-        // ③ 新的最终回复再次命中（冷却已满足）⇒ 紧接的下一模型步注入文案 B 一次并更新冷却。
-        handlers.get('session/event')({ id: sid }, {
-            type: 'assistant/message',
-            data: { turn: 20, step: 2, message: { content: [{ type: 'text', text: '全部完成了。' }] } },
-        });
-        await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
-        const ready = await step(20);
-        const stateReady = readState();
-        const auditAfterReady = await audit();
-        const delivered = ready.reminders.length === 1 && ready.failed.length === 0
-            && stateReady.stepSeq === 125 && stateReady.lastInjectedStep === 125
-            && stateReady.lastInjectedTurn === 20
-            && Object.hasOwn(stateReady, 'pendingReminder') === false
-            && auditAfterReady.length === 1 && auditAfterReady[0].injected === true
-            && auditAfterReady[0].class === 'milestone-reminder' && auditAfterReady[0].turn === 20;
-        // ④ 新 reject（带 accept 载荷）⇒ 下一个模型步即使更新提醒仍冷却，也注入一次未过提醒。
+        // ① 首步：任务事件就绪 + 进度行
+        const first = await step(1);
+        const stateFirst = readState();
+        const rowsFirst = await audit();
+        const firstOk = first.ready.length === 1 && first.progress.length === 1 && first.old.length === 0 && first.failed.length === 0
+            && first.ready[0].startsWith('【已达标·待确认】')
+            && first.ready[0].includes('· m2 面板收成两列 — 已达标·待确认（任务 t1 completed）')
+            && first.ready[0].includes('当前目标仍有 2 项未勾项仍未勾')
+            && first.ready[0].includes('不会自动勾选')
+            && first.progress[0].startsWith('【目标进度】未勾 2 项')
+            && first.progress[0].includes('已达标·待确认 1 项')
+            && Array.from(first.progress[0]).length <= MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS
+            && stateFirst.stepSeq === 1
+            && stateFirst.lastInjectedStep === 1 && stateFirst.lastInjectedTurn === 1
+            && stateFirst.lastProgressTurn === 1 && stateFirst.lastProgressFingerprint !== ''
+            && JSON.stringify(stateFirst.readyNotified.map((one) => one.key)) === JSON.stringify(['m2'])
+            && rowsFirst.length === 2 && rowsFirst[0].injected === true && rowsFirst[1].injected === true
+            && rowsFirst[0].class === MILESTONE_REMINDER_CLASS
+            && String(rowsFirst[0].reason).startsWith('任务/验证事件达标·待确认（未勾 m2；团队 team-ev；任务 t1）')
+            && String(rowsFirst[1].reason).startsWith('目标进度行（未勾 2 项；状态变化）');
+        // ② 同状态下一步：不重复
+        const same = await step(1);
+        const noDup = same.ready.length === 0 && same.progress.length === 0 && same.old.length === 0 && (await audit()).length === 2;
+        // ③ 冷却内签名变化：留 readyPending 不丢，满 4 步后才提醒一次
+        writeTeam([
+            { id: 't1', subject: '任务 t1', kind: 'implementation', status: 'completed', coverageOf: ['m2'], output: 'evidence output' },
+            { id: 't2', subject: '任务 t2', kind: 'implementation', status: 'completed', coverageOf: ['m2'] },
+        ]);
+        const cooled1 = await step(1); // step3：距上次注入 2 步 < 4
+        const stateCool = readState();
+        const kept = cooled1.ready.length === 0
+            && stateCool.readyPending.some((one) => one.key === 'm2' && one.taskIds === 't1,t2')
+            && stateCool.readyNotified.length === 0;
+        const cooled2 = await step(1); // step4：距上次注入 3 步 < 4
+        const cooled3 = await step(1); // step5：距上次注入 4 步 → 提醒一次
+        const stateDelivered = readState();
+        const rowsDelivered = await audit();
+        const deliveredOk = cooled2.ready.length === 0 && cooled3.ready.length === 1
+            && cooled3.ready[0].includes('· m2 面板收成两列 — 已达标·待确认（任务 t1、t2 completed）')
+            && stateDelivered.lastInjectedStep === 5 && stateDelivered.readyPending.length === 0
+            && rowsDelivered.length === 3 && rowsDelivered[2].injected === true
+            && String(rowsDelivered[2].reason).includes('未勾 m2') && String(rowsDelivered[2].reason).includes('任务 t1、t2');
+        // ④ 新 reject → 未过提醒一次，不更新 lastInjectedStep
         await service.ledger.append({
             goalId: sid, revision: 1, at: 5000, kind: 'reject', from: contract, to: contract,
             reason: '验收员说证据不够：证据不充分', by: 'model',
             accept: {
                 index: 0, checked: false, text: '面板收成两列', acceptance: '', acceptanceText: '',
-                milestone: 'm1', milestoneText: '面板收成两列', evidence: 'node --test（exit 1）', exitCode: 1,
+                milestone: 'm1', milestoneText: '里程碑一', evidence: 'node --test（exit 1）', exitCode: 1,
             },
         });
-        const afterReject = await step(21);
-        const stateAfterReject = readState();
-        const auditAfterReject = await audit();
-        const failedOnce = afterReject.failed.length === 1 && afterReject.reminders.length === 0
-            && stateAfterReject.pendingFailedReminder === false
-            && stateAfterReject.acceptanceFailedWatermark === 1
-            && stateAfterReject.lastInjectedStep === 125 && stateAfterReject.lastInjectedTurn === 20
-            && Object.hasOwn(stateAfterReject, 'pendingReminder') === false
-            && auditAfterReject.length === 2 && auditAfterReject[1].injected === true
-            && auditAfterReject[1].class === 'milestone-reminder';
-        // ⑤ 没有新的未过事件：下一步不再注入未过提醒、不写新审计。
-        const quietStep = await step(22);
-        const failedOnceOnly = quietStep.failed.length === 0 && quietStep.reminders.length === 0
-            && (await audit()).length === 2;
+        const failedStep = await step(1);
+        const stateFailed = readState();
+        const rowsFailed = await audit();
+        const failedOk = failedStep.failed.length === 1 && failedStep.failed[0] === MILESTONE_FAILED_REMINDER_TEXT
+            && failedStep.old.length === 0 && failedStep.ready.length === 0 && failedStep.progress.length === 0
+            && stateFailed.pendingFailedReminder === false && stateFailed.acceptanceFailedWatermark === 1
+            && stateFailed.lastInjectedStep === 5 && stateFailed.lastInjectedTurn === 1
+            && rowsFailed.length === 4 && rowsFailed[3].injected === true
+            && rowsFailed[3].class === MILESTONE_REMINDER_CLASS
+            && String(rowsFailed[3].reason).startsWith('验收未过提醒：');
+        const quietStep = await step(1);
+        const noRepeat = quietStep.failed.length === 0 && quietStep.ready.length === 0 && (await audit()).length === 4;
+        // ⑤ 旧完成句最终回复退场：不触发旧 179 字更新提醒、不新增审计
+        handlers.get('session/event')({ id: sid }, {
+            type: 'assistant/message',
+            data: { turn: 1, step: 9, message: { content: [{ type: 'text', text: '全部完成了。' }] } },
+        });
+        await handlers.get('agent/turn-stopping')({ agent: { session: { id: sid } } });
+        const oldReplyStep = await step(1);
+        const rowsOldReply = await audit();
+        const oldReplyOk = oldReplyStep.old.length === 0 && oldReplyStep.ready.length === 0
+            && oldReplyStep.progress.length === 0 && oldReplyStep.stale.length === 0 && oldReplyStep.failed.length === 0
+            && rowsOldReply.length === 4
+            && rowsOldReply.some((row) => String(row.reason).includes('命中可能的完成句')) === false;
+        // ⑥ 账本无新增 accept（不自动勾选）
+        const history = await service.ledger.history(sid);
+        const accepts = history.filter((entry) => entry.kind === 'accept').length;
+        const noAutoAccept = accepts === 0;
+
+        const ok = firstOk && noDup && kept && deliveredOk && failedOk && noRepeat && oldReplyOk && noAutoAccept;
         return {
-            ok: discarded && noBackfillOk && delivered && failedOnce && failedOnceOnly,
-            detail: `冷却中(23步)命中丢弃且无待发键=${String(discarded)}｜到点(24步)无新命中不补发=${String(noBackfillOk)}`
-                + `｜新命中且冷却满足后注入文案 B 一次并更新冷却=${String(delivered)}`
-                + `｜新 reject 后未过提醒一次(不按冷却卡/不改更新冷却/水位→1)=${String(failedOnce)}｜无新事件不重复=${String(failedOnceOnly)}`,
+            ok,
+            detail: `首步就绪+进度各一次(审计2行 injected:true/class正确)=${String(firstOk)}`
+                + `｜同状态不重复=${String(noDup)}`
+                + `｜冷却内签名变化留 readyPending 不丢=${String(kept)}｜冷却满4步后提醒一次=${String(deliveredOk)}`
+                + `｜新 reject 未过提醒一次(不改 lastInjectedStep/水位→1)=${String(failedOk)}｜无新事件不重复=${String(noRepeat)}`
+                + `｜旧完成句最终回复不触发旧更新提醒=${String(oldReplyOk)}｜无新增 accept=${String(noAutoAccept)}`,
         };
     } catch (error) {
         return { ok: false, detail: `运行层实录跑崩了：${String(error?.message ?? error)}` };
@@ -825,6 +783,7 @@ async function runMilestoneReminderWiring() {
         console.log = originalLog;
         console.warn = originalWarn;
         fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(ws, { recursive: true, force: true });
     }
 }
 
@@ -1290,7 +1249,7 @@ const CHECKS = [
     { id: '1.3', title: '命令重跑（文件变了才允许）+ 目录 allow 覆盖子文件', run: checkRerunAndDirScope },
     { id: '2.1', title: '执行方案整套移除（写侧拒旧字段 + 运行时契约无方案键 + 源码零残留）', run: checkPlanRemoved },
     { id: '2.2', title: '改验收要批准 vs 只改措辞不要批准（两例分开）', run: checkScopeNeedsApproval },
-    { id: '2.3', title: '里程碑更新提醒 / 未过提醒（纯明确完成句触发、不要求与未勾项共享实词 + 旧按条匹配零残留 + 软提醒文案 B 逐字不点名 + 24 步/4 turn 双冷却、命中丢弃不补发 + 中文验收通过/未验收通过 + 英文完成句正反例 + 状态 v2 无 pendingReminder/v1 兼容 + 未过提醒一次性）', run: checkMilestoneReminder },
+    { id: '2.3', title: '里程碑提醒 B+C（旧完成句运行路径退场 + 任务事件就绪提醒点名/未勾 N + ≤120 码点进度行 + 状态 v3 兼容 v1/v2 + nudge 冷却 4 步不丢 readyPending + 未过提醒一次性；旧导出仅兼容保留）', run: checkMilestoneReminder },
     { id: '2.4', title: '目标创建提醒 rev2（逐字新文案 210 码点 + 没有正在推进的目标的正偶数轮才注入 + 完成后冻结 2 turn 与《目标已完成·后续提醒》逐字 + 同 turn 不重复 + 旧交付证据零残留）+ Goals and milestones 系统提示段已移除 + v4 六类开关顺序', run: checkGoalCreateReminder },
     { id: '2.5', title: '待用户决定提醒（独立类 goal-ask-followup + 第 6 类（v4 六类）开关默认开 + 逐字文案 127 码点 + 中英关键词正反例 + 尾部 500 码点 + 12 模型步或下一 turn 结束先到且只到期一次）', run: checkGoalAskFollowup },
     { id: '3.1', title: '未完结事项只记一条 + cue', run: checkNoteCue },
