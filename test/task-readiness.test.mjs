@@ -299,7 +299,13 @@ test('readCaptainTeam：入参无效 / 无工作区 / 无 .agent-teams 均降级
     assert.equal(missing.readAt, NOW);
 
     const ws = workDir();
-    const relative = readCaptainTeam({ workspaceRoot: path.relative(process.cwd(), ws), sessionId: ROOT, now: NOW });
+    const relativePath = path.relative(process.cwd(), ws);
+    // On Windows the checkout (D: on GitHub runners) and the temp directory
+    // (C:) can be on different drives; path.relative() then returns an
+    // absolute path. Fall back to a relative path that never leaves the
+    // drive so the relative-root guard is exercised on every platform.
+    const relativeRoot = path.isAbsolute(relativePath) ? path.join('dsh-relative-path-only', path.basename(ws)) : relativePath;
+    const relative = readCaptainTeam({ workspaceRoot: relativeRoot, sessionId: ROOT, now: NOW });
     assert.equal(relative.status, 'degraded');
     assert.equal(relative.reason, 'no-workspace');
 
