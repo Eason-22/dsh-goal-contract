@@ -6,6 +6,21 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
+## 0.5.8（2026-12-27）
+
+| 端 | 本轮实测 | 读数（可核） |
+|---|---|---|
+| **Windows 桌面宿主**（DSH 0.4.0-rc.1，真实 `DeepSeek Harness.exe` 窗口，profile `desktop`） | ✅ **插件详情页版本真机 + 目标契约面板真机**（同会话、后台无障碍读取；本轮未在桌面端触发任务徽章） | ① 真实窗口标题 `里程碑注入问题修复 — DeepSeek Harness`；`cua_run_code` 后台读窗口无障碍树。插件页显示 `v0.5.8`、`当前版本 0.5.8`、`代码来源 link:C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract`、`运行中`（代码来源确为本地插件仓软链/联结点）。② 切到本会话「目标契约」页签，真实面板读到 `目标状态：进行中`、`已完成 0 / 4 条验收条目`、`已完成 0/4`、`验收 0/4`、`还差 4 个里程碑 / 阶段没勾` 及四条里程碑 / 验收点原文，与账本 4 条未勾一致。证据：`C:/Users/Administrator/.dsh-scratch/work/goal-contract-release-20261227/desktop-evidence/06-plugin-detail-tree.txt`（插件详情页树）与 `03-goal-panel-tree.txt`（目标契约面板树）。★ 限制：桌面端本轮只验了版本、运行态与目标契约面板正常渲染，**没有在桌面端复验任务联动徽章 / 就绪提醒**；它们由下方隔离 Web 实例实测与自动测试覆盖。本轮桌面窗口截图未取得：`win.getScreenshot()` 重试均报 `WINDOW_CHANGED`，证据是真实无障碍树文本。 |
+| **WSL 托管 `dsh web`**（WSL2 Ubuntu-22.04，`@deepseek-ai/dsh 0.2.2-rc.2`，隔离 `DSH_HOME`，`127.0.0.1:57301 --no-open`） | ✅ **真实 Chromium 页面：目标契约面板任务徽章 + 真实模型收到的提醒 + 工具回执** | 真实页面目标契约面板在未勾验收叶子 `a1` 旁出现「已达标·待确认」与任务依据 `t1 已通过（completed，verdict 为空或 pass）；不会自动勾选，仍需按既有判据验收`；计数始终 `已完成 0/2`、`里程碑 0/1`、`验收 0/2`；把 `t1` verdict 改为 `needs_revision` 后徽章消失，恢复后重现。真实模型（`deepseek-account/deepseek-flash` High）实际收到就绪提醒 320 码点、目标进度行 81/79 码点、陈旧兜底 216 码点（连续 18 步）；模型调 `goal_milestone(action:"list")` 实得任务联动块（父节点 `[节点绑定已通过·子验收未勾]`、叶子 `[已达标·待确认]` 带证据线索与 accept 模板、pending `[待完成]`），对证据不足的验收未自动 accept。证据与限制见 [`docs/measurements/task-reminder-bc-completion-20261226.md`](./measurements/task-reminder-bc-completion-20261226.md) §1；原件 `C:/Users/Administrator/.dsh-scratch/work/goal-reminder-bc/completion-20261226/evidence-web/`（25 个文件，含真实页面截图、snapshot、注入与会话日志）。 |
+| Windows 宿主上的 `dsh web` | ❌ 未验 | — |
+| 原生 Linux 上的 `dsh web` | ❌ 未验 | — |
+
+**备注（0.5.8 节）**
+
+- 本版最终口径：里程碑提醒由 AgentTeams 任务/验证事件与状态变化驱动（就绪提醒、极短进度行、陈旧兜底、一次性未过提醒），旧完成句触发退役；任务联动只读显示「已达标·待确认」，不自动勾选；另外完成对 DSH 0.4 的小兼容。12-27 的文档改动只是把 12-26 的行为写入最终 CHANGELOG / Release 说明 / description，并澄清 12-23 草案已被取代；不改运行代码。
+- 全量自动化测试、文档守卫与跨平台读数见本次最终验证报告与 `CHANGELOG.md` 0.5.8 的「验证」节。
+- **诚实限制**：任务提醒行为的真实界面验证在隔离 WSL Web 实例完成（独立 `DSH_HOME`、真实 Chromium、真实模型），不是在桌面客户端或共享 5601 实例；桌面端本版只验版本、加载方式与目标契约面板。12 次开/关对照是**非盲** A/B 对照，不是盲测；严格盲测为另一轮 6/6，两步的样本量、污染与限制均见对应报告，不能当「提醒提高正确率」的因果证据。Windows 宿主 `dsh web`、原生 Linux `dsh web` 本版未验。
+
 ## 0.5.6（2026-12-19）
 
 | 端 | 本轮实测 | 读数（可核） |

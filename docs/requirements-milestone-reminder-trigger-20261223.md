@@ -1,15 +1,17 @@
-# 里程碑更新提醒触发口径 —— 0.5.8 方案 A（纯完成句触发，现行需求）
+> **⚠ 已被 2026-12-26 的 B+C 需求取代（历史草案，未随 0.5.8 发布）**：0.5.8 最终发布的里程碑提醒改由任务/验证事件与状态变化驱动，旧的「最终回复完成句触发」路径已退役；本文只记录 12-23 的中间方案，不再代表运行行为或验收依据。现行口径见 [requirements-reminder-bc-20261226.md](./requirements-reminder-bc-20261226.md) 与 0.5.8 最终版中英文 README。下文历史正文不改写。
+
+# 里程碑更新提醒触发口径 —— 0.5.8 中间草案（纯完成句触发，已取代）
 
 | 项 | 值 |
 | --- | --- |
-| 文档性质 | requirements / 现行唯一口径（简体中文） |
+| 文档性质 | requirements / 已被取代的历史草案（简体中文），不对外发布 |
 | 日期 | 2026-12-23 |
-| 适用版本 | dsh-goal-contract **0.5.8**（只抬补丁号：0.5.7 → 0.5.8） |
+| 适用版本 | 原草案拟用于 dsh-goal-contract **0.5.8**，但该口径未进入任何已发布版本 |
 | 决策依据 | 用户拍板方案 A：**不看完成句具体对应哪一条**，彻底去掉「完成句必须与某个未勾项标题 / 验收原文共享实词（按条对应）」的旧触发门槛 |
 | 取代范围 | 取代 [requirements-simplify-20261217.md](./requirements-simplify-20261217.md)、[requirements-milestone-reminder-acceptance-20261219.md](./requirements-milestone-reminder-acceptance-20261219.md)、[requirements-reminder-bilingual-20261219.md](./requirements-reminder-bilingual-20261219.md) 中把「完成句与未勾项标题 / 验收原文共有实词、按条对应」当作触发条件的段落。三份旧文档顶部已加取代小注，历史正文不改写 |
 | 同步文档 | [README.md](../README.md) / [README.en.md](../README.en.md) 的「里程碑更新提醒 / 未过提醒」章节与注入策略表、[CHANGELOG.md](../CHANGELOG.md) 0.5.8 条目、[docs/releases/v0.5.8.md](./releases/v0.5.8.md) |
 
-> **现行声明**：正常「里程碑更新提醒」的现行触发口径以本文档与中英文 README 为准。旧门槛及其实现（`matchPendingMilestones` / `contentCluesOf` / `MILESTONE_GENERIC_CLUES`）已在 0.5.8 删除，只作为**已废止的历史说明**出现，不再是现行触发条件，也不得再作为实现或验收依据。本文档未涉及的部分（一次性「里程碑未过提醒」、验收员链路、收尾闸、其它提醒类）继续以各自仍有效的需求文档为准。
+> **历史声明（已失效）**：以下 12-23 中间方案已被 12-26 的 B+C 现行需求整体取代，只作为历史说明保留；0.5.8 实际随发布的是 B+C，不再使用本文的完成句触发口径，也不得再把本文作为实现或验收依据。
 
 ---
 
