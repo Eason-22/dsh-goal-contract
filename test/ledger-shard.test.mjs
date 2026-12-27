@@ -18,6 +18,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { fileLedgerPort, shardLedgerPort, encodeGoalId, decodeGoalId } from '../src/ledger.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/ledger-shard.test.mjs' });
 
 test('分片账本：与文件账本六个键一一对应，kind 是 shard，异步形态一致', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shard-'));

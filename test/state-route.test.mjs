@@ -76,6 +76,11 @@ import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride, S
 // ★★ t4：面板那个渲染函数（载荷里的条目要能被它认出来）+ 确定性分类器（写回之后不再被判越界）。
 import { formatApprovalCard, APPROVAL_CHOICE_ALLOW as CLIENT_APPROVAL_CHOICE_ALLOW } from '../src/client.js';
 import { classifyToolCall, classifyToolCallDetail, normalizeInjectionAudit } from '../src/rules.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根：本文件所有 mkdtemp(os.tmpdir()) 夹具都落进它的 os-temp。
+// 有的用例不删除夹具，有的用例 rmSync 之后异步落盘又把目录建回来；统一守卫在退出时整根回收。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/state-route.test.mjs' });
 
 const CONTRACT = {
   objective: '做目标面板',
@@ -3147,4 +3152,25 @@ test('★★★ t95-③：「半行被读层丢弃」钉在**读层**（两条�
     assert.equal(kept.droppedHalfLine, false, '★ 窗口起点在行首 ⇒ **不许**丢半行');
     assert.equal(kept.droppedBytes, 0, '★ 一行都不丢（丢了 0 字节）');
     assert.equal(kept.text, '{"at":1}\n{"at":2}\n', '★ 完整行照常返回（逐字一致）');
+});
+
+// ── ★★ t5：状态载荷的 taskReadiness 是**可选**字段（旧调用方零变化） ─────────────
+//   完整用例见 test/task-readiness-state.test.mjs；这里只钉住旧调用方最关心的两条：
+//   未传 ⇒ 键不存在、输出逐字节不变；传了 null / 坏值 ⇒ 归一成 unavailable 空对象（不抛错）。
+
+test('★★ t5：buildStatePayload 未传 taskReadiness 时不带该键（与旧输出逐字节相同）；传 null 归一成 unavailable', () => {
+    const base = { sessionId: 's1', contract: CONTRACT, revision: 1, entries: [] };
+    const old = buildStatePayload(base);
+    assert.equal(Object.prototype.hasOwnProperty.call(old, 'taskReadiness'), false, '未传 ⇒ 载荷里没有 taskReadiness 键');
+    assert.equal(
+        JSON.stringify(old),
+        JSON.stringify(buildStatePayload({ ...base, taskReadiness: undefined })),
+        '未传与显式 undefined 逐字节相同',
+    );
+    const withNull = buildStatePayload({ ...base, taskReadiness: null });
+    assert.equal(Object.prototype.hasOwnProperty.call(withNull, 'taskReadiness'), true, '传了 ⇒ 字段存在');
+    assert.equal(withNull.taskReadiness.status, 'unavailable');
+    assert.equal(withNull.taskReadiness.degraded, true);
+    assert.deepEqual(withNull.taskReadiness.items, []);
+    assert.equal(withNull.ok, true);
 });

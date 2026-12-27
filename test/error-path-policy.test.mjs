@@ -31,6 +31,11 @@ import { BARE_AWAIT_BASELINE, listJsFiles, scanBareLedgerAwaits, scanErrorPaths 
 import { buildGoalToolDefinitions } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 import { EVIDENCE_SLOT, EVIDENCE_SLOT_TOKENS, MODEL_TEXT, NEXT_STEPS } from '../src/accept-precheck.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/error-path-policy.test.mjs' });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');

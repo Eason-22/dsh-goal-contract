@@ -24,6 +24,11 @@ import { createLedger, fileLedgerPort } from '../src/ledger.js';
 import { assertMatchesSchema } from './_schema-assert.mjs';
 // ★★★ v5（0.5.0）/ P3-1：欠账的写入口已随老工具下线 ⇒ 夹具直接写账本（老欠账只读兼容）。
 import { seedLegacyDebt, settleLegacyDebt } from './_legacy-debt.mjs';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/goal-new-goal-prompt.test.mjs' });
 
 const SESSION = 'session-goal-new-goal-prompt-0001';
 const EXEC = { agent: { session: { id: SESSION } } };

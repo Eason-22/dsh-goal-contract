@@ -180,9 +180,52 @@ const PENDING_STATE = {
     queue: PENDING_QUEUE,
 };
 
-test('★ 台账条数 ① 源码守卫：无「只取前 5 条」切片；改动记录原样用 visibleRows；第三列已删', () => {
-    assert.ok(!SOURCE.includes('slice(0, 5)'),
-        '★ src/client.js 里不许再出现「只取前 5 条」那半句写法（这条 bug 不许回来）');
+// ★★ 2026-12-26（B+C / t23 徽章）：src/client.js 里唯一允许的「取前 5」——
+//   taskReadinessBadgeNode 把「已通过任务 id」截前 5 个用于徽章 title / data-task-ids（另用 passedTotal 写「等 N 个」），
+//   防止一件 ready 项绑了几十个任务时把 title / 属性撑爆。这与台账条数 bug（改动记录被 slice(0, 5) 砍成 5 条）无关。
+//   ⇒ 守卫保留并精确到上下文：除该函数体内那一条精确语句外，任何 slice(0, 5) 写法（含空白变体）都必须红。
+const ALLOWED_FIVE_ID_SLICE_LINE = 'const shownIds = passedIds.slice(0, 5);';
+
+/**
+ * 扫 src/client.js 里的「取前 5」切片：只放行 taskReadinessBadgeNode 函数体内那一条精确的徽章 id 截断语句。
+ *
+ * @param {string} source 源码全文。
+ * @returns {{allowed: number[], violations: Array<{line: number, text: string}>, badgeStart: number, badgeEnd: number}}
+ */
+function fiveSliceAudit(source) {
+    const lines = String(source).split(/\r?\n/);
+    const badgeStart = lines.findIndex((line) => line.includes('function taskReadinessBadgeNode('));
+    const badgeEnd = badgeStart < 0 ? -1 : lines.findIndex((line, index) => index > badgeStart && line === '}');
+    const allowed = [];
+    const violations = [];
+    lines.forEach((line, index) => {
+        if (!/\.slice\(\s*0\s*,\s*5\s*\)/.test(line)) return;
+        const inBadge = badgeStart >= 0 && badgeEnd > badgeStart && index > badgeStart && index < badgeEnd;
+        if (inBadge && line.trim() === ALLOWED_FIVE_ID_SLICE_LINE) allowed.push(index + 1);
+        else violations.push({ line: index + 1, text: line.trim() });
+    });
+    return { allowed, violations, badgeStart: badgeStart + 1, badgeEnd: badgeEnd + 1 };
+}
+
+test('★ 台账条数 ① 源码守卫：无「只取前 5 条」切片（唯一放行徽章 taskReadinessBadgeNode 的任务 id 截断）；改动记录原样用 visibleRows；第三列已删', () => {
+    const audit = fiveSliceAudit(SOURCE);
+    assert.deepEqual(
+        audit.violations,
+        [],
+        '★ src/client.js 里除 taskReadinessBadgeNode 的 `const shownIds = passedIds.slice(0, 5);`（仅徽章 title/data-task-ids 列前 5 个已通过任务 id + 「等 N 个」；t23）外，'
+        + '不许再出现任何「取前 5」切片 —— 改动记录被砍成 5 条的 bug 不许回来：\n'
+        + audit.violations.map((one) => `  L${one.line}: ${one.text}`).join('\n'),
+    );
+    assert.equal(audit.allowed.length, 1, '★ 允许的「取前 5」恰好在徽章函数里出现一次（多一处都要先登记理由）');
+    assert.ok(
+        audit.badgeStart > 0 && audit.badgeEnd > audit.badgeStart && audit.allowed[0] > audit.badgeStart && audit.allowed[0] < audit.badgeEnd,
+        '★ 放行的那一处必须在 taskReadinessBadgeNode 函数体内（不在徽章上下文里一律不放行）',
+    );
+    // 登记理由的源码证据：截出来的前 5 个 id 只喂给徽章 title / data-task-ids（「等 N 个」用总数），不碰台账行。
+    assert.match(SOURCE, /const passedTotal = passedIds\.length;\n\s+const shownIds = passedIds\.slice\(0, 5\);/u,
+        '★ 徽章截断前先取 passedTotal（总数不受截断影响）');
+    assert.match(SOURCE, /'data-task-ids': shownIds\.join\(','\)/u, '★ 前 5 个 id 只用于徽章 data-task-ids');
+    assert.match(SOURCE, /等 \$\{passedTotal\} 个已通过/u, '★ 徽章 title 说明还有多少个（等 N 个已通过）');
     const changesDecl = SOURCE.split(/\r?\n/).filter((line) => line.includes('const v5Changes ='));
     assert.equal(changesDecl.length, 1, '★ 改动记录取数只许有一处');
     assert.match(changesDecl[0], /=\s*Array\.isArray\(visibleRows\)\s*\?\s*visibleRows\s*:\s*\[\];/,
@@ -190,6 +233,21 @@ test('★ 台账条数 ① 源码守卫：无「只取前 5 条」切片；改�
     for (const gone of ['panel-col-recent', 'panel-recent-item', 'panel-recent-scroll', 'panel-recent-empty', 'dashboardRecent']) {
         assert.equal(SOURCE.includes(gone), false, `★ 旧第三列残留 ${gone} 已删`);
     }
+    // ★★ 反证（旧 bug 必红）：把改动记录改回「只取前 5 条」⇒ 同一把尺必须报出违规，徽章那一处仍不误伤。
+    const originalDecl = 'const v5Changes = Array.isArray(visibleRows) ? visibleRows : [];';
+    const buggy = SOURCE.replace(originalDecl, 'const v5Changes = Array.isArray(visibleRows) ? visibleRows.slice(0, 5) : [];');
+    assert.notEqual(buggy, SOURCE, '★★ 反证必须真的改到源码文本（否则证明不了守卫会红）');
+    const buggyAudit = fiveSliceAudit(buggy);
+    assert.equal(buggyAudit.violations.length, 1, '★★ 改动记录被截 5 条 ⇒ 守卫必须报出恰好 1 处违规');
+    assert.match(buggyAudit.violations[0].text, /visibleRows\.slice\(0, 5\)/u, '★★ 报出的必须是改动记录那一处');
+    assert.deepEqual(buggyAudit.allowed, audit.allowed, '★ 反证里徽章那处仍被精确放行（只挡 bug，不误伤徽章）');
+    // ★★ 对照反证：徽章函数外任何 slice(0, 5)（含无空格写法）都必红；改写法/不在徽章上下文也不放行。
+    const outside = fiveSliceAudit('const rows = visibleRows.slice(0, 5);\n');
+    assert.equal(outside.violations.length, 1, '★ 徽章函数外的 slice(0, 5) 必须违规');
+    assert.deepEqual(outside.allowed, [], '★ 徽章函数外没有放行名额');
+    const variant = fiveSliceAudit(SOURCE.replace(ALLOWED_FIVE_ID_SLICE_LINE, 'const shownIds = passedIds.slice(0,5);'));
+    assert.equal(variant.violations.length, 1, '★ 无空格写法同样算「取前 5」，不在精确放行语句里 ⇒ 违规');
+    assert.deepEqual(variant.allowed, [], '★ 放行只认那一条精确语句（改了写法就要重新登记理由）');
 });
 
 test('★ 台账条数 ② 改动记录浮窗：12 条可见记录 → 画 12 条（不是 5 条），最新在最上', () => {

@@ -1,4 +1,4 @@
-/* source-sha256: 93f8f4fe621d2b5c */
+/* source-sha256: fa24270bc234ff08 */
 /* dsh-goal-contract 客户端产物（由 `node src/client.js` 从 src/client.js 生成，请勿手改） */
 window.__ModuleLoader__.load({
   id: 'dsh-goal-contract',
@@ -184,6 +184,9 @@ window.__ModuleLoader__.load({
         // ★ 逐字段判空：投影那份缺这一项 ⇒ **不盖**（保留取数那份的）。
         if (isPlainObject(live.contract)) merged.contract = live.contract;
         if (Array.isArray(live.entries)) merged.entries = live.entries;
+        // ★ C v1（t7）：taskReadiness 逐字段判空 —— 投影那份合法才采用（净化后）；缺失 / 坏形状保留取数那份的旧值。
+        const liveReadiness = readTaskReadiness(live.taskReadiness);
+        if (liveReadiness !== null) merged.taskReadiness = liveReadiness;
         merged.revision = liveRev;
         return merged;
     }
@@ -211,6 +214,10 @@ window.__ModuleLoader__.load({
         if (typeof data.entriesTruncated === 'boolean') picked.entriesTruncated = data.entriesTruncated;
         const progress = readAcceptanceProgress(data.acceptanceProgress);
         if (progress !== null) picked.acceptanceProgress = progress;
+        // ★ C v1（t7）：写回重取带回来的 taskReadiness 只取净化后的合法形状；缺失 / 坏形状不出现在 picked 里
+        //   ⇒ 调用方 `{ ...prev, ...picked }` 会自然保留面板手上已有的合法旧值。
+        const readiness = readTaskReadiness(data.taskReadiness);
+        if (readiness !== null) picked.taskReadiness = readiness;
         return picked;
     }
 
@@ -3500,6 +3507,227 @@ window.__ModuleLoader__.load({
         };
     }
 
+    // ── 任务联动「已达标·待确认」：客户端只读透传 + 徽章（C v1 / t7）──────────────
+    // ★ 口径（§5.5）：客户端**只读**服务端下发的 taskReadiness；不改账本、不改勾选 / 计数 / 写回。
+    //   readTaskReadiness 是「校验 + 净化」的唯一入口：合法对象才返回面板需要的白名单字段；
+    //   坏值 / 缺失 → null（不渲染徽章、旧 DOM 与计数一个字不动）。
+    //   ★ 客户端不能 import 服务端模块（产物是浏览器普通脚本）⇒ 这里的长度上限照 §5.1 镜像一份。
+
+    /** 面板接受的 taskReadiness 状态（与服务端 TASK_READINESS_STATUSES 同集合）。 */
+    const TASK_READINESS_CLIENT_STATUSES = Object.freeze([
+        'ready', 'pending', 'blocked', 'unbound', 'inactive', 'no-team', 'degraded', 'unavailable',
+    ]);
+    /** 面板接受的条目状态（与服务端 TASK_READINESS_ITEM_STATES 同集合）。 */
+    const TASK_READINESS_CLIENT_ITEM_STATES = Object.freeze(['ready', 'pending', 'blocked']);
+    /** 唯一达标标签（逐字；只由 state === 'ready' 强制得到）。 */
+    const TASK_READINESS_CLIENT_LABEL = '已达标·待确认';
+    /** 证据线索允许的字段名（与服务端 EVIDENCE_FIELD_WHITELIST 同集合）。 */
+    const TASK_READINESS_CLIENT_EVIDENCE_FIELDS = Object.freeze(['output', 'acceptanceResults', 'commandsRun', 'changedPaths']);
+    /** 徽章轻量样式：颜色全部走宿主 CSS 变量（无裸色值，明暗主题自动跟随）。 */
+    const TASK_READINESS_BADGE_STYLE = Object.freeze({
+        display: 'inline-flex',
+        alignItems: 'center',
+        flex: 'none',
+        boxSizing: 'border-box',
+        marginLeft: '6px',
+        padding: '0 6px',
+        borderRadius: '999px',
+        background: 'color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent)',
+        border: '1px solid var(--dsw-alias-state-success-primary)',
+        color: 'var(--dsw-alias-state-success-primary)',
+        fontSize: '11px',
+        fontWeight: '600',
+        lineHeight: '16px',
+        whiteSpace: 'nowrap',
+    });
+
+    /** 码点安全截断（超长末尾加 `…` 并计入上限；不切坏 surrogate pair）。 */
+    function clipTaskReadinessText(value, maxCodepoints) {
+        const text = typeof value === 'string' ? value : '';
+        const limit = Number.isFinite(Number(maxCodepoints)) ? Math.max(0, Math.floor(Number(maxCodepoints))) : 0;
+        const points = Array.from(text);
+        if (points.length <= limit) return text;
+        if (limit <= 0) return '';
+        if (limit === 1) return '…';
+        return `${points.slice(0, limit - 1).join('')}…`;
+    }
+
+    /**
+     * 读服务端下发的 taskReadiness（只读透传；纯函数、不抛错）。
+     *
+     * 合法对象 ⇔ 普通对象且 `status` ∈ 允许集合、`items` 是数组；否则 → `null`。
+     * 返回的面板白名单形状（**幂等**）：
+     * `{ version, status, teamId, teamName, generatedAt, items, summary, readyKeys, degraded }`；
+     * 每项只留 `targetKey/kind/milestoneId/acceptanceId/nodeOnly/pendingChildKeys/title/state/label/tasks/evidenceHints`，
+     * tasks 只留 `id/status/verdict/outcome`，evidenceHints 只留 `taskId/subject/outputExcerpt/fields`。
+     * - `nodeOnly`：仅里程碑节点可为 true（显式 `nodeOnly === true` 或带非空 `pendingChildKeys`）；验收叶子强制 false；
+     *   `pendingChildKeys` 只透传里程碑节点的字符串 key（trim / 去空 / 去重 / 码点截到 168 / 最多 20 个），叶子强制 `[]`；
+     * - `label` 只在 `state === 'ready' && nodeOnly !== true` 时强制为「已达标·待确认」，其余一律 `''`（伪造的 label 不算数）；
+     *   父里程碑节点（nodeOnly）因此不进徽章集合；
+     * - `summary.ready` 与 `readyKeys` 都与徽章集合完全同口径（只数 / 只列 state=ready 且带完整标签的项；nodeOnly 父节点不计入）；
+     *   非活动 / 降级状态强制清空 items；
+     * - 长度上限照 §5.1：items ≤50、tasks/hints ≤20、id ≤80 / targetKey ≤168、title ≤120、
+     *   subject ≤80、outputExcerpt ≤160、teamId/teamName ≤80；全部码点安全。
+     *
+     * @param {any} value 载荷里的 taskReadiness。
+     * @returns {object|null}
+     */
+    function readTaskReadiness(value) {
+        try {
+            if (!isPlainObject(value)) return null;
+            if (!TASK_READINESS_CLIENT_STATUSES.includes(value.status)) return null;
+            if (!Array.isArray(value.items)) return null;
+            const teamId = clipTaskReadinessText(typeof value.teamId === 'string' ? value.teamId.trim() : '', 80);
+            const teamName = clipTaskReadinessText(typeof value.teamName === 'string' ? value.teamName.trim() : '', 80);
+            const generatedAt = typeof value.generatedAt === 'number' && Number.isFinite(value.generatedAt) && value.generatedAt >= 0
+                ? value.generatedAt
+                : 0;
+            const items = [];
+            for (const rawItem of value.items) {
+                if (items.length >= 50) break;
+                if (!isPlainObject(rawItem)) continue;
+                const targetKey = clipTaskReadinessText(typeof rawItem.targetKey === 'string' ? rawItem.targetKey.trim() : '', 168);
+                if (targetKey === '') continue;
+                if (!TASK_READINESS_CLIENT_ITEM_STATES.includes(rawItem.state)) continue;
+                const milestoneId = clipTaskReadinessText(typeof rawItem.milestoneId === 'string' ? rawItem.milestoneId.trim() : '', 80);
+                if (milestoneId === '') continue;
+                const acceptanceId = clipTaskReadinessText(typeof rawItem.acceptanceId === 'string' ? rawItem.acceptanceId.trim() : '', 80);
+                const state = rawItem.state;
+                const kind = rawItem.kind === 'acceptance' ? 'acceptance' : 'milestone';
+                // ★ 父节点口径（t23 / 与服务端 normalizeTaskReadinessPayload 一致）：
+                //   nodeOnly / pendingChildKeys 只对里程碑节点有意义；验收叶子强制 false / []。
+                //   pendingChildKeys：字符串 → trim → 码点截到 168 → 去空 / 去重，最多 20 个。
+                const rawChildKeys = kind === 'milestone' && Array.isArray(rawItem.pendingChildKeys) ? rawItem.pendingChildKeys : [];
+                const pendingChildKeys = [];
+                for (const rawChildKey of rawChildKeys) {
+                    if (pendingChildKeys.length >= 20) break;
+                    if (typeof rawChildKey !== 'string') continue;
+                    const childKey = clipTaskReadinessText(rawChildKey.trim(), 168);
+                    if (childKey === '' || pendingChildKeys.includes(childKey)) continue;
+                    pendingChildKeys.push(childKey);
+                }
+                const nodeOnly = kind === 'milestone' && (rawItem.nodeOnly === true || pendingChildKeys.length > 0);
+                const title = clipTaskReadinessText(typeof rawItem.title === 'string' ? rawItem.title.trim() : '', 120);
+                const rawTasks = Array.isArray(rawItem.tasks) ? rawItem.tasks : [];
+                const tasks = [];
+                for (const rawTask of rawTasks) {
+                    if (tasks.length >= 20) break;
+                    if (!isPlainObject(rawTask)) continue;
+                    const id = clipTaskReadinessText(typeof rawTask.id === 'string' ? rawTask.id.trim() : '', 80);
+                    if (id === '') continue;
+                    const outcome = rawTask.outcome === 'passed' || rawTask.outcome === 'blocked' ? rawTask.outcome : 'pending';
+                    tasks.push({
+                        id,
+                        status: clipTaskReadinessText(typeof rawTask.status === 'string' ? rawTask.status.trim() : '', 40),
+                        verdict: clipTaskReadinessText(typeof rawTask.verdict === 'string' ? rawTask.verdict.trim() : '', 40),
+                        outcome,
+                    });
+                }
+                const evidenceHints = [];
+                if (state === 'ready') {
+                    const rawHints = Array.isArray(rawItem.evidenceHints) ? rawItem.evidenceHints : [];
+                    for (const rawHint of rawHints) {
+                        if (evidenceHints.length >= 20) break;
+                        if (!isPlainObject(rawHint)) continue;
+                        const taskId = clipTaskReadinessText(typeof rawHint.taskId === 'string' ? rawHint.taskId.trim() : '', 80);
+                        if (taskId === '') continue;
+                        const rawFields = Array.isArray(rawHint.fields) ? rawHint.fields : [];
+                        const fields = TASK_READINESS_CLIENT_EVIDENCE_FIELDS.filter((field) => rawFields.includes(field));
+                        evidenceHints.push({
+                            taskId,
+                            subject: clipTaskReadinessText(typeof rawHint.subject === 'string' ? rawHint.subject.trim() : '', 80),
+                            outputExcerpt: clipTaskReadinessText(typeof rawHint.outputExcerpt === 'string' ? rawHint.outputExcerpt.replace(/\s+/gu, ' ').trim() : '', 160),
+                            fields,
+                        });
+                    }
+                }
+                items.push({
+                    targetKey,
+                    kind,
+                    milestoneId,
+                    acceptanceId,
+                    nodeOnly,
+                    pendingChildKeys,
+                    title,
+                    state,
+                    // ★ 只有 state=ready 且**不是父里程碑节点**（nodeOnly !== true）才给完整达标标签；
+                    //   父节点只代表节点自身绑定通过，不给标签、不进徽章集合（徽章筛选行保持只看 state + label）。
+                    label: state === 'ready' && nodeOnly !== true ? TASK_READINESS_CLIENT_LABEL : '',
+                    tasks,
+                    evidenceHints,
+                });
+            }
+            // 状态归一化（与服务端 deriveActiveStatus 同口径）：非活动 / 降级不带任何项；活动态按 items 重推。
+            let status = value.status;
+            if (status === 'unavailable' || status === 'inactive' || status === 'no-team' || status === 'degraded') {
+                items.length = 0;
+            } else if (items.length === 0) {
+                status = 'unbound';
+            } else if (items.some((one) => one.state === 'blocked')) {
+                status = 'blocked';
+            } else if (items.some((one) => one.state === 'ready')) {
+                status = 'ready';
+            } else if (items.some((one) => one.state === 'pending')) {
+                status = 'pending';
+            } else {
+                status = 'unbound';
+            }
+            const summary = {
+                items: items.length,
+                // ★ 与徽章集合完全同口径：只数 state=ready 且带完整标签的项（nodeOnly 父节点不计入 ready 数）。
+                ready: items.filter((one) => one.state === 'ready' && one.label === TASK_READINESS_CLIENT_LABEL).length,
+                pending: items.filter((one) => one.state === 'pending').length,
+                blocked: items.filter((one) => one.state === 'blocked').length,
+            };
+            // ★ 与徽章集合完全同口径：只有带完整标签的 ready 项（非 nodeOnly 父节点）才算完整就绪目标。
+            const readyKeys = items.filter((one) => one.state === 'ready' && one.label === TASK_READINESS_CLIENT_LABEL).map((one) => one.targetKey);
+            const degraded = value.degraded === true || status === 'degraded' || status === 'unavailable';
+            return {
+                version: 1,
+                status,
+                teamId,
+                teamName,
+                generatedAt,
+                items,
+                summary,
+                readyKeys,
+                degraded,
+            };
+        } catch {
+            // degrade: 坏形状 / 抛错 getter → null（不渲染徽章、不影响旧界面）
+            return null;
+        }
+    }
+
+    /**
+     * 构造「已达标·待确认」徽章节点（纯渲染；只有 state=ready + label 逐字匹配的净化项才会到这里）。
+     *
+     * @param {Function} h React.createElement。
+     * @param {{targetKey:string, tasks?:Array<{id?:string,outcome?:string}>}} item 净化后的 ready 项。
+     * @returns {object} React 元素（纯文本子节点）。
+     */
+    function taskReadinessBadgeNode(h, item) {
+        const passedIds = (Array.isArray(item?.tasks) ? item.tasks : [])
+            .filter((one) => one && one.outcome === 'passed' && typeof one.id === 'string' && one.id !== '')
+            .map((one) => one.id);
+        // ★ t23：一件 ready 项可能绑了很多通过任务 —— title 只列前 5 个 id + 「等 N 个」（N = passed 总数），
+        //   data-task-ids 同口径只留前 5 个（逗号连接）；不再把几十个 id 全塞进 title / 属性里。
+        const passedTotal = passedIds.length;
+        const shownIds = passedIds.slice(0, 5);
+        const evidenceText = passedTotal === 0
+            ? '任务通过记录已达标'
+            : (passedTotal > 5
+                ? `${shownIds.join('、')} 等 ${passedTotal} 个已通过`
+                : `${shownIds.join('、')} 已通过`);
+        return h('span', {
+            'data-role': 'task-readiness-badge',
+            'data-target-key': String(item?.targetKey ?? ''),
+            'data-task-ids': shownIds.join(','),
+            title: `任务依据：${evidenceText}（completed，verdict 为空或 pass）；不会自动勾选，仍需按既有判据验收`,
+            style: TASK_READINESS_BADGE_STYLE,
+        }, TASK_READINESS_CLIENT_LABEL);
+    }
+
     /**
      * 用服务端下发的**逐条勾选态**覆盖客户端那棵树的勾选（**B2**）。
      *
@@ -6101,10 +6329,14 @@ window.__ModuleLoader__.load({
                     //   ★ 合并写（不是覆盖）：视图只带投影那几个键，
                     //     面板自己取过的那份（debts / rounds / card …）不能被抹掉。
                     const cached = goalStateCache.get(sessionId);
-                    goalStateCache.set(
-                        sessionId,
-                        isPlainObject(cached) ? { ...cached, ...view } : { ...view },
-                    );
+                    const nextCached = isPlainObject(cached) ? { ...cached, ...view } : { ...view };
+                    // ★ C v1（t7）：首屏缓存里的 taskReadiness 同样只收合法净化形状；投影没带 / 坏形状不覆盖已有合法值。
+                    const incomingReadiness = readTaskReadiness(view?.taskReadiness);
+                    const cachedReadiness = readTaskReadiness(cached?.taskReadiness);
+                    if (incomingReadiness !== null) nextCached.taskReadiness = incomingReadiness;
+                    else if (cachedReadiness !== null) nextCached.taskReadiness = cachedReadiness;
+                    else delete nextCached.taskReadiness;
+                    goalStateCache.set(sessionId, nextCached);
                     const rev = Number(view?.revision ?? 0);
                     if (Number.isFinite(rev) && rev > 0) {
                         // ★ 只记账，不弹窗（浮窗统一由主面板渲染，见上面那段注释）。
@@ -12999,7 +13231,14 @@ window.__ModuleLoader__.load({
                 // ★ 投影那份**只按修订号**跟取数那份比大小（口径一个字没改：修订号大的一份才算数）；
                 //   但**盖的时候逐字段判空** —— 投影那份 `contract` 是 null 时
                 //   **不许**把面板的契约打成空（那样面板会显示成「没有目标」）—— T59。
-                const freshData = mergeGoalProjectionLive(result.data, live);
+                const mergedFreshData = mergeGoalProjectionLive(result.data, live);
+                const freshData = { ...mergedFreshData };
+                // ★ C v1（t7）：taskReadiness 只接受净化后的合法形状；重取缺失 / 坏形状时沿用缓存里上一次的合法值
+                //   （不把已有徽章打没，也不把坏形状写进状态；旧载荷 / 老服务端没有该字段时这里什么都不加）。
+                const freshReadiness = readTaskReadiness(freshData.taskReadiness);
+                const carriedReadiness = freshReadiness ?? readTaskReadiness(goalStateCache.get(sessionId)?.taskReadiness);
+                if (carriedReadiness !== null) freshData.taskReadiness = carriedReadiness;
+                else delete freshData.taskReadiness;
                 // ★ 把这次**成功**取到的那份存进首屏缓存（按会话 id 存）。
                 //   下次打开面板时 `useState(goalStateCache.get(sessionId) ?? null)` 直接拿到它 ⇒ 首屏就有内容。
                 //   ★ 只在成功分支写：失败分支一个字都不动（失败时不清缓存 = 另一处语义改动，另开单）。
@@ -13014,15 +13253,22 @@ window.__ModuleLoader__.load({
                     ? '（目标已更新）'
                     : (objectiveText.length > 40 ? `${objectiveText.slice(0, 40)}…` : objectiveText);
                 const toastText = `目标已调整：${goalSummary}`;
-                setState((prev) => ({
-                    ...freshData,
-                    // 没变更就沿用手上还没消失的那个（别把用户正要关的窗重置掉）。
-                    goalToast: goalChanged
-                        // ★ 秒数**只认常量**（GOAL_TOAST_SECONDS）：这里写死过 3，与横幅那套的 5
-                        //   互相矛盾，真机上看起来像两个不同的功能。口径以常量那行注释为准。
-                        ? { text: toastText, left: GOAL_TOAST_SECONDS, seq: ++goalToastSeq }
-                        : (prev?.goalToast ?? null),
-                }));
+                setState((prev) => {
+                    const nextState = {
+                        ...freshData,
+                        // 没变更就沿用手上还没消失的那个（别把用户正要关的窗重置掉）。
+                        goalToast: goalChanged
+                            // ★ 秒数**只认常量**（GOAL_TOAST_SECONDS）：这里写死过 3，与横幅那套的 5
+                            //   互相矛盾，真机上看起来像两个不同的功能。口径以常量那行注释为准。
+                            ? { text: toastText, left: GOAL_TOAST_SECONDS, seq: ++goalToastSeq }
+                            : (prev?.goalToast ?? null),
+                    };
+                    // ★ C v1（t7）：重取缺失 / 坏形状的 taskReadiness 不覆盖面板手上已有的合法值。
+                    const previousReadiness = carriedReadiness ?? readTaskReadiness(prev?.taskReadiness);
+                    if (previousReadiness !== null) nextState.taskReadiness = previousReadiness;
+                    else delete nextState.taskReadiness;
+                    return nextState;
+                });
                 if (goalChanged) scheduleGoalToastCountdown();
                 setFailure(null);
             };
@@ -13228,17 +13474,31 @@ window.__ModuleLoader__.load({
                     //   挂载时那次取数的响应后到时，要靠它判断「哪一份更新」（修订号更大才算数）。
                     // ★ 写进这张表时**顺手让它保持有界**（T59：从前只 set 不 delete ⇒ 内存只涨）。
                     //   口径照抄本仓已有写法：超上限淘汰**最久没动**的那条，**当前这条永不删**。
+                    // ★ C v1（t7）：投影那份的 taskReadiness 同样净化后记下（mergeGoalProjectionLive 逐字段判空用）。
+                    const viewReadiness = readTaskReadiness(view.taskReadiness);
                     rememberGoalProjectionLive(sessionId, {
                         revision: Number.isFinite(rev) ? rev : 0,
                         contract: isPlainObject(view.contract) ? view.contract : null,
                         entries: Array.isArray(view.entries) ? view.entries : [],
+                        taskReadiness: viewReadiness,
                     });
+                    // ★ 首屏缓存里的 taskReadiness 若这次带来合法新值就更新；坏形状 / 缺失不覆盖已有合法值。
+                    const cachedState = goalStateCache.get(sessionId);
+                    if (isPlainObject(cachedState)) {
+                        const cachedReadinessNow = readTaskReadiness(cachedState.taskReadiness);
+                        const mergedReadiness = viewReadiness ?? cachedReadinessNow;
+                        if (mergedReadiness !== null) goalStateCache.set(sessionId, { ...cachedState, taskReadiness: mergedReadiness });
+                    }
                     // ★ **只更新契约 / 账本 / 修订号**（面板自己取过的那份 debts / queue / card … 不动）。
                     setState((prev) => {
                         const next = isPlainObject(prev) ? { ...prev } : {};
                         if (isPlainObject(view.contract)) next.contract = view.contract;
                         if (Array.isArray(view.entries)) next.entries = view.entries;
                         if (Number.isFinite(rev)) next.revision = rev;
+                        // ★ C v1（t7）：合法 taskReadiness 才更新；缺失 / 坏形状保留面板手上已有的合法值。
+                        const previousReadiness = readTaskReadiness(prev?.taskReadiness);
+                        if (viewReadiness !== null) next.taskReadiness = viewReadiness;
+                        else if (previousReadiness !== null) next.taskReadiness = previousReadiness;
                         // ★★★ t14（W6b）：**与进度条同一口径**同步这三个字段 ——
                         //   只换 `entries` 不换计数/完成度 ⇒ 「entries 是新窗口、提示是旧窗口」
                         //   那种自相矛盾（t12 在进度条上修过一次，面板这份是同一条毛病的另一半）。
@@ -13360,6 +13620,12 @@ window.__ModuleLoader__.load({
             // 钩子（useState / useEffect）**留在 GoalPanel 里**，不放进这个函数。
             const renderPanel = (props, sessionId, state, failure) => {
                 const contractView = formatContractView(state ?? {});
+                // ★ C v1（t7）：任务联动「已达标·待确认」徽章的唯一数据源 —— 只读净化后的 taskReadiness；
+                //   缺失 / 坏形状 / 老服务端没有该字段 → taskReadiness 为 null、ready 项为空 ⇒ 一个徽章节点都不加。
+                const taskReadiness = readTaskReadiness(state?.taskReadiness);
+                const taskReadinessReadyItems = taskReadiness === null
+                    ? []
+                    : taskReadiness.items.filter((one) => one.state === 'ready' && one.label === TASK_READINESS_CLIENT_LABEL);
                 // ★★ t3（审批卡片）：越界「待你拍板」—— 面板据此显示那张卡（**只有两个选项**）。
                 const approvalCard = formatApprovalCard(state?.approvalPending);
                 // ★★ t84：未完结事项（新想法）（**只读展示**：本任务不加写接口）。
@@ -14000,6 +14266,17 @@ window.__ModuleLoader__.load({
                                         const currentExplicit = progressRow && typeof progressRow.explicit === 'boolean'
                                             ? progressRow.explicit
                                             : found?.checked === true;
+                                        // ★ C v1（t7）：父行 = 契约里程碑节点（milestoneId 回退 m{row.index+1}）。
+                                        //   只在该父行**未勾**时找 ready 项（targetKey === milestoneId）；已勾项即使收到 ready 项也不渲染。
+                                        const rawMilestoneId = v5Milestones[row.index]?.id;
+                                        const rowMilestoneId = (typeof rawMilestoneId === 'string' ? rawMilestoneId.trim() : '') || `m${row.index + 1}`;
+                                        // ★ t23：带真实验收子项的父里程碑节点只代表节点自身（nodeOnly），父行**不出徽章**
+                                        //   （即便服务端伪造地给了完整 label / 没带 nodeOnly 也挡住）；无子项的独立里程碑仍可出父行徽章。
+                                        //   auto 子项是纯文字条目的显示层包装，不算真实验收子项。
+                                        const hasRealChildAcceptance = subItems.some((one) => one && one.auto !== true);
+                                        const parentReadyItem = (checked === true || hasRealChildAcceptance)
+                                            ? null
+                                            : (taskReadinessReadyItems.find((one) => one.targetKey === rowMilestoneId) ?? null);
                                         return h('div', {
                                             key: `acc-${row.index}`,
                                             'data-role': 'acceptance-item',
@@ -14025,7 +14302,9 @@ window.__ModuleLoader__.load({
                                                 style: checked
                                                     ? { textDecoration: 'line-through', color: 'var(--dsw-alias-label-secondary)' }
                                                     : undefined,
-                                            }, row.title)),
+                                            }, row.title),
+                                            // ★ C v1（t7）：父里程碑节点自身 ready 且未勾 → 徽章（在文本 span 之后、子项容器之前）。
+                                            parentReadyItem !== null ? taskReadinessBadgeNode(h, parentReadyItem) : null),
                                             // ★★ t83：**里程碑子项**（两层渲染 —— 条目下面挂着它的里程碑）。
                                             subItems.length > 0
                                                 ? h('div', {
@@ -14041,6 +14320,23 @@ window.__ModuleLoader__.load({
                                                     const isAuto = one.auto === true;
                                                     // ★ 勾选态也来自同一个真相源（不再就地重算一遍）。
                                                     const mChecked = one.checked === true;
+                                                    // ★ C v1（t7）：子项 = 验收叶子（targetKey = `${milestoneId}/${acceptanceId}`）。
+                                                    //   acceptanceId 取 canonical 契约里程碑下第 mIndex 条验收的 id（服务端 taskReadiness
+                                                    //   的 targetKey 就是按 canonical id 拼的）；没有 canonical 结构时退回投影子项 id，再退回 a{mIndex+1}。
+                                                    const canonicalMilestone = v5Milestones[row.index] ?? null;
+                                                    const canonicalChild = Array.isArray(canonicalMilestone?.acceptance)
+                                                        ? canonicalMilestone.acceptance[mIndex]
+                                                        : null;
+                                                    const canonicalAcceptanceId = typeof canonicalChild?.id === 'string' ? canonicalChild.id.trim() : '';
+                                                    const projectedAcceptanceId = typeof one?.id === 'string' ? one.id.trim() : '';
+                                                    const rowAcceptanceId = canonicalAcceptanceId
+                                                        || projectedAcceptanceId
+                                                        || `a${mIndex + 1}`;
+                                                    //   仅当父行未勾 + 该子项未勾 + canonical 契约未标 waived 时才找 ready 项（双重保险，不渲染已勾 / 已豁免项）。
+                                                    const childWaived = canonicalChild?.waived === true;
+                                                    const childReadyItem = (checked === true || mChecked === true || childWaived)
+                                                        ? null
+                                                        : (taskReadinessReadyItems.find((ready) => ready.targetKey === `${rowMilestoneId}/${rowAcceptanceId}`) ?? null);
                                                     return h('label', {
                                                         key: `acc-${row.index}-m-${mIndex}`,
                                                         'data-role': 'acceptance-milestone',
@@ -14079,7 +14375,9 @@ window.__ModuleLoader__.load({
                                                             }, `${judgeText}`
                                                                 + (attempts > 0 ? ` · 试了 ${attempts} 次` : '')
                                                                 + (failedCheck === '' ? '' : ` · 没过的是 check ${failedCheck}`));
-                                                        })());
+                                                        })(),
+                                                        // ★ C v1（t7）：子验收叶子 ready 且未勾 / 未豁免 → 徽章（在文本 / 判定 span 之后）。
+                                                        childReadyItem !== null ? taskReadinessBadgeNode(h, childReadyItem) : null);
                                                 }))
                                                 : null);
                                     }),

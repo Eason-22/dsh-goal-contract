@@ -13,6 +13,11 @@ import {
     detectPromisesInMessages,
     passesPromiseGates,
 } from '../src/debts.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/promise-capture.test.mjs' });
 
 // ★★ t48：捕获之后的**第二道关**（六道纯规则闸）。这里只钉一条边界：
 //   「抓到了」不等于「该记账」—— 同一句话被截断后必须被判否，完整时才判是。

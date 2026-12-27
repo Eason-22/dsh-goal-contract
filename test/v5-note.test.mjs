@@ -34,6 +34,11 @@ import {
     NOTE_STATUSES,
     NOTE_TEXT_MAX,
 } from '../src/notes.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/v5-note.test.mjs' });
 
 const QUIET = { warn() {}, error() {}, info() {}, log() {}, debug() {} };
 
@@ -427,8 +432,8 @@ test('§3.2 **生产调用点**：模型自己说的承诺 ⇒ 捕获成一条 n
 test('§3.2 **生产调用点**：工作区里的临时物 ⇒ 捕获成一条 note（source=temp-artifact）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-v5-note-'));
     // ★ 临时物本身必须**不在系统临时目录**下（os.tmpdir() 下的验证脚本不是待办，新口径不记 note）。
-    //   放在用户主目录下一个本次测试专用的目录里，测完删干净。
-    const workDir = fs.mkdtempSync(path.join(os.homedir(), '.dsh-v5-note-proof-'));
+    //   放在本次运行根下、与 os-temp 同级的一次性目录里（不写真实用户主目录，仍随整根统一回收）。
+    const workDir = fs.mkdtempSync(path.join(__dshSandbox.root, 'workspace-'));
     const { service, handlers } = makeService(dir);
     const sessionId = 's-v5-capture-temp';
     try {

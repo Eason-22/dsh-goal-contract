@@ -42,6 +42,11 @@ import {
     detectAssistantPromises,
     detectPromises,
 } from '../src/debts.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/mechanism-guards.test.mjs' });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -212,6 +217,14 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         why: '消息状态守卫的窗口常量与证据判定：真机走 sentinel 运行时那条路，这两个只被测试直接读；清理归「旧死代码」单',
     },
     {
+        // ★★ 2026-12-26（B+C / t19 收口）：t3 把运行层改为 planner / commit 驱动后，这两个**旧纯函数**按契约
+        //   §5.2.1「旧导出全部保留、语义不变」继续导出（兼容旧调用方/单测），但生产代码已不再调用它们
+        //   （index.js 只 import planner/commit 等新函数）。逐项登记；清理归「旧死代码」单，删它要改契约。
+        file: 'src/milestone-reminder.js',
+        names: ['milestoneReminderCoolingDown', 'milestoneReminderText'],
+        why: '旧里程碑提醒纯函数的兼容保留导出（契约 §5.2.1 要求旧导出全部保留、语义不变；运行层已改走 planner/commit，不再调用这两个旧函数）：只有测试与证据脚本在用；清理归「旧死代码」单',
+    },
+    {
         file: 'src/queue.js',
         names: ['queueStatusAfterRoute', 'reduceAllQueueEntries'],
         why: '排队能力下线后的残留（0.5.0 已把排队归位到 note）：真机没有调用点，只有测试在用；清理归「旧死代码」单',
@@ -260,6 +273,15 @@ const TEST_ONLY_WHITELIST = Object.freeze([
 /** 「只有测试在用」白名单摊平成 {file, name, why}。 */
 const TEST_ONLY_ROWS = TEST_ONLY_WHITELIST
     .flatMap((group) => group.names.map((name) => ({ file: group.file, name, why: group.why })));
+
+/**
+ * ★★★ 2026-12-26（B+C / t19 收口 · 消项）：这里曾有「尚未 git add 的新增源码文件里模块内自用导出」的临时登记表。
+ *   · 恢复提交 6354de0 已把 `src/task-readiness.js` 纳入 git 跟踪（`git ls-files` 可见），
+ *     那 15 个导出（TASK_READINESS_* 冻结常量 / listPendingReadinessTargets）在模块内自用即计入调用点，
+ *     不再落进 hits / testOnlyHits ⇒ 临时登记整体消项并删除，**不留休眠豁免**。
+ *   · 之后口径更严格：新增源码文件必须先 `git add` 才能作为调用点被看见；未跟踪文件的导出
+ *     既不在调用点宇宙、又在 hits 里 ⇒ 照旧红，只能进逐条写理由的普通白名单，没有「未跟踪」特赦通道。
+ */
 
 /**
  * 扫描器报的是**绝对路径**，白名单写的是**仓库相对路径** ⇒ 这里按后缀对上。
@@ -340,6 +362,8 @@ test('★★★ t198 机制一①：src 的导出**全仓都有调用点**（零
     const realScanned = listSourceFiles(SRC, ['.js']).length;
     assert.equal(result.scanned, realScanned,
         `★ 报告扫了几个文件必须与实际一致（报告 ${result.scanned} / 实际 ${realScanned}）`);
+    // ★★★ t19 消项：原「尚未 git add 的新增源码自用导出」临时登记表已删除（恢复提交 6354de0 已跟踪
+    //   src/task-readiness.js，模块内自用直接计入；不留休眠豁免）。这里只剩普通白名单口径：白名单外一律红。
     const hits = result.hits.filter((one) => !WHITELIST_ROWS.some((w) => sameFile(one.file, w.file) && w.name === one.name));
     // ★★★ t239 机制②：**只有测试 / 脚本在用**（生产代码零引用）的导出 —— 白名单外一律红。
     const testOnly = result.testOnlyHits ?? [];
@@ -424,6 +448,37 @@ test('★★★ t198 机制一① 反证：造一个没人用的导出 ⇒ 必�
         assert.ok(result.hits.some((one) => one.name === '__t198UnusedExport'),
             '★★ 造一个没人用的导出之后，零引用检测必须报出来（否则这道守卫是摆设）');
     });
+});
+
+test('★★★ t19 反证：未跟踪的新源码文件不自带「模块内自用」豁免（导出照旧报零引用，必须先 git add）', () => {
+    // 原 PENDING_UNTRACKED_SRC_SELF_USE 临时登记表已整体消项删除；这条反证钉住删除后的口径：
+    //   （保留原因：解释已移除的临时豁免，非活跃机制 —— 旧名只用于说明删除前的口径，不得据此恢复豁免/机制。）
+    //   · 临时 git 仓里只有 src/tracked.js 被跟踪；src/new-file.js 未被 git add；
+    //   · new-file.js 的导出在**自己文件内**被使用（定义之外还有引用）⇒ 旧临时表会放行；
+    //   · 现在调用点宇宙只认 git 跟踪文件 ⇒ 这些导出必须照旧落进 hits（白名单外一律红）。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't198-untracked-'));
+    try {
+        fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(dir, '.gitignore'), '.work/\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'src', 'tracked.js'), 'export const __t198TrackedUnused = 1;\n', 'utf8');
+        fs.writeFileSync(path.join(dir, 'src', 'new-file.js'),
+            'export const __t198NewConst = 1;\nexport function __t198NewFn() { return __t198NewConst; }\n', 'utf8');
+        const git = (args) => execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+        git(['init', '-q']);
+        git(['add', '.gitignore', 'src/tracked.js']);
+        const result = scanZeroReferenceExports({ srcRoot: path.join(dir, 'src'), repoRoot: dir });
+        assert.equal(result.gitTracked, true, '★ 临时仓里也必须走 git 跟踪口径');
+        const hitNames = result.hits.map((one) => one.name);
+        for (const name of ['__t198NewConst', '__t198NewFn']) {
+            assert.ok(hitNames.includes(name),
+                `★★ 未跟踪新文件里的导出 ${name}（哪怕在自己文件里自用）必须照旧报零引用：没 git add 的文件不能被当作调用点`);
+        }
+        assert.ok(hitNames.includes('__t198TrackedUnused'), '★ 跟踪文件里没人用的导出照旧报零引用');
+        assert.deepEqual(result.testOnlyHits ?? [], [], '★ 未跟踪文件的自用不算「生产代码引用」也不算「只有测试在用」');
+        console.log(`  ✔ t19 反证读数：git 跟踪 ${result.trackedUniverse} 个文件；未跟踪 new-file.js 的导出命中零引用 ${hitNames.filter((n) => n.startsWith('__t198New')).length} 个`);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('★★★ t239 机制② 反证：导出**只在测试里被调用** ⇒ 必须报「只有测试在用」（旧口径看不见）', () => {

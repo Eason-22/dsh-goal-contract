@@ -19,6 +19,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/evidence-script.test.mjs' });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -107,7 +112,7 @@ test('★★★ t225 反证：把源码改坏一处 ⇒ 必须有 ✘ 行且**�
     }
 });
 
-test('★★★ t225 反证：破坏迁移后的新验收（方案标识符回流 / 冷却阈值改坏）⇒ [2.1] 与 [2.3] 必须红且非零退出', () => {
+test('★★★ t225/t6 反证：破坏迁移后的新验收（方案标识符回流 / B+C 新常量与旧完成句退场）⇒ [2.1] 与 [2.3] 必须红且非零退出', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t225-migrate-'));
     try {
         for (const name of ['src', 'scripts', 'test']) {
@@ -132,20 +137,47 @@ test('★★★ t225 反证：破坏迁移后的新验收（方案标识符回�
         assert.notEqual(planRun.code, 0, '★★ [2.1] 有 ✘ 时退出码必须非零');
         fs.writeFileSync(notesPath, notesOrig, 'utf8');
 
-        // ② 迁移验收 [2.3]：把里程碑提醒的 step 冷却阈值改坏（24 → 0）⇒ 23 步冷却判据必须红。
+        // ② 迁移验收 [2.3]（B+C 新口径）：把 nudge 冷却阈值改坏（4 → 1）⇒ 新常量判据必须红。
         const reminderPath = path.join(dir, 'src', 'milestone-reminder.js');
         const reminderOrig = fs.readFileSync(reminderPath, 'utf8');
         const mutated = reminderOrig.replace(
-            'export const MILESTONE_REMINDER_MIN_STEPS = 24;',
-            'export const MILESTONE_REMINDER_MIN_STEPS = 0;',
+            'export const MILESTONE_NUDGE_MIN_STEPS = 4;',
+            'export const MILESTONE_NUDGE_MIN_STEPS = 1;',
         );
-        assert.notEqual(mutated, reminderOrig, '★ 变异必须真的改到源码（锚点没变才说明反证有效）');
+        assert.notEqual(mutated, reminderOrig, '★ 变异必须真的改到源码（nudge 新常量锚点没变说明反证失效）');
         fs.writeFileSync(reminderPath, mutated, 'utf8');
         const reminderRun = runEvidence(dir, script);
         const reminderFailed = readingLines(reminderRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
         assert.ok(reminderFailed.some((line) => line.startsWith('[2.3]')),
-            `★★ 冷却阈值被改坏 ⇒ [2.3] 必须报红（实际失败行：${reminderFailed.join(' / ') || '（无）'}）`);
+            `★★ 新 nudge 冷却阈值被改坏 ⇒ [2.3] 必须报红（实际失败行：${reminderFailed.join(' / ') || '（无）'}）`);
         assert.notEqual(reminderRun.code, 0, '★★ [2.3] 有 ✘ 时退出码必须非零');
+        fs.writeFileSync(reminderPath, reminderOrig, 'utf8');
+
+        // ②b 再证新行为：把进度行上限改坏（120 → 999）⇒ [2.3] 的新口径常量/进度行判据必须红（不是只靠旧常量兼容断言）。
+        const mutatedMax = reminderOrig.replace(
+            'export const MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS = 120;',
+            'export const MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS = 999;',
+        );
+        assert.notEqual(mutatedMax, reminderOrig, '★ 变异必须真的改到源码（进度行上限锚点没变说明反证失效）');
+        fs.writeFileSync(reminderPath, mutatedMax, 'utf8');
+        const maxRun = runEvidence(dir, script);
+        const maxFailed = readingLines(maxRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
+        assert.ok(maxFailed.some((line) => line.startsWith('[2.3]')),
+            `★★ 进度行上限被改坏 ⇒ [2.3] 必须报红（实际失败行：${maxFailed.join(' / ') || '（无）'}）`);
+        assert.notEqual(maxRun.code, 0, '★★ [2.3] 新进度上限判据有 ✘ 时退出码必须非零');
+        fs.writeFileSync(reminderPath, reminderOrig, 'utf8');
+
+        // ②c 旧完成句运行路径退场判据：把旧符号以活代码形式塞回 index.js ⇒ [2.3] 必须红（不能只是注释残留）。
+        const indexPath = path.join(dir, 'src', 'index.js');
+        const indexOrig = fs.readFileSync(indexPath, 'utf8');
+        const indexMutated = indexOrig + '\nexport const __evidenceLegacyRetiredProbe = typeof extractCompletionSentences;\n';
+        fs.writeFileSync(indexPath, indexMutated, 'utf8');
+        const indexRun = runEvidence(dir, script);
+        const indexFailed = readingLines(indexRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
+        assert.ok(indexFailed.some((line) => line.startsWith('[2.3]')),
+            `★★ 旧完成句符号回流 index.js 活代码 ⇒ [2.3] 必须报红（实际失败行：${indexFailed.join(' / ') || '（无）'}）`);
+        assert.notEqual(indexRun.code, 0, '★★ [2.3] 旧路径退场判据报红时退出码必须非零');
+        fs.writeFileSync(indexPath, indexOrig, 'utf8');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

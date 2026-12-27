@@ -37,6 +37,11 @@ import {
     GOAL_ASK_FOLLOWUP_TAIL_CHARS,
     GOAL_ASK_FOLLOWUP_TEXT,
 } from '../src/goal-ask-followup.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/goal-ask-followup-wiring.test.mjs' });
 
 const quiet = { info() {}, warn() {}, debug() {}, error() {} };
 
@@ -705,41 +710,41 @@ test('状态落盘跨重启：pending 与 askedStep 保留，累计 12 步计数
     }
 });
 
-// ── 与里程碑更新提醒共用同一次最终回复读取 ───────────────────────────────────
+// ── 最终回复只喂「待用户决定提醒」；旧里程碑完成句消费者已退场（0.5.8 → B+C） ─────────
 
-test('同回合最终回复两消费者都能读到：里程碑更新提醒与待用户决定提醒各自判定、互不吃掉；两类注入各走自己的出口', async () => {
+test('旧完成句消费者退场后：同回合最终回复仍被待用户决定提醒完整读到并注入；里程碑更新提醒不再由完成句触发/不双发', async () => {
     const api = boot();
     try {
         await api.declare(ROOT);
-        await api.step(1); // stepSeq=1；目标 active ⇒ 不提醒
-        // 同一条最终回复：既有「完成句 × 未勾项线索」（里程碑命中），又有「请确认…」（待用户决定命中）。
+        await api.step(1); // stepSeq=1：新口径首回合首步只发极短进度行（class 相同，但不是旧完成句更新提醒）
+        const milestoneRowsAtStart = await api.audit(MILESTONE_REMINDER_CLASS);
+        assert.equal(milestoneRowsAtStart.some((row) => String(row.reason).includes('命中可能的完成句')), false, '旧完成句审计理由不再出现');
+        assert.equal(milestoneRowsAtStart.every((row) => String(row.reason).startsWith('目标进度行')), true, '首步只有新进度行审计');
+        // 同一条最终回复：既有完成句（旧里程碑消费者已退场），又有「请确认…」（待用户决定命中）。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。请确认下一步是否继续。', { turn: 1, step: 1 });
         await api.stopTurn();
-        // 同一回合两个消费者都判到了：里程碑只在内存等下一模型步；待用户决定已挂待提醒。
+        // 待用户决定分类仍完整读到同一份最终回复 → 挂待提醒；旧里程碑消费者不再记命中、不写审计。
         const pending = api.pendingOf(ROOT);
         assert.ok(pending && typeof pending === 'object', '★★ 待用户决定分类读到了同一份最终回复（挂上待提醒）');
         assert.equal(pending.askedTurn, 1);
         assert.equal(pending.askedStep, 1);
-        assert.equal((await api.audit()).length, 0, '★ 两者都还没注入');
-        // 下一模型步（turn 1 下一步）：里程碑提醒注入一次；待提醒尚未到期（同一 turn，步差 1）仍在。
+        assert.equal((await api.audit(GOAL_ASK_FOLLOWUP_CLASS)).length, 0, '待用户决定提醒尚未注入');
+        assert.equal((await api.audit(MILESTONE_REMINDER_CLASS)).length, milestoneRowsAtStart.length, 'turn-stopping 不再产生旧里程碑更新提醒/审计');
+        // 下一模型步（turn 1 下一步）：旧完成句不得触发 179 字更新提醒；待提醒尚未到期（同一 turn）仍在。
         const next = await api.step(1);
-        assert.equal(next.milestoneTexts.length, 1, '★★ 里程碑更新提醒消费者也读到了同一份最终回复（注入了文案 B）');
-        assert.equal(next.milestoneTexts[0], MILESTONE_REMINDER_TEXT);
+        assert.equal(next.milestoneTexts.length, 0, '★★ 旧里程碑更新提醒不再由最终回复完成句触发（不双发）');
         assert.equal(next.followupTexts.length, 0, '★ 待用户决定提醒此时未到期');
-        assert.ok(api.pendingOf(ROOT), '★ 里程碑注入不会吃掉待用户决定状态');
-        let milestoneRows = await api.audit(MILESTONE_REMINDER_CLASS);
-        assert.equal(milestoneRows.length, 1);
-        assert.equal(milestoneRows[0].injected, true);
+        assert.ok(api.pendingOf(ROOT), '★ 旧消费者退场不影响待用户决定状态');
+        assert.equal((await api.audit(MILESTONE_REMINDER_CLASS)).length, milestoneRowsAtStart.length, '下一步也没有额外里程碑提醒审计');
         assert.equal((await api.audit(GOAL_ASK_FOLLOWUP_CLASS)).length, 0);
-        // 下一 turn（turn 2）结束 ⇒ 待用户决定到期；再下一模型步注入一次，只读一次缓存不会再触发里程碑。
+        // 下一 turn（turn 2）结束 ⇒ 待用户决定到期；再下一模型步注入一次。
         await api.step(2);
         await api.stopTurn();
         assert.equal(api.pendingOf(ROOT).dueNextStep, true);
         const due = await api.step(3);
         assert.equal(due.followupTexts.length, 1, '★ 待用户决定提醒到期注入一次');
-        assert.equal(due.milestoneTexts.length, 0, '★ 里程碑提醒不重复');
-        milestoneRows = await api.audit(MILESTONE_REMINDER_CLASS);
-        assert.equal(milestoneRows.length, 1, '★ 里程碑审计仍只有 1 行');
+        assert.equal(due.milestoneTexts.length, 0, '★ 旧里程碑提醒不出现');
+        assert.equal((await api.audit(MILESTONE_REMINDER_CLASS)).length, milestoneRowsAtStart.length, '★ 里程碑类审计无旧完成句新增');
         const followRows = await api.audit(GOAL_ASK_FOLLOWUP_CLASS);
         assert.equal(followRows.length, 1, '★ 待用户决定审计 1 行，class 正确');
         assert.equal(followRows[0].injected, true);

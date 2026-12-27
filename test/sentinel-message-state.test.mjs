@@ -38,6 +38,11 @@ import {
     safeSessionFileName,
     sentinelStatePaths,
 } from '../src/message-state.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根：本文件的临时状态目录全部落进它的 os-temp，退出时统一整根回收。
+// 有些用例 rmSync 之后挂起的追加写会把目录重新建出来；整根回收在事件循环排空后执行，照样收干净。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/sentinel-message-state.test.mjs' });
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 

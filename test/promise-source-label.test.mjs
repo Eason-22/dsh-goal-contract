@@ -27,6 +27,11 @@ import path from 'node:path';
 
 import { apply, PROMISE_DECLARE_EVERY_TURN_REMINDER } from '../src/index.js';
 import { DEBT_PROMISE_AUTO_LABEL, formatDebtRows } from '../src/client.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/promise-source-label.test.mjs' });
 
 // ══ ① 面板来源标签 ═══════════════════════════════════════════════════════
 //

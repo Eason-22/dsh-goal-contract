@@ -27,6 +27,11 @@ import { dirname, join } from 'node:path';
 //   只承诺「这一行被接受」，**不承诺已落盘**）⇒ 用例写完就 `readFileSync` 会偶发读早一步。
 //   读之前必须 `await flushBoundedAppends()`（这里再配一个有界重试，见 t143WaitFileContains）。
 import { flushBoundedAppends } from '../src/state-route.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/goal-change-gate.test.mjs' });
 
 const GOAL_CHANGE_TOOLS = Object.freeze(['goal_lifecycle']);
 const TTL = 10 * 60 * 1000;
@@ -294,6 +299,23 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
   assert.notEqual(again.reason, denied.reason, '★ 第二次必须换一句话（同一句会让模型当新线索反复试）');
 });
 
+  // ★★ 2026-12-26（B+C 任务联动，用户批准；契约 docs/requirements-reminder-bc-20261226.md §5.6）：
+  //   src 零生态名守卫的**窄豁免**——只对 src/index.js × 「agent-teams」这一个词。
+  //   index.js 只在 taskReadinessOf 回调的注释里写明只读路径 `<workspace>/.agent-teams/<teamId>/team.json`
+  //   （实际读盘在 src/task-readiness.js）。其它生态词（AgentTeams / agent_teams / dsh-mnemon / …）照旧一律禁；
+  //   豁免只按「文件+词」逐项登记，理由写在这里，不放宽 universality / rules 的其它守卫。
+  const INDEX_ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
+    'agent-teams': '仅注释：taskReadinessOf 回调说明只读 `<workspace>/.agent-teams/<teamId>/team.json`（契约 §5.6）；实际读盘在 src/task-readiness.js',
+  });
+  const ECOSYSTEM_WORDS_FORBIDDEN_IN_SRC = Object.freeze([
+    'agent-teams', 'agent_teams', 'AgentTeams', 'AgentTeam',
+    'dsh-mnemon', 'dsh-secret-vault', 'dsh-autorestart', 'dsh-agent-teams',
+  ]);
+  /** 精确扫描 index.js 的生态词：登记过的词放行，其余命中都算违规（返回违规词清单）。 */
+  const scanIndexEcosystemWords = (text) => ECOSYSTEM_WORDS_FORBIDDEN_IN_SRC.filter(
+    (word) => text.includes(word) && !Object.prototype.hasOwnProperty.call(INDEX_ECOSYSTEM_WORD_EXEMPTIONS, word),
+  );
+
   // ── 2026-11-06：成员会话死锁回归（成员会话真机报障）─────────────────
   //   症状：成员会话没有人可说话 → 目标变更闸永久拒绝 → 没有契约
   //        → 无契约守卫又不许写文件 → 一个文件都改不了（死锁）。
@@ -311,7 +333,22 @@ test('★ 硬闸判定（真行为，不是源码字符串）：没发话就拒�
       '★ goal / continuum 必须排除在「成员会话」之外，否则重启通知会把每个会话都豁免',
     );
     assert.ok(src.includes('member-authorized'), '★ 豁免必须留痕，可追溯为什么放行');
-    assert.ok(!src.includes('agent-teams'), '★ src/ 不许出现具体生态名（开源零耦合）');
+    // ★★ 2026-12-26（B+C）：零生态名守卫保留，只对 index.js × agent-teams 做登记过的窄豁免（理由见 INDEX_ECOSYSTEM_WORD_EXEMPTIONS）。
+    const violations = scanIndexEcosystemWords(src);
+    assert.deepEqual(
+      violations,
+      [],
+      `★ src/index.js 里出现了未登记的具体生态名：${violations.join('、')}（开源零耦合；登记豁免见 INDEX_ECOSYSTEM_WORD_EXEMPTIONS）`,
+    );
+    // 封闭核对：豁免登记的词必须在 index.js 里真的出现（不再出现就该删掉这条豁免）；理由必须写清。
+    assert.ok(src.includes('agent-teams'), '★ 登记豁免的 agent-teams 必须在 index.js 里真实出现（否则应删豁免）');
+    for (const [word, reason] of Object.entries(INDEX_ECOSYSTEM_WORD_EXEMPTIONS)) {
+      assert.ok(String(reason).trim().length >= 8, `★ 登记豁免词 ${word} 必须写清理由（≥8 字）`);
+    }
+    // 反证：豁免只放了 agent-teams 一个词 —— 别的生态词、甚至 AgentTeams 写法，同一个扫描都必须报违规。
+    assert.deepEqual(scanIndexEcosystemWords("const x = 'dsh-mnemon';"), ['dsh-mnemon'], '★ 别的生态词照旧禁');
+    assert.deepEqual(scanIndexEcosystemWords("const x = 'AgentTeams';"), ['AgentTeams', 'AgentTeam'], '★ 只豁免 agent-teams（连字符小写）；AgentTeams 照旧禁');
+    assert.deepEqual(scanIndexEcosystemWords("const p = '.agent-teams/team.json';"), [], '正例：登记词放行');
   });
 
   test('★ 回归：userSpokeAt 的**每一个**写入点都必须在来源判断之内，不能无条件写', async () => {

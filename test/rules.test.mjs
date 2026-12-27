@@ -77,6 +77,11 @@ import {
 // ★★ t79：判定记录改成**异步**写（唯一写入口 appendBoundedLine）⇒
 //   「写完马上读同一个文件」必须先 await flushBoundedAppends()，否则读到 0 行。
 import { flushBoundedAppends } from '../src/state-route.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/rules.test.mjs' });
 
 /** 真机实测：宿主给的 cwd 是 DSH profile 目录（不是会话工作区）。 */
 const PROFILE_DIR = 'C:/Users/Administrator/.dsh/profiles/desktop';
@@ -1510,19 +1515,99 @@ test('通用访问器 currentContractOf：只读 —— 调用它不改任何东
   }
 });
 
-test('开源零耦合：src/ 里不出现 agent-teams 字样（通用 API 不是耦合点）', () => {
-  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
-  const files = fs.readdirSync(srcDir, { recursive: true })
-    .filter((entry) => String(entry).endsWith('.js'));
-  assert.ok(files.length > 0, '要能扫到 src/ 里的文件');
-  for (const rel of files) {
-    const text = fs.readFileSync(path.join(srcDir, rel), 'utf8');
-    assert.equal(
-      /agent-teams/i.test(text),
-      false,
-      `src/${rel} 里出现了 agent-teams 字样 —— 开源侧必须零耦合`,
-    );
+// ★★★ 2026-12-26（B+C 任务联动，用户批准；契约 docs/requirements-reminder-bc-20261226.md §4.1/§4.5/§5.3/§5.6）：
+//   开源零耦合守卫**保留**（通用能力仍不许写死某家生态），只精准放行 C 明确要求的
+//   `.agent-teams/<teamId>/team.json` 只读集成点（以及逐字绑定引导/工具描述里的同一路径）——
+//   **只许写在下面明确登记的 3 个 src 文件里**，逐文件写理由；其它 src 文件出现 agent-teams 一律照旧红。
+//   ★ 登记范围只限「agent-teams」这个连字符写法（/agent-teams/i）；AgentTeams / AgentTeam / agent_teams /
+//     dsh-* 等其它生态词由 test/universality.test.mjs 的 BANNED_WORDS 守卫逐文件×逐词管辖，这里不放宽那条守卫。
+const AGENT_TEAMS_COUPLING_POINTS = Object.freeze({
+  'index.js': '仅注释：taskReadinessOf 回调说明只读 `<workspace>/.agent-teams/<teamId>/team.json`（契约 §5.6；实际读盘在 src/task-readiness.js）',
+  'task-readiness.js': 'C 任务联动唯一读盘模块：TASK_READINESS_STATE_DIR = \'.agent-teams\'、只读 `<workspace>/.agent-teams/<teamId>/team.json`、证据线索/nextStep 模板里的同一路径（契约 §4.1/§4.5）',
+  'tools.js': '工具层只读任务联动：goal_milestone(list) 任务联动块 / bindingGuidance / schema 描述按契约引用 `<workspace>/.agent-teams/<teamId>/team.json` 证据路径（契约 §4.5/§5.3）',
+});
+
+/**
+ * 开源零耦合扫描（纯函数：主守卫与反证共用）：按 /agent-teams/i 找命中，登记文件才放行。
+ *
+ * @param {Array<{name: string, text: string}>} files name = 相对 src/ 的路径（正斜杠）。
+ * @returns {{permitted: Array<{name: string, count: number}>, violations: Array<{name: string, count: number}>}}
+ */
+function scanAgentTeamsCoupling(files) {
+  const permitted = [];
+  const violations = [];
+  for (const { name, text } of files) {
+    const matches = text.match(/agent-teams/gi) ?? [];
+    if (matches.length === 0) continue;
+    if (Object.prototype.hasOwnProperty.call(AGENT_TEAMS_COUPLING_POINTS, name)) {
+      permitted.push({ name, count: matches.length });
+    } else {
+      violations.push({ name, count: matches.length });
+    }
   }
+  return { permitted, violations };
+}
+
+test('开源零耦合：src/ 的 agent-teams 字样只许出现在明确登记的 C 集成文件（其余文件照旧零耦合）', () => {
+  const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+  const rels = fs.readdirSync(srcDir, { recursive: true })
+    .filter((entry) => String(entry).endsWith('.js'));
+  assert.ok(rels.length > 0, '要能扫到 src/ 里的文件');
+  const files = rels.map((rel) => ({
+    name: String(rel).replace(/\\/g, '/'),
+    text: fs.readFileSync(path.join(srcDir, rel), 'utf8'),
+  }));
+  const scan = scanAgentTeamsCoupling(files);
+  assert.deepEqual(
+    scan.violations,
+    [],
+    `★ src/ 里出现了未登记的 agent-teams 字样 —— 开源侧仍须零耦合（只允许 §4.1 的 .agent-teams 集成点写在登记文件里）：`
+      + scan.violations.map((one) => `src/${one.name}（${one.count} 处）`).join('、'),
+  );
+  // 封闭对账：命中的文件必须都已登记；登记的文件必须在本次扫描里真的命中（失效登记要删，不许整目录放行）。
+  assert.deepEqual(
+    scan.permitted.map((one) => one.name).sort(),
+    Object.keys(AGENT_TEAMS_COUPLING_POINTS).sort(),
+    '★ 登记表必须与真实命中一一对应（未登记命中=违规；已登记但零命中=失效条目）',
+  );
+  for (const [name, reason] of Object.entries(AGENT_TEAMS_COUPLING_POINTS)) {
+    assert.ok(String(reason).trim().length >= 8, `★ 登记文件 ${name} 必须写清豁免理由（≥8 字）`);
+  }
+  const total = scan.permitted.reduce((sum, one) => sum + one.count, 0);
+  assert.ok(total > 0, '★ 放行读数必须来自真实扫描（不是写死）');
+  console.log(
+    `  ✔ 开源零耦合读数：扫 ${files.length} 个 src 文件；agent-teams 命中 ${total} 处，全部在 ${scan.permitted.length} 个登记 C 集成文件；违规 ${scan.violations.length} 处`,
+  );
+});
+
+test('开源零耦合反证：非集成 src 文件塞 agent-teams 仍必红；按文件登记不放行同名子目录/别家文件', () => {
+  // 正例：登记文件里的 `.agent-teams` 集成点被放行。
+  const positive = scanAgentTeamsCoupling([{ name: 'task-readiness.js', text: "const p = '.agent-teams/team.json';" }]);
+  assert.deepEqual(positive.violations, [], '★ 登记文件里的 .agent-teams 集成点应放行');
+  assert.deepEqual(positive.permitted.map((one) => one.name), ['task-readiness.js']);
+  // ① 非集成文件（rules.js）塞 agent-teams ⇒ 仍必红。
+  const nonIntegration = scanAgentTeamsCoupling([{ name: 'rules.js', text: "const x = 'agent-teams';" }]);
+  assert.deepEqual(nonIntegration.violations.map((one) => one.name), ['rules.js'], '★ 非集成 src 文件塞 agent-teams 必须仍失败');
+  assert.deepEqual(nonIntegration.permitted, []);
+  // ② 别的具名面板文件 / 子目录同名文件 / 路径前缀碰瓷都不沾光（只认精确相对文件名）。
+  const lookalikes = scanAgentTeamsCoupling([
+    { name: 'client.js', text: "const x = '.agent-teams';" },
+    { name: 'upstream/task-readiness.js', text: "const x = '.agent-teams';" },
+    { name: 'tools.js.bak', text: "const x = '.agent-teams';" },
+  ]);
+  assert.deepEqual(
+    lookalikes.violations.map((one) => one.name).sort(),
+    ['client.js', 'tools.js.bak', 'upstream/task-readiness.js'],
+    '★ 豁免只按精确登记的文件名生效，不按后缀/子串/目录放行',
+  );
+  assert.deepEqual(lookalikes.permitted, []);
+  // ③ 多个命中按出现次数如实计数（不写死）。
+  const counted = scanAgentTeamsCoupling([
+    { name: 'tools.js', text: "const a = '.agent-teams'; const b = '.agent-teams'; const c = '.agent-teams';" },
+  ]);
+  assert.deepEqual(counted.permitted, [{ name: 'tools.js', count: 3 }], '★ 放行计数必须如实（3 处）');
+  const countedBad = scanAgentTeamsCoupling([{ name: 'client.js', text: "'agent-teams' 'agent-teams'" }]);
+  assert.deepEqual(countedBad.violations, [{ name: 'client.js', count: 2 }], '★ 违规计数必须如实（2 处）');
 });
 
 // ── t79 源码守卫：诊断落盘收口 + 异步钩子隔离 ────────────────────────────────

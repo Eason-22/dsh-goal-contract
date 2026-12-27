@@ -51,6 +51,13 @@ import { actionFromExecution, evaluateAction } from '../src/rules.js';
 // ★ 2026-12-19（t8/F-D/E/G）：别名归一、码点计数的回归用例直接调 critic 纯函数；
 //   2026-12-20（0.5.7）起验收员不传 maxTokens、无截断加额，F-D/G 断言「每次调用都不带 maxTokens、截断仍 degraded」。
 import { collectStream, excerptModelText, reviewMilestoneEvidence } from '../src/critic.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+// ★★★ 2026-12-26（B+C）：任务联动的唯一标签 / 绑定引导文本（唯一来源 src/task-readiness.js）。
+import { TASK_BINDING_GUIDANCE_TEXT, TASK_READINESS_LABEL } from '../src/task-readiness.js';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/tools.test.mjs' });
 
 /**
  * 假 goals 服务：**记录每一次调用**（调用序列就是本单要的证据）。
@@ -5997,3 +6004,116 @@ test('★★ t8/F-G（0.5.7 迁移到固定 reviewer 通道）：明确 JSON 半
   }
 });
 //   （行为契约只留矩阵这一处真相；取代对照表见矩阵文件里的 ABSORBED。）
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-12-26（B+C）：输出 schema 声明 taskReadiness / bindingGuidance；动作 / 参数集合不变
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ 2026-12-26（B+C）：milestone 输出 schema 声明 taskReadiness、lifecycle 输出 schema 声明 bindingGuidance；不新增 action / 参数、旧 schema 形状不变', () => {
+  const defs = buildGoalToolDefinitions({
+    downgradeApproved: async () => true,
+    ledger: createLedger(memoryLedgerPort()),
+  });
+  const milestone = defs.find((one) => one.name === 'goal_milestone');
+  const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+
+  // ① 新字段声明（对象 / 字符串，带说明）
+  assert.equal(milestone.output.schema.properties?.taskReadiness?.type, 'object', '★ milestone 输出 schema 必须声明 taskReadiness（object）');
+  assert.match(String(milestone.output.schema.properties?.taskReadiness?.description ?? ''), /只读任务联动/u, '★ taskReadiness 说明要写清「只读任务联动」');
+  assert.match(String(milestone.output.schema.properties?.taskReadiness?.description ?? ''), /不会自动勾选/u, '★ 说明要写清不会自动勾选');
+  assert.equal(lifecycle.output.schema.properties?.bindingGuidance?.type, 'string', '★ lifecycle 输出 schema 必须声明 bindingGuidance（string）');
+  assert.match(String(lifecycle.output.schema.properties?.bindingGuidance?.description ?? ''), /coverageOf/u, '★ bindingGuidance 说明要点名 coverageOf');
+  // ② 其余 schema 形状不变（status 枚举 / required / additionalProperties）
+  assert.deepEqual(milestone.output.schema.properties.status.enum, ['ok', 'error', 'listed', 'milestone_added', 'waived'], '★ milestone status 枚举不变');
+  assert.deepEqual(milestone.output.schema.required, ['ok'], '★ milestone required 仍只有 ok');
+  assert.equal(milestone.output.schema.additionalProperties, true, '★ milestone additionalProperties 仍是 true');
+  // goal_lifecycle 的输出 schema 是四路并集 GOAL_OUTPUT：required 仍是 ['ok','goalId']（t206 口径），附加属性仍放行。
+  assert.deepEqual(lifecycle.output.schema.required, ['ok', 'goalId'], '★ lifecycle（GOAL_OUTPUT）required 不变');
+  assert.equal(lifecycle.output.schema.additionalProperties, true, '★ lifecycle additionalProperties 仍是 true');
+  assert.equal(Object.prototype.hasOwnProperty.call(lifecycle.output.schema.properties.status, 'enum'), true, '★ lifecycle status 仍是枚举声明');
+  // ③ 不新增 action、不新增模型可见参数（taskReadiness / bindingGuidance / coverageOf 都不是工具入参）
+  assert.deepEqual(milestone.parameters.properties.action.enum, ['add', 'accept', 'waive', 'list'], '★ goal_milestone 仍只有四个动作');
+  assert.deepEqual(lifecycle.parameters.properties.action.enum, ['declare', 'amend', 'complete', 'restart', 'status'], '★ goal_lifecycle 仍只有五个动作');
+  for (const forbidden of ['taskReadiness', 'taskReadinessOf', 'bindingGuidance', 'coverageOf']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(milestone.parameters.properties, forbidden), false, `★ goal_milestone 不许新增入参 ${forbidden}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(lifecycle.parameters.properties, forbidden), false, `★ goal_lifecycle 不许新增入参 ${forbidden}`);
+  }
+  // ④ 工具描述一字不改（值守卫在 test/tool-descriptions.test.mjs）。
+  assert.equal(milestone.description.includes('coverageOf'), false, '引导不进工具 description（走成功回执）');
+  assert.equal(lifecycle.description.includes('coverageOf'), false);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-12-26（B+C）：没有团队 / 没有绑定项 → list 输出与旧版逐字一致（零回归）
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ 2026-12-26（B+C）：没有团队时 list 的 taskReadiness 为空 no-team、渲染与旧版逐字节相同（不出现任务块 / 达标标签）', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const exec = { agent: { session: { id: 'bc-tools-legacy-zero-regression' } } };
+  const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+  const milestone = defs.find((one) => one.name === 'goal_milestone');
+  const declared = await lifecycle.execute({
+    action: 'declare',
+    objective: '无团队旧输出',
+    milestones: [{ id: 'm1', title: '甲', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] }],
+  }, exec);
+  assert.equal(declared.ok, true);
+  const listed = await milestone.execute({ action: 'list', status: 'all' }, exec);
+  assert.equal(listed.ok, true);
+  // 新字段在（schema 稳定），但如实为空 no-team —— 不虚构 ready、不虚构团队。
+  assert.equal(typeof listed.taskReadiness, 'object');
+  assert.equal(listed.taskReadiness.status, 'no-team');
+  assert.equal(listed.taskReadiness.teamId, '');
+  assert.deepEqual(listed.taskReadiness.items, []);
+  assert.deepEqual(listed.taskReadiness.readyKeys, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(listed.taskReadiness)), listed.taskReadiness, 'taskReadiness JSON-safe');
+  // 旧字段一个不少、口径不变。
+  assert.equal(listed.message, '里程碑 1 条；真做完 0/1 条验收条目（口径：验收条目各算 1 条；没有验收条目的里程碑整条算 1 条）。');
+  assert.equal(listed.nextStep, '下一步：还有 1 条验收条目没判 —— goal_milestone(action:"accept", milestoneId:"m1", acceptanceId:"a1", evidence:"<一条宿主能自己核对的断言>")。');
+  assert.equal(listed.progress.done, 0);
+  // 渲染 = 旧版逐字（message + \n + nextStep；无任务块、无 JSON、无达标标签）。
+  const text = milestone.output.render({ action: 'list', status: 'all' }, listed).map((one) => one.text).join('\n');
+  assert.equal(text, `${listed.message}\n${listed.nextStep}`, '无团队时渲染必须与旧版逐字节相同');
+  assert.equal(text.includes('任务联动'), false, '没有绑定项不渲染任务块');
+  assert.equal(text.includes(TASK_READINESS_LABEL), false, '没有绑定项不出现达标标签');
+  // 过滤视图/豁免视图同样不混入任务块。
+  const openListed = await milestone.execute({ action: 'list', status: 'open' }, exec);
+  const openText = milestone.output.render({ action: 'list', status: 'open' }, openListed).map((one) => one.text).join('\n');
+  assert.equal(openText.includes('任务联动'), false);
+  assert.equal(openListed.taskReadiness.status, 'no-team');
+  // 账本一条不多（list 只读）。
+  assert.deepEqual((await ledger.history('bc-tools-legacy-zero-regression')).map((one) => one.kind), ['phase', 'declare']);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-12-26（B+C）：goal_lifecycle 成功回执的 coverageOf 绑定引导（declare 入口；amend/restart 见 task-readiness-tools）
+// ═══════════════════════════════════════════════════════════════════════════
+test('★★★ 2026-12-26（B+C）：goal_lifecycle(action:"declare") 成功回执带 bindingGuidance 且 message 末尾附同一段（原有提醒在前）；失败不带', async () => {
+  const ledger = createLedger(memoryLedgerPort());
+  const defs = buildGoalToolDefinitions({ downgradeApproved: async () => true, ledger });
+  const exec = { agent: { session: { id: 'bc-tools-declare-guidance' } } };
+  const lifecycle = defs.find((one) => one.name === 'goal_lifecycle');
+  const declared = await lifecycle.execute({
+    action: 'declare',
+    objective: '声明回执带绑定引导',
+    milestones: [{ id: 'm1', title: '甲', acceptance: [{ id: 'a1', claim: '甲一', judge: 'model', rubric: ['甲一'] }] }],
+  }, exec);
+  assert.equal(declared.ok, true);
+  assert.equal(declared.bindingGuidance, TASK_BINDING_GUIDANCE_TEXT, 'bindingGuidance 必须逐字等于 TASK_BINDING_GUIDANCE_TEXT（唯一来源 task-readiness.js）');
+  assert.equal(declared.message.endsWith(`\n\n${TASK_BINDING_GUIDANCE_TEXT}`), true, 'message 末尾以 \\n\\n 追加同一段引导');
+  assert.ok(declared.message.startsWith('目标契约已声明（revision 1）。'), '原有 message 开头逐字不变');
+  assert.ok(declared.message.includes('后续所有改动都要落在这份契约里；要改它请调用 goal_lifecycle（action:"amend"）并写清理由。'), '原有全部提醒仍在前');
+  assert.equal(declared.message.split(TASK_BINDING_GUIDANCE_TEXT).length - 1, 1, '引导只出现一次');
+  assert.equal(declared.bindingGuidance.includes('coverageOf'), true);
+  assert.equal(declared.bindingGuidance.includes('"m1"'), true, '引导里给出里程碑 id 写法示例');
+  assert.equal(declared.bindingGuidance.includes('"m1/a1"'), true, '引导里给出验收键写法示例');
+  assert.equal(declared.bindingGuidance.includes('不会自动勾选'), true);
+  assert.ok(Array.from(declared.bindingGuidance).length <= 341, '引导短于等于契约冻结长度');
+  const rendered = lifecycle.output.render({ action: 'declare' }, declared).map((one) => one.text).join('\n');
+  assert.equal(rendered, declared.message, '交给模型的渲染文本同样带引导');
+  // 失败回执不带。
+  const failed = await lifecycle.execute({ action: 'declare' }, exec);
+  assert.equal(failed.ok, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(failed, 'bindingGuidance'), false, '失败回执不带 bindingGuidance');
+  assert.equal(String(failed.message).includes('【任务绑定引导】'), false, '失败回执 message 不附引导');
+  assert.deepEqual((await ledger.history('bc-tools-declare-guidance')).filter((one) => one.kind === 'accept'), [], '不自动写 accept');
+});

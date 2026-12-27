@@ -213,6 +213,21 @@ phaseOfEntries,
 import { annotateDoneIdeas } from './queue-done.js';
 // ★ 2026-12-19：收尾闸与里程碑提醒/清单**同一把尺**（待办单元计算只此一份，不另写一套）。
 import { collectPendingMilestoneItems } from './milestone-reminder.js';
+// ★★★ 2026-12-26（B+C）：**只读任务联动**（AgentTeams coverageOf 绑定 → goal_milestone(list) 的
+//   「已达标·待确认」/ 阻止依据 / 证据线索；goal_lifecycle 成功回执的 coverageOf 绑定引导）。
+//   ★ 只读：这里只 import 纯函数 + 只读读盘的 readCaptainTeam；**不写盘、不写账本、不自动 accept**。
+//   ★ 常量的唯一来源是 src/task-readiness.js（标签 / 引导文本一字不差地从那里取）。
+import {
+    readCaptainTeam,
+    computeTaskReadiness,
+    filterTaskReadinessByMilestoneIds,
+    emptyTaskReadiness,
+    TASK_READINESS_LABEL,
+    TASK_BINDING_GUIDANCE_TEXT,
+    TASK_READINESS_STATE_DIR,
+    TASK_READINESS_TEAM_FILE,
+    TASK_READINESS_MAX_NEXT_STEP_CHARS,
+} from './task-readiness.js';
 // ★★★ v5（0.5.0）/ P2-1：未完结事项（note）—— **一条 note，不分类型**（纯函数叶子模块）。
 //   ★ 类型降级成内部 `source` 标签（只做归类，不参与任何判定与召回）。
 import {
@@ -4443,6 +4458,13 @@ const GOAL_LIFECYCLE_OUTPUT = {
         properties: {
             ...GOAL_TOOL_OUTPUT.schema.properties,
             ...GOAL_COMPLETE_OUTPUT.schema.properties,
+            // ★★★ 2026-12-26（B+C）：goal_lifecycle 成功回执（declare / 重复声明按修订 / amend / restart /
+            //   已在进行中的幂等 restart）带出的 coverageOf 绑定引导（值 = TASK_BINDING_GUIDANCE_TEXT）。
+            //   只引导写 AgentTeams 任务的 coverageOf；**不新增动作、不改验收判据、不自动 accept**。
+            bindingGuidance: {
+                type: 'string',
+                description: 'coverageOf 绑定引导（仅成功回执带，message 末尾同时附同一段）：把里程碑 id（如 "m2"）、验收键（如 "m1/a1"）或精确标题写进 AgentTeams 任务的 coverageOf。',
+            },
         },
         required: ['ok', 'status', 'message'],
         additionalProperties: true,
@@ -4624,6 +4646,311 @@ export const MILESTONE_STATUS_LISTED = 'listed';
 export const MILESTONE_STATUS_ADDED = 'milestone_added';
 export const MILESTONE_STATUS_WAIVED = 'waived';
 
+// ═══════════════════════════════════════════════════════════════════════════
+// ★★★ 2026-12-26（B+C）：goal_milestone(list) 的**任务联动块**渲染（只读展示，不改账本）
+//
+//   数据来源：成功回执里的 `taskReadiness`（规范化 TaskReadiness，见 src/task-readiness.js）。
+//   只在 `taskReadiness.items.length > 0` 时追加；没有绑定项时一个字节都不加（旧渲染逐字不变）。
+//   ★ 安全边界：这里只把结构化字段拼成文本 —— 不写账本、不自动 accept、不把 ready 当 checked。
+//   ★ 唯一达标标签 `已达标·待确认` 只出现在 state === 'ready' 的行；
+//     pending / blocked 行分别是 `[待完成]` / `[被阻止]`，原文里不含完整达标标签。
+//   ★ 长度：整块 ≤ TASK_READINESS_RENDER_MAX_CODEPOINTS（2000 码点）；放不下的目标整条省略，
+//     用 `…另有 N 项用结构化 taskReadiness 查看` 收尾（绝不截断 nextStep 那句可照抄的调用）。
+// ═══════════════════════════════════════════════════════════════════════════
+const TASK_READINESS_RENDER_MAX_CODEPOINTS = 2000;
+const TASK_READINESS_RENDER_MAX_LINE_CODEPOINTS = 300;
+// ★ ready 行里的 nextStep 必须保持「能照抄」：上限与 task-readiness.js 的 nextStep 上限同源（300 码点）。
+const TASK_READINESS_MAX_NEXT_STEP_RENDER = TASK_READINESS_MAX_NEXT_STEP_CHARS;
+
+/** 按 Unicode 码点计数（不把 emoji 的代理对算成两个字符）。 */
+function taskReadinessCodepoints(text) {
+    return Array.from(String(text ?? '')).length;
+}
+
+/** 按码点安全截断；超长时末尾补 `…`，总长 ≤ maxCodepoints。 */
+function clipTaskReadinessText(text, maxCodepoints) {
+    const value = String(text ?? '');
+    const limit = Number.isFinite(Number(maxCodepoints)) ? Math.floor(Number(maxCodepoints)) : 0;
+    if (limit <= 0) return '';
+    const chars = Array.from(value);
+    if (chars.length <= limit) return value;
+    return `${chars.slice(0, Math.max(limit - 1, 0)).join('')}…`;
+}
+
+/** 渲染行是单行结构：标题 / 路径 / pointer / nextStep 里的换行与连续空白折叠为单个空格（防伪造多行）。 */
+function singleLineTaskReadinessText(value) {
+    return String(value ?? '').replace(/\s+/gu, ' ').trim();
+}
+
+/** 去重且去掉空串（保持首次出现顺序）。 */
+function uniqueTaskReadinessStrings(values) {
+    const out = [];
+    for (const raw of Array.isArray(values) ? values : []) {
+        const value = typeof raw === 'string' ? raw.trim() : '';
+        if (value !== '' && !out.includes(value)) out.push(value);
+    }
+    return out;
+}
+
+/**
+ * ★★★ 2026-12-26（B+C，父子节点唯一口径）：这个 ready 项是不是「仍有未勾子验收的父里程碑节点」？
+ *
+ *   t3 定死：父节点 m1（其下还有未勾子验收 m1/a1…）**不是**一个可验收的叶子单元——
+ *   即使 m1 级绑定任务全部通过，也只能说「节点 m1 绑定任务已通过（子验收仍未勾）」，
+ *   **绝不能**说整个里程碑 / 其子验收「已达标·待确认」，nextStep 也不能引导模型跳过子验收去
+ *   accept 整个里程碑。只有验收叶子 / 无子项里程碑（nodeOnly !== true 且没有未勾子项）才用完整达标标签。
+ *
+ *   判定来源（以 canonical 为准 + 对旧形状防御）：
+ *     · t2 规范字段 `nodeOnly === true`（父节点仍有未勾子验收子项）；
+ *     · 或从本次 list 结果的 `milestones[].acceptance` 里看到该里程碑仍有 done!==true && waived!==true 的子项；
+ *     · 或 taskReadiness.items 里存在同一 milestoneId 的验收子项（兜底，说明有子验收目标）。
+ *   `pendingChildKeys` 优先取 t2 规范字段；缺失时从 milestones 的未勾子项派生（契约顺序，最多 20 条）。
+ *   无未勾子项 / 无法确认有子项 → null（按普通 ready 渲染）。
+ *
+ * @param {any} item TaskReadinessItem
+ * @param {any} milestones 本次 list 的 filtered milestones（带 acceptance[].done/waived）
+ * @param {any[]} readinessItems 本次 taskReadiness.items（兜底找验收子项）
+ * @returns {{milestoneId: string, pendingChildKeys: string[]}|null}
+ */
+function taskReadinessParentNodeInfo(item, milestones, readinessItems) {
+    try {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+        if (String(item.state ?? '') !== 'ready') return null;
+        const milestoneId = String(item.milestoneId ?? '').trim();
+        if (milestoneId === '') return null;
+        const explicitNodeOnly = item.nodeOnly === true;
+        const isMilestoneNode = String(item.kind ?? '') === 'milestone' && String(item.acceptanceId ?? '') === '';
+        if (!explicitNodeOnly && !isMilestoneNode) return null;
+        const childKeys = [];
+        const pushKey = (raw) => {
+            const key = String(raw ?? '').trim();
+            if (key !== '' && !childKeys.includes(key) && childKeys.length < 20) childKeys.push(key);
+        };
+        if (Array.isArray(item.pendingChildKeys)) {
+            for (const one of item.pendingChildKeys) pushKey(one);
+        }
+        const list = Array.isArray(milestones) ? milestones : [];
+        const owner = list.find((one) => one && String(one.id ?? '') === milestoneId) ?? null;
+        const leaves = owner && Array.isArray(owner.acceptance) ? owner.acceptance : [];
+        const unchecked = leaves.filter((one) => one && one.done !== true && one.waived !== true);
+        if (childKeys.length === 0) {
+            for (let index = 0; index < unchecked.length; index += 1) {
+                const leaf = unchecked[index];
+                const acceptanceId = String(leaf?.id ?? '').trim() || `a${index + 1}`;
+                pushKey(`${milestoneId}/${acceptanceId}`);
+            }
+        }
+        // 没有 milestones 可查（直接调 render 的旧形状）时，退回看 taskReadiness 里同里程碑的验收子项。
+        if (childKeys.length === 0 && unchecked.length === 0) {
+            for (const one of Array.isArray(readinessItems) ? readinessItems : []) {
+                if (!one || String(one.kind ?? '') !== 'acceptance') continue;
+                if (String(one.milestoneId ?? '') !== milestoneId) continue;
+                pushKey(one.targetKey);
+            }
+        }
+        const hasUncheckedChildren = explicitNodeOnly || unchecked.length > 0 || childKeys.length > 0;
+        if (!hasUncheckedChildren) return null;
+        return { milestoneId, pendingChildKeys: childKeys };
+    } catch {
+        // degrade: 判定失败 → 当作普通项（不抛穿渲染）；canonical label 仍由 t2 把关
+        return null;
+    }
+}
+
+// ★ F4（t21）：ready 行超长（>300 码点）被压缩时，行尾统一指向结构化 taskReadiness
+//   （完整 nextStep / 证据线索从结构化项的 nextStep / evidenceHints 取，渲染文本不承载长正文）。
+const TASK_READINESS_RENDER_POINTER = '（详见结构化 taskReadiness）';
+
+/**
+ * ★ F3（t21）：父节点（nodeOnly）ready 行的下一步直接取 canonical `item.nextStep`，不再另写一套文案。
+ *
+ *   t2 canonical 的 nextStep 已去掉旧版「（已达标·待确认）」括号注记，逐字为：
+ *     「节点 m1 的绑定任务已通过；其下验收子项仍未勾（…）：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。」
+ *   直接渲染它（trim 后 ≤300 码点）。旧形状若仍带括号注记 → 剥掉注记后再用；
+ *   若剥完仍含完整达标标签 / 整条 accept 模板（action:"accept"）或是空串 → 按同一口径派生兜底，
+ *   保证父节点行永远不出现完整「已达标·待确认」、也不引导 accept 整条父里程碑。
+ *
+ * @param {any} item TaskReadinessItem
+ * @param {{milestoneId: string, pendingChildKeys: string[]}} parentInfo
+ * @returns {string}
+ */
+function parentNodeReadyNextStep(item, parentInfo) {
+    try {
+        const raw = singleLineTaskReadinessText(item?.nextStep);
+        const cleaned = raw
+            .replace(/[（(]\s*已达标\s*[·・]\s*待确认\s*[）)]/gu, '')
+            // 旧版注记剥离后「通过，但其下」与 canonical「通过；其下」等价对齐（只影响旧形状）。
+            .replace(/的绑定任务已通过[，,]\s*但其下/u, '的绑定任务已通过；其下')
+            .trim();
+        const forbidden = (text) => text === ''
+            || text.includes(TASK_READINESS_LABEL)
+            || /已达标|待确认/u.test(text)
+            || /action\s*:\s*["']accept["']/u.test(text);
+        if (!forbidden(cleaned)) return clipTaskReadinessText(cleaned, TASK_READINESS_MAX_NEXT_STEP_RENDER);
+    } catch {
+        // degrade: 读取 nextStep 失败 → 走下面的同口径派生文案
+    }
+    // 与 src/task-readiness.js 的 nodeOnlyNextStep 同形（派生兜底；正常 canonical 不会走到这里）。
+    const milestoneId = clipTaskReadinessText(singleLineTaskReadinessText(parentInfo?.milestoneId), 80);
+    const childKeys = uniqueTaskReadinessStrings(Array.isArray(parentInfo?.pendingChildKeys) ? parentInfo.pendingChildKeys : [])
+        .map(singleLineTaskReadinessText);
+    const children = clipTaskReadinessText(childKeys.join('、'), 80);
+    const derived = `节点 ${milestoneId} 的绑定任务已通过；其下验收子项仍未勾${children === '' ? '' : `（${children}）`}：请先按既有判据逐条验收子项，不要直接 accept 整个里程碑节点。`;
+    return clipTaskReadinessText(derived, TASK_READINESS_MAX_NEXT_STEP_RENDER);
+}
+
+/**
+ * 一条任务联动项的渲染行（结构化字段 → 单行文本）。坏项 / 未知 state → ''（不抛）。
+ *
+ * ★ F4（t21）：**每个 ready 目标整行 ≤300 码点**（含标签、任务依据、证据线索、nextStep）。
+ *   先按完整字段拼紧凑形态；放不下时逐级收紧 title / ids / path / pointers 的预算（省略处带 `…`），
+ *   仍放不下才裁 nextStep；任何压缩都会在行尾追加 `（详见结构化 taskReadiness）`。
+ *   压缩时始终保留：达标/节点标签、targetKey、可执行下一步开头（goal_milestone(action:"accept", 定位参数…)）、
+ *   至少一个关键证据线索（证据文件路径 + 首个 pointer）。
+ *
+ * @param {any} item TaskReadinessItem
+ * @param {string} teamId 团队目录名（兜底拼证据文件路径用）
+ * @param {{milestoneId: string, pendingChildKeys: string[]}|null} [parentInfo] 非空 = 仍有未勾子项的父里程碑节点
+ * @returns {string}
+ */
+function buildTaskReadinessRenderLine(item, teamId = '', parentInfo = null) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return '';
+    const state = String(item.state ?? '');
+    const tasks = (Array.isArray(item.tasks) ? item.tasks : [])
+        .filter((one) => one && typeof one === 'object' && !Array.isArray(one));
+    const hints = (Array.isArray(item.evidenceHints) ? item.evidenceHints : [])
+        .filter((one) => one && typeof one === 'object' && !Array.isArray(one));
+    const taskIdOf = (one) => String(one?.id ?? '').trim() || '—';
+    // pending / blocked 行用的标题（ready 行在下面按预算自行截取，保证整行 ≤300 码点）。
+    const targetKey = clipTaskReadinessText(singleLineTaskReadinessText(item.targetKey), 161);
+    const title = clipTaskReadinessText(singleLineTaskReadinessText(item.title), 120);
+    const label = title === '' ? targetKey : `${targetKey} ${title}`;
+    if (state === 'ready') {
+        const targetKeyRaw = singleLineTaskReadinessText(item.targetKey) || '—';
+        const titleRaw = singleLineTaskReadinessText(item.title);
+        // 通过任务 ids：优先取证据线索（只由 passed 任务生成），退回 tasks 里 outcome=passed 的。
+        const hintIds = hints.map((one) => singleLineTaskReadinessText(one.taskId)).filter((one) => one !== '');
+        const passedIds = tasks.filter((one) => one.outcome === 'passed')
+            .map((one) => singleLineTaskReadinessText(one.id)).filter((one) => one !== '');
+        const ids = uniqueTaskReadinessStrings(hintIds.length > 0 ? hintIds : passedIds);
+        const idsFull = ids.join('、') || '—';
+        const pathFull = uniqueTaskReadinessStrings(hints.map((one) => singleLineTaskReadinessText(one.path)))[0]
+            || `${TASK_READINESS_STATE_DIR}/${singleLineTaskReadinessText(teamId)}/${TASK_READINESS_TEAM_FILE}`;
+        const rawPointers = uniqueTaskReadinessStrings(hints.map((one) => singleLineTaskReadinessText(one.pointer)));
+        const pointers = rawPointers.length > 0 ? rawPointers : ids.map((id) => `tasks[id=${id}]`);
+        const pointersJoined = pointers.join('、') || '—';
+        // 父节点：直接用 canonical item.nextStep（F3）；普通 ready：canonical item.nextStep（≤300）。
+        const nextStepRaw = parentInfo
+            ? parentNodeReadyNextStep(item, parentInfo)
+            : singleLineTaskReadinessText(item.nextStep);
+        const nextStepFull = clipTaskReadinessText(nextStepRaw, TASK_READINESS_MAX_NEXT_STEP_RENDER);
+        const nextStepTruncatedAtCap = nextStepFull !== nextStepRaw;
+        const tag = parentInfo ? '节点绑定已通过·子验收未勾' : TASK_READINESS_LABEL;
+        const maxLine = TASK_READINESS_RENDER_MAX_LINE_CODEPOINTS;
+
+        const compose = ({
+            targetKeyLimit, titleLimit, idsLimit, pathLimit, pointerLimit, allPointers, nextStep, nextStepClipped,
+        }) => {
+            const targetKey = clipTaskReadinessText(targetKeyRaw, targetKeyLimit);
+            const title = titleLimit > 0 ? clipTaskReadinessText(titleRaw, titleLimit) : '';
+            const label = title === '' ? targetKey : `${targetKey} ${title}`;
+            const idsText = clipTaskReadinessText(idsFull, idsLimit);
+            const pathText = clipTaskReadinessText(pathFull, pathLimit);
+            const pickedPointers = allPointers ? pointers : pointers.slice(0, 1);
+            const pointerJoined = `${pickedPointers.join('、') || '—'}${!allPointers && pointers.length > 1 ? '…' : ''}`;
+            const pointerText = clipTaskReadinessText(pointerJoined, pointerLimit);
+            const truncated = targetKey !== targetKeyRaw
+                || title !== titleRaw
+                || idsText !== idsFull
+                || pathText !== pathFull
+                || pointerText !== pointersJoined
+                || nextStepClipped
+                || nextStepTruncatedAtCap;
+            return `- [${tag}] ${label} — 任务 ${idsText} 已通过；证据线索：${pathText} → ${pointerText}；下一步：${nextStep}${truncated ? TASK_READINESS_RENDER_POINTER : ''}`;
+        };
+
+        // 逐级收紧的预算（先保住完整 nextStep；只有三级都放不下才裁 nextStep）。
+        const levels = [
+            { targetKeyLimit: 161, titleLimit: 120, idsLimit: 120, pathLimit: 160, pointerLimit: 160, allPointers: true },
+            { targetKeyLimit: 80, titleLimit: 24, idsLimit: 40, pathLimit: 72, pointerLimit: 36, allPointers: false },
+            { targetKeyLimit: 48, titleLimit: 12, idsLimit: 24, pathLimit: 48, pointerLimit: 28, allPointers: false },
+        ];
+        for (const level of levels) {
+            const candidate = compose({ ...level, nextStep: nextStepFull, nextStepClipped: false });
+            if (taskReadinessCodepoints(candidate) <= maxLine) return candidate;
+        }
+        // 兜底：字段收到最紧，把剩余预算全给 nextStep（保留可执行调用开头 + 定位参数 + 证据线索），
+        // 裁掉的尾部用 `…` 收尾并指向结构化 taskReadiness。
+        const tightest = { targetKeyLimit: 40, titleLimit: 8, idsLimit: 18, pathLimit: 36, pointerLimit: 24, allPointers: false };
+        const probe = compose({ ...tightest, nextStep: '', nextStepClipped: true });
+        const allowance = Math.max(maxLine - taskReadinessCodepoints(probe), 1);
+        const nextStepTail = clipTaskReadinessText(nextStepFull, allowance);
+        return compose({ ...tightest, nextStep: nextStepTail, nextStepClipped: true });
+    }
+    if (state === 'pending') {
+        // 只列还没完成的绑定任务（completed 但目标仍 pending 的任务不会出现在这里；有则退回全部绑定）。
+        const pending = tasks.filter((one) => one.outcome === 'pending');
+        const picked = pending.length > 0 ? pending : tasks;
+        const detail = clipTaskReadinessText(
+            picked.map((one) => `${taskIdOf(one)} ${String(one.status ?? '').trim() || 'unknown'}`).join('、'),
+            160,
+        ) || '—';
+        return clipTaskReadinessText(`- [待完成] ${label} — 任务 ${detail}；尚未达标。`, TASK_READINESS_RENDER_MAX_LINE_CODEPOINTS);
+    }
+    if (state === 'blocked') {
+        // 只列阻止了目标的任务（failed / cancelled / verdict 非空非 pass）。
+        const blocked = tasks.filter((one) => one.outcome === 'blocked');
+        const picked = blocked.length > 0 ? blocked : tasks;
+        const detail = clipTaskReadinessText(
+            picked.map((one) => {
+                const verdict = String(one.verdict ?? '').trim() || '空';
+                return `${taskIdOf(one)} ${String(one.status ?? '').trim() || 'unknown'} / verdict=${verdict}`;
+            }).join('、'),
+            160,
+        ) || '—';
+        return clipTaskReadinessText(`- [被阻止] ${label} — 任务 ${detail}；被阻止，未通过前不会达标。`, TASK_READINESS_RENDER_MAX_LINE_CODEPOINTS);
+    }
+    return '';
+}
+
+/**
+ * 渲染整个任务联动块（无条目 / 坏载荷 → ''）。整块 ≤2000 码点，超出用 `…另有 N 项…` 收尾。
+ *
+ * @param {any} taskReadiness 规范 TaskReadiness（value.taskReadiness）
+ * @param {any[]} [milestones] 本次 list 的 filtered milestones（判定「父节点仍有未勾子验收」用）
+ * @returns {string}
+ */
+function buildTaskReadinessRenderBlock(taskReadiness, milestones = []) {
+    try {
+        if (!taskReadiness || typeof taskReadiness !== 'object' || Array.isArray(taskReadiness)) return '';
+        const items = Array.isArray(taskReadiness.items) ? taskReadiness.items : [];
+        if (items.length === 0) return '';
+        const teamId = typeof taskReadiness.teamId === 'string' ? taskReadiness.teamId.trim() : '';
+        const header = `任务联动（AgentTeams，团队 ${teamId}；只读，不会自动勾选；验收仍走既有判据）：`;
+        const itemLines = items.map((item) => {
+            const parentInfo = taskReadinessParentNodeInfo(item, milestones, items);
+            return buildTaskReadinessRenderLine(item, teamId, parentInfo);
+        }).filter((line) => line !== '');
+        if (itemLines.length === 0) return '';
+        const overflowNote = (count) => `…另有 ${count} 项用结构化 taskReadiness 查看`;
+        const compose = (count) => {
+            const lines = [header, ...itemLines.slice(0, count)];
+            if (count < itemLines.length) lines.push(overflowNote(itemLines.length - count));
+            return lines.join('\n');
+        };
+        let best = compose(0);
+        for (let count = 1; count <= itemLines.length; count += 1) {
+            const candidate = compose(count);
+            if (taskReadinessCodepoints(candidate) > TASK_READINESS_RENDER_MAX_CODEPOINTS) break;
+            best = candidate;
+        }
+        return best;
+    } catch {
+        // degrade: 渲染失败 → 不显示任务块（旧渲染不变；绝不抛穿工具渲染）
+        return '';
+    }
+}
+
 /**
  * ★★★ v5（0.5.0）/ P3-1：**milestone** 的输出契约（新增 / 判完 / 豁免 / 查进度四条路共用）。
  */
@@ -4663,6 +4990,13 @@ const MILESTONE_OUTPUT = {
             ledgerHealth: { type: 'string', enum: ['ok', 'missing', 'unreadable'], description: '★ 账本主读健康度（ok / missing / unreadable）。' },
             readDegraded: { type: 'boolean', description: '★ 部分读不到（欠账或未完结事项那一册）：true 时那两路数字不作结论。' },
             nextStep: { type: 'string' },
+            // ★★★ 2026-12-26（B+C）：**只读任务联动**（AgentTeams coverageOf 绑定 → 已达标·待确认 / 阻止 / 未绑定）。
+            //   仅 goal_milestone(action:"list") 成功回执带；声明成 object（宽松），不改变 status 枚举 / required /
+            //   additionalProperties；**不会自动勾选、不写账本**。
+            taskReadiness: {
+                type: 'object',
+                description: '只读任务联动（AgentTeams coverageOf 绑定）：ready/pending/blocked 与证据线索（outputExcerpt / fields / pointer）；不会自动勾选，验收仍按既有判据。',
+            },
         },
         required: ['ok'],
         additionalProperties: true,
@@ -4688,13 +5022,22 @@ const MILESTONE_OUTPUT = {
         //   而 status 那一侧早就是「无条件追加」（t177 口径）⇒ 两边口径不一致。
         //   ⇒ 现在 all 视图也追加这一行（下面早退分支一并带上）。
         const nextStepText = String(value?.nextStep ?? '').trim();
+        // ★★★ 2026-12-26（B+C）：任务联动块（只读展示）。没有任何绑定项 → ''（下面两条路径都逐字走旧输出）。
+        //   传 value.milestones 供父子节点口径判定：带未勾子验收的父里程碑 ready 只写「节点 m1 绑定任务已通过（子验收仍未勾）」，不说完整达标标签。
+        const taskReadinessBlock = buildTaskReadinessRenderBlock(value?.taskReadiness, value?.milestones);
+        const readinessItems = Array.isArray(value?.taskReadiness?.items) ? value.taskReadiness.items : [];
         if (waivedEntries.length === 0 && !scoped) {
-            // 全局 + 无豁免：老文本（逐字）+ 下一步这一行。
+            // 全局 + 无豁免：老文本（逐字）+ 下一步这一行（+ 有绑定项时的任务联动块）。
             const head = message !== ''
                 ? message
                 : (milestones.length === 0 ? JSON.stringify(value ?? {}) : '');
-            if (nextStepText === '') return [{ type: 'text', text: head }];
-            return [{ type: 'text', text: head === '' ? nextStepText : `${head}\n${nextStepText}` }];
+            if (nextStepText === '') {
+                if (taskReadinessBlock === '') return [{ type: 'text', text: head }];
+                return [{ type: 'text', text: head === '' ? taskReadinessBlock : `${head}\n${taskReadinessBlock}` }];
+            }
+            const base = head === '' ? nextStepText : `${head}\n${nextStepText}`;
+            // 早退路径不输出结构化 JSON（老口径）；任务联动块追加在 nextStep 之后。
+            return [{ type: 'text', text: taskReadinessBlock === '' ? base : `${base}\n${taskReadinessBlock}` }];
         }
         const lines = [];
         if (message !== '') lines.push(message);
@@ -4746,6 +5089,9 @@ const MILESTONE_OUTPUT = {
             waived: waivedEntries,
             progress: value?.progress ?? {},
             notesOpen: Number(value?.notesOpen) || 0,
+            // ★★★ 2026-12-26（B+C）：完整路径的结构化 JSON 附带 taskReadiness（仅当有绑定项；无绑定项时
+            //   payload 与旧版逐字节相同）。早退路径不输出 JSON（口径不变）。
+            ...(readinessItems.length > 0 ? { taskReadiness: value.taskReadiness } : {}),
         };
         lines.push(`结构化（JSON）：${JSON.stringify(payload)}`);
         // ★★★ t171（第十二轮真机复验 t170）：**nextStep 必须进渲染文本** ——
@@ -4755,6 +5101,8 @@ const MILESTONE_OUTPUT = {
         //     默认 all 那一档以前走早退路径（一个 nextStep 都不吐），
         //     与 status 已定的口径（无条件追加）不一致 ⇒ 现在两边一样。
         if (nextStepText !== '') lines.push(nextStepText);
+        // ★★★ 2026-12-26（B+C）：任务联动块追加在 nextStep 之后（仅当有 ready/pending/blocked 项）。
+        if (taskReadinessBlock !== '') lines.push(taskReadinessBlock);
         return [{ type: 'text', text: lines.join('\n') }];
     },
 };
@@ -5843,6 +6191,12 @@ downgradeApproved = null,
     //   只是**优先项**：返回的不是可用目录时自动忽略，退回 exec 自带字段与 fallback。
     //   签名：(exec) => string | {root: string} | null
     sessionWorkspace = null,
+    // ★★★ 2026-12-26（B+C）：**只读任务联动回调**（由 index.js 注入：读契约 + 账本 + `<workspace>/.agent-teams`
+    //   最近 captain 团队 → TaskReadiness）。签名：(sessionId) => TaskReadiness | Promise<TaskReadiness>。
+    //   ★ 未注入（单测 / 旧调用方）时 goal_milestone(list) 自行按会话工作区回退计算
+    //     （resolveTaskReadinessWorkspace → readCaptainTeam → computeTaskReadiness）。
+    //   ★ 只读：回调只供 list 展示「已达标·待确认」/ 阻止依据 / 证据线索，**不写盘、不写账本、不自动 accept**。
+    taskReadinessOf = null,
     // ★★★ T125：**待答结算记录的写入器**（可注入，便于测试写到临时目录）。
     //   签名：(sessionId, callId, status, answer) => boolean（记进去没有）
     //   ★ 为什么走注入：真正落文件的那套在 src/index.js（插件状态目录 + pending-settle 分文件），
@@ -7364,6 +7718,8 @@ downgradeApproved = null,
             wordingHints,
             acceptancePreflight,
             suggestedAllow: review.suggestedAllow,
+            // ★★★ 2026-12-26（B+C）：coverageOf 绑定引导（成功回执才带；失败/拒绝回执不带；message 末尾同一段）。
+            bindingGuidance: TASK_BINDING_GUIDANCE_TEXT,
             message: `${prefix}（revision ${entry.revision}）。${contractLine(entry.to)}。`
                 + '后续所有改动都要落在这份契约里；要改它请调用 goal_lifecycle（action:"amend"）并写清理由。'
                 + (entry.plain ? '（已记一句人话，面板默认显示它）' : '')
@@ -7399,7 +7755,9 @@ downgradeApproved = null,
                         + (review.suggestedAllow.length > 0
                             ? `\n\n建议的完整 allow 清单（整份复制去 goal_lifecycle（action:"amend"））：\n${review.suggestedAllow.map((v) => `  - ${v}`).join('\n')}`
                             : '')
-                    : ''),
+                    : '')
+                // ★★★ 2026-12-26（B+C）：原有全部提醒之后追加 coverageOf 绑定引导（原有段落逐字不变）。
+                + `\n\n${TASK_BINDING_GUIDANCE_TEXT}`,
         };
     };
 
@@ -8050,6 +8408,8 @@ downgradeApproved = null,
                 kept: recalc.kept,
                 waived,
             },
+            // ★★★ 2026-12-26（B+C）：coverageOf 绑定引导（修订成功回执；失败/拒绝回执不带）。
+            bindingGuidance: TASK_BINDING_GUIDANCE_TEXT,
             message: `目标契约已修订（revision ${entry.revision}，改动：${changedText}）。理由：${reason}`
                 + (migration.kept > 0
                     ? `；${migration.kept} 个已完成里程碑按 id 迁移到新清单（勾选没丢）`
@@ -8091,7 +8451,9 @@ downgradeApproved = null,
                 + (review.warnings.length > 0
                     ? `⚠ 有 ${review.warnings.length} 条提醒（${review.warnings.map((w) => w.code).join('、')}）：`
                         + '照 warnings 里的 suggestion 改一版，用 suggestedAllow 整份复制去 goal_lifecycle（action:"amend"）。'
-                    : ''),
+                    : '')
+                // ★★★ 2026-12-26（B+C）：原有全部提醒之后追加 coverageOf 绑定引导（原有段落逐字不变）。
+                + `\n\n${TASK_BINDING_GUIDANCE_TEXT}`,
         };
     };
 
@@ -10718,7 +11080,10 @@ downgradeApproved = null,
                 kind: 'restart',
                 state: 'active',
                 restarted: false,
-                message: '这个目标已经是「进行中」，不用恢复（本次没有写入账本）。',
+                // ★★★ 2026-12-26（B+C）：幂等成功回执同样带 coverageOf 绑定引导（失败/拒绝回执不带）。
+                bindingGuidance: TASK_BINDING_GUIDANCE_TEXT,
+                message: '这个目标已经是「进行中」，不用恢复（本次没有写入账本）。'
+                    + `\n\n${TASK_BINDING_GUIDANCE_TEXT}`,
             };
         }
         // ★★ t16（t7 审查必改 1b）：paused 不再一律拒绝 —— 「等你拍板」**已经解除**的 paused
@@ -10861,10 +11226,14 @@ downgradeApproved = null,
             at: entry.at,
             reason: entry.reason,
             native: { status: nativeStatus, reason: nativeResync ? nativeResync.reason : '原生目标重同步出错了' },
+            // ★★★ 2026-12-26（B+C）：coverageOf 绑定引导（恢复成功回执；失败/拒绝回执不带）。
+            bindingGuidance: TASK_BINDING_GUIDANCE_TEXT,
             message: `目标已恢复为「进行中」（${formatMoment(entry.at)}）：${entry.reason}。`
                 + '★ 恢复**不需要**用户确认（用户 2026-12-15 拍板）；'
                 + '已打勾的里程碑/验收条目**一条没丢**（账本是只追加的，恢复不改任何勾选）。'
-                + (nativeResync && nativeResync.note ? `${nativeResync.note}。` : ''),
+                + (nativeResync && nativeResync.note ? `${nativeResync.note}。` : '')
+                // ★ 原有文案之后追加 coverageOf 绑定引导（原有段落逐字不变）。
+                + `\n\n${TASK_BINDING_GUIDANCE_TEXT}`,
         };
     };
 
@@ -11647,6 +12016,44 @@ downgradeApproved = null,
     //   ⇒ 那等于没有闸）。
 
     /**
+     * ★★★ 2026-12-26（B+C）：goal_milestone(list) 算任务联动时用的**会话工作区根**（只读解析，不猜）。
+     *
+     * 取值顺序（契约 §5.3）：
+     *   ① 注入的 `sessionWorkspace(exec)`（index.js 传的是 `sessionWorkspaceOf`：同一套判定/可信根台账）；
+     *   ② 都没拿到时取 `workspaceRootOf(exec)`，且**仅 `trusted === true`** 才采信；
+     *   ③ 都没有 → `''`（交给 readCaptainTeam 给 degraded，不读盘）。
+     * ★ **绝不回退 `process.cwd()`**（进程目录不是会话工作区）。
+     */
+    const resolveTaskReadinessWorkspace = (exec = {}) => {
+        try {
+            if (typeof sessionWorkspace === 'function') {
+                const injected = sessionWorkspace(exec);
+                let value = '';
+                if (injected !== null && typeof injected === 'object') {
+                    // 注入方可以给裸字符串，也可以给 {root|rootTrusted|trusted}（与 resolveEvidenceCwd 同一口径）。
+                    const trusted = injected.trusted ?? injected.rootTrusted;
+                    if (trusted !== false) value = injected.root ?? injected.cwd ?? injected.workspaceRoot;
+                } else {
+                    value = injected;
+                }
+                const text = typeof value === 'string' ? value.trim() : '';
+                if (text !== '') return text;
+            }
+        } catch {
+            // degrade: 注入解析器抛错 → 退回 workspaceRootOf 判定（不抛穿 list）
+        }
+        try {
+            const detected = workspaceRootOf(exec);
+            if (detected?.trusted === true && typeof detected.root === 'string' && detected.root.trim() !== '') {
+                return detected.root.trim();
+            }
+        } catch {
+            // degrade: 根判定抛错 → 当作没有工作区（'' → readCaptainTeam 给 degraded）
+        }
+        return '';
+    };
+
+    /**
      * goal_milestone(action:"list") —— 查里程碑与进度（**只读**）。
      */
     const handleMilestoneList = async (args = {}, exec = {}) => {
@@ -11690,8 +12097,12 @@ downgradeApproved = null,
         //   用户/模型会以为**真的**一条都没做。与收尾闸同口径 **fail-closed**：
         //   读不到就说读不到、这次结论不可用，绝不把失败当成「没有」。
         let state = null;
+        // ★★★ 2026-12-26（B+C）：账本历史留一份供任务联动判定（**同一把尺**：未勾/active 的判定与
+        //   reduceAcceptanceState 读的是同一份 entries；只读，不写账本）。
+        let historyEntries = [];
         try {
-            state = reduceAcceptanceState(await ledger.history(goalId), contract.acceptance);
+            historyEntries = await ledger.history(goalId);
+            state = reduceAcceptanceState(historyEntries, contract.acceptance);
         } catch (error) {
             return {
                 ok: false,
@@ -11790,6 +12201,36 @@ downgradeApproved = null,
         const filtered = wantedId === ''
             ? scopedByStatus
             : scopedByStatus.filter((one) => String(one.id ?? '') === wantedId);
+        // ★★★ 2026-12-26（B+C）：**只读任务联动**（AgentTeams coverageOf 绑定 → 已达标·待确认 / 阻止 / 未绑定）。
+        //   ★ 范围 = 本次 filtered 的里程碑：先算全量，再按 filtered 的 id 过滤（summary / readyKeys / status 重算）。
+        //   ★ 注入优先：index.js 传 taskReadinessOf(sessionId)；未注入（单测/旧调用方）时按会话工作区回退计算。
+        //   ★ fail-open：回调抛错 / 读团队失败 → 空 degraded（不抛穿 list、不写账本、不自动 accept）。
+        let fullReadiness;
+        try {
+            if (typeof taskReadinessOf === 'function') {
+                fullReadiness = await taskReadinessOf(goalId);
+            } else {
+                const workspaceRoot = resolveTaskReadinessWorkspace(exec);
+                const teamRead = readCaptainTeam({
+                    workspaceRoot,
+                    sessionId: goalId,
+                    stateDir: TASK_READINESS_STATE_DIR,
+                });
+                fullReadiness = computeTaskReadiness({
+                    contract,
+                    entries: historyEntries,
+                    teamRead,
+                    now: now(),
+                });
+            }
+        } catch {
+            // degrade: 任务联动算不出来 → 空 degraded（旧 list 输出照旧，不影响验收/账本）
+            fullReadiness = emptyTaskReadiness('degraded');
+        }
+        const taskReadiness = filterTaskReadinessByMilestoneIds(
+            fullReadiness,
+            filtered.map((m) => String(m.id ?? '')),
+        );
         // ★★★ t153：**逐条的豁免明细**（扁平数组）——模型/用户直接读得到「豁免的是哪一条」。
         //   ★ 键名固定：milestoneId / acceptanceId / claim / waived:true（真机复验就按这四个字段核）。
         // ★★★ t164（第四轮审查 K6R）：**明细必须跟着过滤范围走** ——
@@ -12003,6 +12444,9 @@ downgradeApproved = null,
             // ★★★ t172（K6）：note 那一册读得出来吗（false = 读不到，**不代表**没有未结 note）。
             ...(notesReadable ? { notesReadable } : { notesReadable, readDegraded: true }),
             nextStep,
+            // ★★★ 2026-12-26（B+C）：只读任务联动（只描述本次 filtered 的里程碑；没有绑定项 → items: []，
+            //   渲染与旧版逐字节相同）。它**只是展示**：不会自动写 accept、不改里程碑的 done/progress。
+            taskReadiness,
             message: countText,
         };
     };
@@ -12994,6 +13438,10 @@ export function registerGoalTools(ctx, {
     // ★ 与 reviewEvidence 同样的坑：中间层不转手，单测全绿、真机永远拿不到。
     runEvidence = null,
     sessionWorkspace = null,
+    // ★★★ 2026-12-26（B+C）：**只读任务联动回调**（由 index.js 注入 taskReadinessOf(sessionId)）。
+    //   ★ 与 reviewEvidence / sessionWorkspace 同一个坑：中间层不转发 ⇒ 真机永远拿不到注入实现。
+    //     （未注入时 list 仍会自行按会话工作区回退计算——单测/旧调用方不炸。）
+    taskReadinessOf = null,
     // ★★★ t69：**降级许可查询**（由 index.js 注入：本会话 10 分钟内用户本人发过话）。
     //   2026-11-10 实测踩过：只注到了这里、**没转发给 buildGoalToolDefinitions** →
     //   真机上 `downgradeApproved` 恒为 null → 降级闸永远拒绝，用户说了「可以降」也过不去。
@@ -13028,6 +13476,8 @@ export function registerGoalTools(ctx, {
         ...(typeof userSpokeAtLookup === 'function' ? { userSpokeAtLookup } : {}),
         ...(typeof runEvidence === 'function' ? { runEvidence } : {}),
         ...(typeof sessionWorkspace === 'function' ? { sessionWorkspace } : {}),
+        // ★★★ 2026-12-26（B+C）：任务联动回调同样必须转发（否则 list 只能走回退路径，拿不到 index 的账本/工作区解析）。
+        ...(typeof taskReadinessOf === 'function' ? { taskReadinessOf } : {}),
         // ★★★ t69：这一行是「接线守卫」钉住的那一手 —— 中间层必须转发，否则真机拿不到。
         ...(typeof downgradeApproved === 'function' ? { downgradeApproved } : {}),
         // ★★★ T125：待答结算写入器 —— 同样必须转发（否则真机作废不落账）。

@@ -19,6 +19,11 @@ import path from 'node:path';
 import * as index from '../src/index.js';
 import * as rules from '../src/rules.js';
 import { apply } from '../src/index.js';
+import { createSandboxOnce } from './_dsh-sandbox.mjs';
+
+// 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
+// 不再逐个手工删；正常退出、断言失败、超时/信号都由共享守卫整根回收，回收失败会写 stderr（不再静默吞错）。
+const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract', label: 'test/plan-runtime-removal.test.mjs' });
 
 console.log = () => {};
 console.warn = () => {};
@@ -173,7 +178,7 @@ test('T-A5 turn-stopping：带 LLM 上下文时 llm.stream 调用 0 次；不写
     }
 });
 
-test('T-A6 状态行（v4）：会话开始状态行注入整套退场 —— 带 plan 的旧 declare 不再产生任何系统注入', async () => {
+test('T-A6 状态行（v4 → B+C）：旧会话开始状态行/方案提示不再注入，只剩合法的新 B 进度行（≤120 码点）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plan-runtime-status-'));
     const handlers = new Map();
     const ctx = {
@@ -201,8 +206,28 @@ test('T-A6 状态行（v4）：会话开始状态行注入整套退场 —— �
         const systemTexts = (Array.isArray(decision?.messages) ? decision.messages : [])
             .filter((m) => m?.source?.kind === 'system')
             .map((m) => (Array.isArray(m?.content) ? m.content.map((part) => String(part?.text ?? '')).join('') : String(m?.content ?? '')));
-        assert.deepEqual(systemTexts, [], '★★ v4：旧会话开始状态行（无论是否含方案版本）都不再注入');
-        assert.equal(JSON.stringify(decision?.messages ?? []).includes('目标：'), false, '旧状态行文案不得出现');
+        // ★★ 2026-12-26（B+C / t19 更新旧口径）：旧「会话开始状态行（含方案版本）」注入确实已退场；
+        //   第一轮 pre-step 现在合法注入的是 B 的极短进度行（契约 §5.2：未勾 N 项 + 下一项 + 看证据提示）。
+        //   这里**不放宽成「任意系统文本都行」**：必须恰好是那一条进度行（逐字钉住 + 抬头 + ≤120 码点），
+        //   并保留旧状态行 / 旧方案提示字样一律不得回流的反证。
+        assert.deepEqual(
+            systemTexts,
+            ['【目标进度】未勾 1 项｜下一项：m1/a1 面板收成两列｜goal_milestone(action:"list") 看证据'],
+            '★★ 带 plan 的旧 declare 不再产生旧会话开始状态行；系统注入只能是合法的 B 极短进度行（逐字）',
+        );
+        assert.ok(systemTexts[0].startsWith('【目标进度】'), '★ 只允许新 B 进度行抬头（旧状态行抬头不得回来）');
+        assert.ok(Array.from(systemTexts[0]).length <= 120, `★ B 进度行必须 ≤120 码点（实际 ${Array.from(systemTexts[0]).length}）`);
+        const decisionJson = JSON.stringify(decision?.messages ?? []);
+        assert.equal(decisionJson.includes('目标：'), false, '旧状态行文案不得出现');
+        for (const gone of ['方案 v', '方案版本', '执行方案', '执行文档', 'plan-hint', 'plan-drift', 'buildSessionStatusLine']) {
+            assert.equal(decisionJson.includes(gone), false, `★ 旧状态行 / 旧方案提示字样不得回流：${gone}`);
+        }
+        // 反证：旧统一注入通道若复活会在进度行之外多出系统消息（或被旧抬头顶替）⇒ 上面逐字 deepEqual 会红。
+        assert.equal(
+            systemTexts.some((text) => text.includes('目标：') || text.includes('方案版本')),
+            false,
+            '★ 系统消息里不许夹带旧状态行 / 方案版本',
+        );
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
