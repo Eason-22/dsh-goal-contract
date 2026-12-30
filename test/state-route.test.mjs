@@ -72,7 +72,7 @@ import { createNativeGoalSync } from '../src/tools.js';
 // ★ 会话判定（isKnownSession）的接线用例要用**真实挂载**跑一遍（见文件末尾那一节）：
 //   路由是 index.js 注册的，判定逻辑也在 index.js 里 —— 只测 createStateRouteHandler
 //   注入的那个替身，测不到「宿主会话表 + 账本」这条真正的判定链。
-import { apply, readCriticOverride, readModelCatalogFrom, writeCriticOverride, SERVICE_NAME } from '../src/index.js';
+import { apply, readPendingEntriesForSession, readCriticOverride, readModelCatalogFrom, writeCriticOverride, SERVICE_NAME } from '../src/index.js';
 // ★★ t4：面板那个渲染函数（载荷里的条目要能被它认出来）+ 确定性分类器（写回之后不再被判越界）。
 import { formatApprovalCard, APPROVAL_CHOICE_ALLOW as CLIENT_APPROVAL_CHOICE_ALLOW } from '../src/client.js';
 import { classifyToolCall, classifyToolCallDetail, normalizeInjectionAudit } from '../src/rules.js';
@@ -2701,6 +2701,75 @@ test('★★ 待答问题：registerStateRoute **真的**把回调转发下去�
     const parsed = JSON.parse(res.body);
     assert.equal(parsed.pendingCount, 1, '★ 载荷里有待答条数');
     assert.equal(parsed.pending[0].callId, 'call-1');
+});
+
+test('★★ P6 待答问题：重启后 agents.get 返回 null（旧会话未加载）⇒ 冷读持久化事件，路由 pendingCount 仍为 1', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const persistedEvents = [
+        { type: 'session/end-seed', seq: 0, time: 1, data: {} },
+        {
+            type: 'tool/call',
+            seq: 1,
+            time: 1000,
+            data: {
+                name: 'goal_ask',
+                callId: 'call-cold-route',
+                arguments: JSON.stringify({
+                    questions: [{ id: 'q1', question: '重启后界面还看得到这题吗？', header: 'P6' }],
+                }),
+            },
+        },
+        { type: 'session/end-seed', seq: 2, time: 1001, data: {} },
+    ];
+    const handler = createStateRouteHandler({
+        ledger,
+        isKnownSession: () => true,
+        logger: { warn() {}, debug() {}, info() {}, error() {} },
+        listPendingQuestions: (sessionId) => readPendingEntriesForSession(sessionId, null, {
+            handle: null,
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            loadEvents: async () => persistedEvents,
+            logger: { warn() {}, debug() {}, info() {}, error() {} },
+            stateDir: '',
+        }),
+    });
+    let body = '';
+    const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
+    assert.equal(res.statusCode, 200);
+    const parsed = JSON.parse(body);
+    assert.equal(parsed.pendingCount, 1, '★★ 重启后旧会话未加载，pendingCount 不许变成 0');
+    assert.equal(parsed.pending.length, 1);
+    assert.equal(parsed.pending[0].callId, 'call-cold-route');
+    assert.equal(parsed.pending[0].status, 'pending', '★★ 仍是挂起状态（不因重启/时间清掉）');
+    assert.equal(parsed.pending[0].title, '重启后界面还看得到这题吗？');
+    assert.deepEqual(parsed.pending[0].questions, [{ id: 'q1', question: '重启后界面还看得到这题吗？', header: 'P6' }]);
+});
+
+test('★ P6 待答问题：冷读抛错 / 损坏 ⇒ 路由仍 200，pendingCount=0 / pending=[]（fail-open）', async () => {
+    const ledger = createLedger(memoryLedgerPort());
+    const handler = createStateRouteHandler({
+        ledger,
+        isKnownSession: () => true,
+        logger: { warn() {}, debug() {}, info() {}, error() {} },
+        listPendingQuestions: (sessionId) => readPendingEntriesForSession(sessionId, null, {
+            handle: null,
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            loadEvents: async () => { throw new Error('persisted store broken'); },
+            logger: { warn() {}, debug() {}, info() {}, error() {} },
+            stateDir: '',
+        }),
+    });
+    let body = '';
+    const res = { statusCode: 0, end(payload) { body = payload; return this; } };
+    await handler({ method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=s1', headers: {} }, res);
+    assert.equal(res.statusCode, 200);
+    const parsed = JSON.parse(body);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.pendingCount, 0);
+    assert.deepEqual(parsed.pending, []);
 });
 
 // ═══════════════════════════════════════════════════════════════════════════

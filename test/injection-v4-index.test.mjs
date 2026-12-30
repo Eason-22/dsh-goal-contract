@@ -515,7 +515,8 @@ test('index.js live code retired old injection/stop/stuck/write-lock paths; reta
     ]) {
         assert.equal(INDEX_SRC.includes(kept), true, `index must still contain ${kept}`);
     }
-    // idle: only reminder path; no stop/disarm inside runSentinelTurnEnd
+    // idle: runSentinelTurnEnd only judges & returns wait signals; disarm lives in the turn-stopping
+    // settle step (settleNativeGoalWaitPause) so it never runs mid-turn/pre-step.
     const sentinelStart = INDEX_SRC.indexOf('const runSentinelTurnEnd =');
     const sentinelEnd = INDEX_SRC.indexOf('const service = createGoalContractService', sentinelStart);
     assert.ok(sentinelStart > 0 && sentinelEnd > sentinelStart);
@@ -523,6 +524,9 @@ test('index.js live code retired old injection/stop/stuck/write-lock paths; reta
     assert.equal(sentinelBlock.includes('disarmNativeGoal'), false);
     assert.equal(sentinelBlock.includes('handleSentinelIdleStop'), false);
     assert.equal(sentinelBlock.includes('idleReminder'), true);
+    assert.equal(INDEX_SRC.includes('settleNativeGoalWaitPause'), true, '回合收尾走停等判定（纯等待用户时暂停原生目标）');
+    assert.equal(INDEX_SRC.includes('pauseNativeGoalForUserWait'), true, '停等动作走统一暂停函数');
+    assert.equal(INDEX_SRC.includes('resumeNativeGoalAfterUserReply'), true, '用户回话后恢复原生目标自动续跑');
     // text repeat old side-path gone
     assert.equal(clean.includes('interruptOnTextRepeat'), false);
     assert.equal(clean.includes('detectAssistantTextRepeat'), false);

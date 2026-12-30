@@ -28,6 +28,7 @@ import {
     GOAL_QUESTION_REPLY_KIND,
     createGoalContractProjectionDefinition,
     goalContractStateFingerprint,
+    pendingEntriesFromSessionEvents,
 } from '../src/projection.js';
 
 /** 一份投影定义（纯函数产物，不碰宿主）。 */
@@ -443,4 +444,53 @@ test('★ 摘要：**没有任何时间字段**（派生时间一律不许进摘
         ['callId', 'questions', 'status', 'title'],
         '★ 摘要只有四个键',
     );
+});
+
+// ── ⑩ P6：从持久化会话事件重放待答问题（重启后会话未加载时的冷读） ──────────
+
+test('★ P6 pending：持久化事件重放（含 session/end-seed、旧时间戳）⇒ 仍算出那条 pending，不因重启/时间消失', () => {
+    const questions = [{ id: 'q1', question: '重启后还挂着的那一件？', header: 'P6' }];
+    const events = [
+        { type: 'session/end-seed', seq: 0, time: 1, data: { seeded: true } },
+        { ...askEvent('call-old', questions), seq: 1, time: 1000 },
+        { type: 'tool/result', seq: 2, time: 1001, data: { message: { toolCallId: 'call-old', content: [{ type: 'text', text: '{"status":"pending","callId":"call-old"}' }] } } },
+        { type: 'session/end-seed', seq: 3, time: 1003, data: {} },
+    ];
+    const pending = pendingEntriesFromSessionEvents(events, 's1');
+    assert.strictEqual(pending.length, 1, '★ 重放后仍有一条待答问题（重启不清、时间不过期）');
+    assert.strictEqual(pending[0].callId, 'call-old');
+    assert.strictEqual(pending[0].status, 'pending');
+    assert.deepEqual(pending[0].questions, questions, '★ 题目原样');
+});
+
+test('★ P6 pending：持久化事件里 answered / voided 结算后才不再是 pending', () => {
+    const questions = [{ id: 'q1', question: '结算前挂着吗？' }];
+    const answered = pendingEntriesFromSessionEvents([
+        { ...askEvent('call-a', questions), time: 1 },
+        { ...replyEvent('call-a', '先做 A'), time: 2 },
+    ], 's1');
+    assert.strictEqual(answered.length, 1);
+    assert.strictEqual(answered[0].status, 'answered', '★ 用户答复 ⇒ answered');
+    assert.strictEqual(answered[0].answer, '先做 A');
+    const voided = pendingEntriesFromSessionEvents([
+        { ...askEvent('call-v', questions), time: 1 },
+        {
+            type: 'tool/call',
+            time: 2,
+            data: { name: GOAL_ASK_TOOL_NAME, callId: 'call-void', arguments: JSON.stringify({ action: 'void', voidCallIds: ['call-v'] }) },
+        },
+    ], 's1');
+    assert.strictEqual(voided.length, 1);
+    assert.strictEqual(voided[0].status, 'voided', '★ 模型显式作废 ⇒ voided');
+    assert.strictEqual(voided.filter((one) => one.status === 'pending').length, 0, '★ 没有还挂着的');
+});
+
+test('★ P6 pending：事件读不到 / 形状不对 / 坏参数 ⇒ 空数组（fail-open，绝不抛）', () => {
+    assert.deepEqual(pendingEntriesFromSessionEvents(null, 's1'), []);
+    assert.deepEqual(pendingEntriesFromSessionEvents(undefined, 's1'), []);
+    assert.deepEqual(pendingEntriesFromSessionEvents('不是事件数组', 's1'), []);
+    assert.deepEqual(pendingEntriesFromSessionEvents([null, 42, 'x', { type: 'tool/call', data: null }], 's1'), []);
+    assert.deepEqual(pendingEntriesFromSessionEvents([
+        { type: 'tool/call', data: { name: GOAL_ASK_TOOL_NAME, callId: 'call-bad', arguments: '这不是 JSON' } },
+    ], 's1'), [], '★ 参数解析不出来 ⇒ 不记坏数据');
 });

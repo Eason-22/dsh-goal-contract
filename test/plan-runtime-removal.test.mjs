@@ -178,7 +178,7 @@ test('T-A5 turn-stopping：带 LLM 上下文时 llm.stream 调用 0 次；不写
     }
 });
 
-test('T-A6 状态行（v4 → B+C）：旧会话开始状态行/方案提示不再注入，只剩合法的新 B 进度行（≤120 码点）', async () => {
+test('T-A6 状态行（v4 → 2026-12-29 改造）：旧会话开始状态行/方案提示不再注入，极短进度行也已退场（第一轮零系统注入）', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-plan-runtime-status-'));
     const handlers = new Map();
     const ctx = {
@@ -206,17 +206,14 @@ test('T-A6 状态行（v4 → B+C）：旧会话开始状态行/方案提示不�
         const systemTexts = (Array.isArray(decision?.messages) ? decision.messages : [])
             .filter((m) => m?.source?.kind === 'system')
             .map((m) => (Array.isArray(m?.content) ? m.content.map((part) => String(part?.text ?? '')).join('') : String(m?.content ?? '')));
-        // ★★ 2026-12-26（B+C / t19 更新旧口径）：旧「会话开始状态行（含方案版本）」注入确实已退场；
-        //   第一轮 pre-step 现在合法注入的是 B 的极短进度行（契约 §5.2：未勾 N 项 + 下一项 + 看证据提示）。
-        //   这里**不放宽成「任意系统文本都行」**：必须恰好是那一条进度行（逐字钉住 + 抬头 + ≤120 码点），
-        //   并保留旧状态行 / 旧方案提示字样一律不得回流的反证。
+        // ★★ 2026-12-29 改造：旧「会话开始状态行（含方案版本）」与极短进度行都已退场；
+        //   目标仍在推进（有未勾项、刚具备资格未满 24 步且 3 轮）⇒ 第一轮 pre-step 没有任何系统注入。
         assert.deepEqual(
             systemTexts,
-            ['【目标进度】未勾 1 项｜下一项：m1/a1 面板收成两列｜goal_milestone(action:"list") 看证据'],
-            '★★ 带 plan 的旧 declare 不再产生旧会话开始状态行；系统注入只能是合法的 B 极短进度行（逐字）',
+            [],
+            '★★ 带 plan 的旧 declare 不再产生旧会话开始状态行；极短进度行也已退场',
         );
-        assert.ok(systemTexts[0].startsWith('【目标进度】'), '★ 只允许新 B 进度行抬头（旧状态行抬头不得回来）');
-        assert.ok(Array.from(systemTexts[0]).length <= 120, `★ B 进度行必须 ≤120 码点（实际 ${Array.from(systemTexts[0]).length}）`);
+        assert.equal(JSON.stringify(decision?.messages ?? []).includes('【目标进度】'), false, '★ 旧进度行不再注入');
         const decisionJson = JSON.stringify(decision?.messages ?? []);
         assert.equal(decisionJson.includes('目标：'), false, '旧状态行文案不得出现');
         for (const gone of ['方案 v', '方案版本', '执行方案', '执行文档', 'plan-hint', 'plan-drift', 'buildSessionStatusLine']) {

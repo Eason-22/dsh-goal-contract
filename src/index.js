@@ -83,24 +83,22 @@ import {
     normalizeNote,
     noteFingerprint,
 } from './notes.js';
-// ★★ 2026-12-17：里程碑更新提醒（纯逻辑在 milestone-reminder.js；这里只做接线）。
-// ★★ 2026-12-26（B+C）：旧完成句触发在运行层退场（旧纯函数只留导出兼容）；
-//   pre-step 改为 planner/commit 驱动：任务事件就绪提醒 / 陈旧兜底 / 极短进度行。
+// ★★ 2026-12-17：里程碑提醒（纯逻辑在 milestone-reminder.js；这里只做接线）。
+// ★★ 2026-12-29 改造：就绪提醒与进度行退场；pre-step 只保留陈旧兜底 + 目标收尾确认提醒 + 一次性未过提醒。
 import {
     MILESTONE_FAILED_REMINDER_TEXT,
     MILESTONE_REMINDER_CLASS,
     MILESTONE_REMINDER_STATE_FILE,
-    collectPendingMilestoneItems,
     commitMilestoneReminderAction,
+    isClosureReminderEligible,
     isMilestoneReminderEligible,
     normalizeMilestoneReminderState,
     planMilestoneReminderStep,
 } from './milestone-reminder.js';
 // ★★ 2026-12-26（B+C）：任务联动「已达标·待确认」（只读纯模块；index 只做回调和有界/缓存包装）。
+//   2026-12-29 起只保留面板 / goal_milestone(list) 的只读数据与陈旧兜底里的已就绪标注，不再单独注入就绪提醒。
 import {
-    TASK_READINESS_NOTICE_MAX_ITEMS,
     TASK_READINESS_STATE_DIR,
-    buildTaskReadinessNotice,
     computeTaskReadiness,
     emptyTaskReadiness,
     readCaptainTeam,
@@ -199,9 +197,9 @@ import {
     resolveNativeGoalEnabled,
     resolveMaxGoalRounds,
 } from './tools.js';
-// ★★★ t34/t35 + v4：老判定（legacy）已下架 ⇒ `src/idle-guard.js` 现在只剩 `disarmNativeGoal`
-//   一个导出（「等你拍板」时暂停原生目标用；v4 起空转只提醒、不再暂停目标，也不再注入暂停提示）。
-//   ★ `takeIdleNotice` / `IDLE_STOP_MESSAGE` 已随 v4 删除；空转判定在 `src/detect-runtime.js`（`src/idle-v2.js`）。
+// ★★★ t34/t35 + v4/P1-P2：老判定（legacy）已下架 ⇒ `src/idle-guard.js` 现在只剩 `disarmNativeGoal`
+//   一个导出：空转/纯等待用户（待答问题已挂起、goal-ask-followup 命中、等你拍板）时真正暂停原生目标自动续跑。
+//   ★ `takeIdleNotice` / `IDLE_STOP_MESSAGE` 仍已删除；空转判定在 `src/detect-runtime.js`（`src/idle-v2.js`）。
 import { disarmNativeGoal } from './idle-guard.js';
 import {
     ROUND_CONTROL_SOFT_CLASS,
@@ -322,7 +320,7 @@ import {
     //   这两个导入**从来没用过** ⇒ 删掉死导入（projection.js 那两份常量本身留着）。
     // ★★★ T43 陪伴逻辑：待答问题的「结算」判定 + 文案（纯函数全在 projection.js）。
     //   ★★ 2026-12-06：「什么算已答 / 什么算作废」**只有这一份** —— index.js 不另判一遍。
-    settlePendingQuestion,
+    settlePendingQuestion, pendingEntriesFromSessionEvents,
     PENDING_JUDGE_SYSTEM_PROMPT,
     PENDING_STATUS_ANSWERED,
     PENDING_STATUS_VOIDED,
@@ -1267,30 +1265,24 @@ export function appendPendingSettleEvent(ctx, sessionId, callId, status, answer,
 }
 
 /**
- * 读一个会话的**待答问题清单**（投影状态里的 `pending`），并把「待答结算」合并进去。
- *
- * ★ 这就是插件内部那个 `readPendingEntries` 的**本体** —— 提到模块级是为了
- *   它**能单测**（宿主投影句柄、agents 服务、插件状态目录都从参数进）；
- *   插件里那个同名闭包函数只是它的**接线层**。
- *
- * ★ 投影句柄的 `stateOf` 收的是**会话对象**，不是会话 id ——
- *   所以这里顺手把会话对象也取出来（agents 服务里 `agent.session`）。
- * ★ 读不到（没有投影句柄 / 会话已经不在了 / 状态读失败）→ 给空数组
- *   （**降级，绝不抛**：这条链在回合收尾时跑，抛出去会连累整个回合）。
+ * 读一个会话的**待答问题清单**（同步 live 路径）：session → sessions 服务 → agents 服务取会话对象，
+ * 读投影状态 `pending` 并合并待答结算。返回 `{entries, live}`；live=false 时异步包装据此走持久化重放。
+ * 读不到 / 状态读失败 → 空清单 + live:false（降级，绝不抛）。
  *
  * @param {string} sessionId 会话 id。
- * @param {any} [session] 已知的会话对象（有就省一次查表）。
- * @param {{handle?: any, resolveAgents?: (() => any)|null, logger?: any, stateDir?: string}} [options]
- * @returns {Array<{callId: string, status: string, questions: any[]}>} 待答清单。
+ * @param {any} [session] 已知的会话对象。
+ * @param {{handle?: any, resolveAgents?: (() => any)|null, resolveSession?: ((id: string) => any)|null, logger?: any, stateDir?: string}} [options]
+ * @returns {{entries: Array<{callId: string, status: string, questions: any[]}>, live: boolean}}
  */
-export function readPendingEntriesFrom(sessionId, session = null, {
+function readPendingEntriesLiveDetailed(sessionId, session = null, {
     handle = null,
     resolveAgents = null,
+    resolveSession = null,
     logger = console,
     stateDir = '',
 } = {}) {
     const id = typeof sessionId === 'string' ? sessionId.trim() : '';
-    if (id === '') return [];
+    if (id === '') return { entries: [], live: false };
     // ★★ t29 诊断探针：**同一个 sessionId 只打一次**（限频，防刷屏）。
     //   这一段只读、只打，不参与任何控制流；探针自己炸了也不影响功能。
     const probe = projProbeBeginRead(id);
@@ -1301,7 +1293,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
             probe.outcome = 'no-handle';
         }
         projProbeEndRead(probe);
-        return [];
+        return { entries: [], live: false };
     }
     // ★ 观察性读取（**不参与控制流**）：把 agents 这条链的真实形状打出来。
     //   只在「这个会话第一次被读」时做一次 —— 多一次查表，**不改任何返回值**。
@@ -1334,10 +1326,15 @@ export function readPendingEntriesFrom(sessionId, session = null, {
     }
     let target = session;
     try {
+        if (!target && typeof resolveSession === 'function') {
+            try { target = resolveSession(id) ?? null; } catch (error) {
+     // degrade: sessions 服务取不到 ⇒ 继续退回 agents 服务（降级，绝不抛）
+                logger?.debug?.('[' + name + '] 从 sessions 服务取会话 ' + id + ' 失败（退回 agents）: ' + (error?.message ?? error));
+            }
+        }
         if (!target) {
             const agents = typeof resolveAgents === 'function' ? resolveAgents() : null;
-            const agent = agents && typeof agents.get === 'function' ? agents.get(id) : null;
-            target = agent?.session ?? null;
+            target = (agents && typeof agents.get === 'function' ? agents.get(id) : null)?.session ?? null;
         }
     } catch (error) {
      // degrade: 读不到 ⇒ 这一格退成空数组（降级）
@@ -1347,7 +1344,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
             probe.targetLookupError = String(error?.message ?? error);
         }
         projProbeEndRead(probe);
-        return [];
+        return { entries: [], live: false };
     }
     if (probe) {
         probe.targetIsNull = target === null || target === undefined;
@@ -1363,7 +1360,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
     if (!target) {
         if (probe) probe.outcome = 'no-target';
         projProbeEndRead(probe);
-        return [];
+        return { entries: [], live: false };
     }
     try {
         const state = handle.stateOf(target);
@@ -1393,7 +1390,7 @@ export function readPendingEntriesFrom(sessionId, session = null, {
         projProbeEndRead(probe);
         // ★★ 2026-12-06：把「待答结算」合并进来 —— 结算不再走会话事件
         //   （那条路会把会话写坏），改成读插件状态目录里的 pending-settle.json。
-        return mergePendingSettles(list, id, stateDir, { logger });
+        return { entries: mergePendingSettles(list, id, stateDir, { logger }), live: true };
     } catch (error) {
      // degrade: 读不到 ⇒ 这一格退成空数组（降级）
         logger?.debug?.('[' + name + '] 读待答问题清单失败（按空处理）: ' + (error?.message ?? error));
@@ -1404,9 +1401,10 @@ export function readPendingEntriesFrom(sessionId, session = null, {
             probe.stateOfErrorName = String(error?.name ?? '');
         }
         projProbeEndRead(probe);
-        return [];
+        return { entries: [], live: false };
     }
 }
+
 /**
  * ★★★ t133：造「上一张卡已作废」的提示（**纯函数**：不碰宿主）。
  *
@@ -1496,7 +1494,7 @@ export async function handlePendingCompanion({
     if (!record) return { decision, reason: 'no-session' };
     let pending = [];
     try {
-        pending = readPending();
+        pending = await readPending();
     } catch {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         pending = [];
@@ -2112,7 +2110,7 @@ export const name = 'dsh-goal-contract';
 export const SERVICE_NAME = 'goalContract';
 
 /** 版本号。必须与 package.json 的 version 一致（测试会核对这两处不漂）。 */
-export const PLUGIN_VERSION = '0.5.8';
+export const PLUGIN_VERSION = '0.5.9';
 
 // ── 配置声明（挂进 DSH 设置页） ─────────────────────────────────────────────
 //
@@ -5066,15 +5064,15 @@ export async function captureNote({ notes, ledger = null, sessionId, text, cue, 
 }
 
 /**
- * 四种强制打断的**中文原因**（通知主代理时用）。
+ * 会真正触发子代理打断的**中文原因**（通知主代理时用）。
  *
- * ★ 键就是各自的 check id —— 空转那条（`idle-interrupted`）是 task-175 新加的第四种。
+ * ★ 键就是各自的 check id —— 现在只剩**文本重复硬截断**这一条路
+ *   （`text-repeat-interrupted`）。工具连续失败 / 原地打转 / 空转只提醒、不停轮，
+ *   不再产生子代理打断通知，旧原因枚举已清理。
+ *   （仍然是「认形状不认名字」：键是 check id，不是某个生态的工具名。）
  */
 export const SUBAGENT_INTERRUPT_REASONS = Object.freeze({
-    'tool-fail-interrupted': '工具连续失败',
-    'loop-interrupted': '原地打转',
     'text-repeat-interrupted': '输出重复',
-    'idle-interrupted': '空转',
 });
 
 /**
@@ -5993,8 +5991,8 @@ export function apply(ctx, config = {}) {
   // ── ★★ 2026-12-17：里程碑更新提醒的运行态（2026-12-26 B+C：旧内存命中已删除，改状态 v3 planner/commit）──
   //   ★ 全部放在 apply 的闭包里（不跨实例共享，避免测试 / 多次挂载串状态）：
   //     · milestoneFinalReply：会话 → 最新一步的用户可见回复正文（{turn, step, texts}；只给「待用户决定提醒」用）；
-  //     · milestoneReminderState：状态文件的内存副本（v3：stepSeq / 上次实际注入 / 未过提醒 / 未过水位 /
-  //       就绪 pending+notified / 进度指纹 / 陈旧计时；旧 v1/v2 读入即归一化）。
+  //     · milestoneReminderState：状态文件的内存副本（v4：stepSeq / 上次实际注入 / 未过提醒 / 未过水位 /
+  //       未勾签名与步轮计时 / 陈旧尝试 / 收尾确认事件与尝试；旧 v1/v2/v3 读入即归一化，旧就绪/进度字段丢弃）。
   //     · milestonePendingHits（旧冷却命中内存箱）已随旧完成句路径一并删除。
   const milestoneFinalReply = new Map();
   let milestoneReminderState = null;
@@ -6012,15 +6010,15 @@ export function apply(ctx, config = {}) {
               lastInjectedAt: 0,
               pendingFailedReminder: false,
               acceptanceFailedWatermark: -1,
-              // v3 新字段（与 normalizeMilestoneReminderState 的默认值一致）
-              lastProgressFingerprint: '',
-              lastProgressTurn: 0,
-              lastProgressAt: 0,
+              // v4 新字段（与 normalizeMilestoneReminderState 的默认值一致）
               lastPendingSignature: '',
               lastPendingChangeStep: 0,
+              lastPendingChangeTurn: 0,
               lastStaleAttemptStep: 0,
-              readyPending: [],
-              readyNotified: [],
+              lastStaleAttemptTurn: 0,
+              closureEpisodeActive: false,
+              lastClosureAttemptStep: 0,
+              lastClosureAttemptTurn: 0,
           };
           Object.defineProperty(sessions, sessionId, {
               value: entry,
@@ -6746,7 +6744,7 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     const runSentinelTurnEnd = async (payload, sessionId) => {
       try {
         const runtime = getSentinelRuntime();
-        if (runtime === null) return;
+        if (runtime === null) return null;
         // ① 先把运行层要同步读的两样东西备好（账本增量 / 里程碑）。
         //    ★ 两样都**有上限**：账本读慢 ⇒ 这一轮用上一轮的缓存判定，审计照写。
         const key = String(sessionId ?? '');
@@ -6765,7 +6763,7 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
         // ② 待答清单（**不注入也没关系**：运行层会按「反问即挂起」降级处理）。
         let pendingQuestions = null;
         try {
-          pendingQuestions = pendingQuestionsForJudge(sessionId);
+          pendingQuestions = await pendingQuestionsForJudge(sessionId);
         } catch {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
           pendingQuestions = null;
@@ -6784,17 +6782,25 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
           //   没有 / 读不到（null 归成 0）⇒ 不等待，当轮立即可判空转。
           runningSubagents,
         });
-        if (!decision || typeof decision !== 'object') return;
+        if (!decision || typeof decision !== 'object') return null;
         // v4: only the first idle of a continuous idle segment produces idleReminder.
-        // v4: unhandled-message and idle stop/escalate are retired; never disarm or write red alerts here.
+        // 空转本身只提醒、不写红条；要不要暂停原生目标由回合收尾的停等判定按「是否只剩等用户」决定。
         const idleReminder = String(decision.idleReminder ?? '').trim();
         if (idleReminder !== '' && stuckState?.soft?.idle?.enabled !== false) {
           pendingIdleSoft.set(sessionId, true);
           logger.info?.(`[${name}] 新检测器空转提醒待注入（下一个模型步）`);
         }
+        // ★★ P1/P2：把本回合读到的「待答问题 / 运行中子代理 / 判定」交给回合收尾的停等判定
+        //   （disarm 只挡下一轮自动续跑；当前回合已经结束）。
+        return {
+          decision,
+          pendingQuestions: Array.isArray(pendingQuestions) ? pendingQuestions : [],
+          runningSubagents,
+        };
       } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
         logger.debug?.(`[${name}] 新检测器回合收尾失败（fail-open，不影响这一轮）: ${error?.message ?? error}`);
+        return null;
       }
     };
 
@@ -7846,20 +7852,27 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
     //   消息必须带**非空 id**（缺 id 会让整条会话被判 corrupt）。
 
     /**
-     * 读这个会话的**待答问题清单**（**接线层**：把投影句柄 / agents 服务 / 状态目录接上）。
+     * 读这个会话的**待答问题清单**（**接线层**：把投影句柄 / sessions+agents 服务 / 状态目录 / 持久化事件读间接上）。
      *
-     * ★ 本体在模块级（`readPendingEntriesFrom`）—— 提到外面是为了**能单测**
-     *   （宿主句柄、agents 服务、插件状态目录都从参数进）。
+     * ★ 本体在模块级（`readPendingEntriesForSession`）—— 提到外面是为了**能单测**
+     *   （宿主句柄、sessions/agents 服务、持久化事件读取、插件状态目录都从参数进）。
+     * ★ P6：会话对象暂时取不到（重启后旧会话还没加载，agents.get 返回 null）时，
+     *   用同一份投影定义重放持久化会话事件（readSessionEvents 四级级联），挂起的问题不会读成空清单。
      * ★ 结算的合并也在本体里做（读插件状态目录里的 `pending-settle.json`）——
      *   结算不再走会话事件（那条路会把会话写坏）。
      *
      * @param {string} sessionId 会话 id。
      * @param {any} [session] 已知的会话对象（有就省一次查表）。
-     * @returns {Array<{callId: string, status: string, questions: any[]}>} 待答清单。
+     * @returns {Promise<Array<{callId: string, status: string, questions: any[]}>>} 待答清单。
      */
-    const readPendingEntries = (sessionId, session = null) => readPendingEntriesFrom(sessionId, session, {
+    const readPendingEntries = (sessionId, session = null) => readPendingEntriesForSession(sessionId, session, {
         handle: goalContractProjectionHandle,
         resolveAgents: resolveAgentsService,
+        resolveSession: (targetSessionId) => resolveGoalContractSessionHandle(ctx, targetSessionId),
+        loadEvents: async (targetSessionId) => {
+            const result = await readSessionEvents(targetSessionId, { ctx });
+            return result?.ok === true && Array.isArray(result.events) ? result.events : [];
+        },
         logger,
         stateDir: diagnosticDir,
     });
@@ -7872,10 +7885,10 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
      *
      * @param {string} sessionId 会话 id。
      * @param {any} [session] 已知的会话对象。
-     * @returns {Array<{id: string, status: string, question: string}>}
+     * @returns {Promise<Array<{id: string, status: string, question: string}>>}
      */
-    const pendingQuestionsForJudge = (sessionId, session = null) => {
-        const list = readPendingEntries(sessionId, session);
+    const pendingQuestionsForJudge = async (sessionId, session = null) => {
+        const list = await readPendingEntries(sessionId, session);
         const out = [];
         for (const one of list) {
             if (!one || typeof one !== 'object') continue;
@@ -7933,7 +7946,7 @@ const SENTINEL_SUBAGENT_READ_TIMEOUT_MS = 3000;
             return { ok: false, error: ANSWER_ERROR_NO_SESSION, status: 400 };
         }
         // ② 那条提问还在不在待答清单里（**判定在 deliverAnswer 里**，这里只把清单读出来）。
-        const entries = readPendingEntries(id, agent?.session ?? null);
+        const entries = await readPendingEntries(id, agent?.session ?? null);
         // ③ 造消息 → steer（**只走这一条路**，不再走引导文案注入）。
         //   ★ 真正的发送逻辑在 answer-steer.js 的 deliverAnswer 里（可单测、绝不抛）。
         const delivered = await deliverAnswer({
@@ -8953,6 +8966,255 @@ const actionLandedAt = new Map();
         //   现在提到模块级并 export：测试可以直接 `.clear()` 精确模拟一次 DSH 重启。
         //   key 是 sessionId，多个 apply() 实例共用一张表，语义不变。
     const userSpokeAt = USER_SPOKE_AT;
+
+    // ── ★★ P1/P2（停等机制）：空转/纯等待用户时暂停原生目标自动续跑，用户回话后恢复 ──
+    //
+    // ★ 触发（都在回合收尾；当前回合已经跑完 ⇒ disarm 只挡下一轮自动续跑，不截断当前回合）：
+    //   ① goal_ask 已挂起（存在待答问题）**且本轮空转命中或无进展**；
+    //   ② goal-ask-followup 本轮到期并已注入提醒；
+    //   ③ 「等你拍板」（waitingHumanOf）—— 原有分支，走同一个暂停函数并记下「本插件暂停过」。
+    //   ★ 以上三条都要求**没有运行中的子代理**（统一从 readRunningSubagentsForSentinel 读真实数量；
+    //     有子代理在跑 ⇒ 还有别的活，不停）。
+    //   ★ 只有「待答问题已挂起」但本轮仍在推进（未空转、非无进展）⇒ 不暂停，保持 goal_ask 非阻塞语义
+    //     （不误停还有别的活可做的会话）；纯空转、没有任何等你信号 ⇒ 只提醒不暂停（留给模型换思路）。
+    // ★ 恢复：下一轮 pre-step 检测到真人回话 / 卡片答复（USER_SPOKE_AT 晚于暂停时刻）时，
+    //   只对「本插件暂停过、仍是 active+disarmed」的原生目标调用 goals.resume；
+    //   恢复当轮不再立刻二次暂停（给这一轮把活干完的机会）。
+    // ★ 跨重启：宿主 goals 的 activation 是进程内状态（每次 agent/created 宿主要么按持久化 phase 重新
+    //   disarm，要么保持 active+disarmed），durable phase 仍是 active；所以「本插件暂停过」的标记
+    //   落盘到 <stateDir>/goal-pause.json，重启后用户回话仍能走同一恢复路径（只恢复 active+disarmed）。
+    const goalPausedByPlugin = new Map();
+    const skipGoalPauseOnce = new Set();
+    const pendingGoalFollowupPause = new Set();
+    const goalPauseStateFile = path.join(diagnosticDir, 'goal-pause.json');
+    let goalPauseMarkersLoaded = false;
+    const loadGoalPauseMarkers = () => {
+        if (goalPauseMarkersLoaded) return;
+        goalPauseMarkersLoaded = true;
+        try {
+            if (!fs.existsSync(goalPauseStateFile)) return;
+            const raw = JSON.parse(fs.readFileSync(goalPauseStateFile, 'utf8'));
+            const sessions = raw && typeof raw === 'object' && raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)
+                ? raw.sessions
+                : {};
+            for (const sid of Object.keys(sessions)) {
+                if (sid === '' || sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
+                const marker = sessions[sid];
+                if (!marker || typeof marker !== 'object' || Array.isArray(marker)) continue;
+                const at = Number(marker.at);
+                if (!Number.isFinite(at) || at <= 0) continue;
+                if (!goalPausedByPlugin.has(sid)) {
+                    goalPausedByPlugin.set(sid, { reason: String(marker.reason ?? 'waiting-user'), at });
+                }
+            }
+        } catch (error) {
+            // degrade: 读不到/损坏 ⇒ 按没有落盘标记继续（不抛、不卡死）
+            logger?.debug?.(`[${name}] 停等标记读取失败（按无历史标记继续）: ${error?.message ?? error}`);
+        }
+    };
+    const persistGoalPauseMarkers = () => {
+        try {
+            const sessions = {};
+            for (const [sid, marker] of goalPausedByPlugin) {
+                if (sid === '' || sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
+                Object.defineProperty(sessions, sid, {
+                    value: { reason: String(marker?.reason ?? 'waiting-user'), at: Number(marker?.at) || 0 },
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                });
+            }
+            fs.mkdirSync(path.dirname(goalPauseStateFile), { recursive: true });
+            fs.writeFileSync(goalPauseStateFile, `${JSON.stringify({ version: 1, sessions }, null, 2)}\n`, 'utf8');
+        } catch (error) {
+            // degrade: 落盘失败只记 debug，不影响本轮停等/恢复
+            logger?.debug?.(`[${name}] 停等标记写入失败（不影响本轮）: ${error?.message ?? error}`);
+        }
+    };
+    const forgetPausedGoal = (sid) => {
+        if (goalPausedByPlugin.delete(sid)) persistGoalPauseMarkers();
+    };
+
+    /**
+     * 暂停原生目标（停等动作）—— 只在「只剩等用户」时调用；同一个等待段只 disarm 一次。
+     * 不 cancel、不写红条；失败只记 debug，绝不抛给调用方。
+     *
+     * @param {{sessionId?: string, agent?: any, reason?: string, pendingCount?: number, runningSubagents?: number|null}} [input]
+     * @returns {Promise<{disarmed: boolean, reason: string, alreadyPaused?: boolean, error?: string}>}
+     */
+    const pauseNativeGoalForUserWait = async ({
+        sessionId = '',
+        agent = null,
+        reason = '',
+        pendingCount = 0,
+        runningSubagents = null,
+    } = {}) => {
+        const sid = String(sessionId ?? '');
+        if (sid === '' || agent === null || agent === undefined) {
+            return { disarmed: false, reason: 'no-session' };
+        }
+        loadGoalPauseMarkers();
+        const why = String(reason ?? '').trim() || 'waiting-user';
+        const waitingByQuestion = Number(pendingCount) > 0;
+        if (why !== 'goal-ask-followup' && why !== 'waiting-human' && !waitingByQuestion) {
+            return { disarmed: false, reason: 'not-waiting-user' };
+        }
+        if (Number(runningSubagents) > 0) {
+            return { disarmed: false, reason: 'other-work-running' };
+        }
+        const goals = resolveGoals();
+        if (goalPausedByPlugin.has(sid)) {
+            let stillPaused = true;
+            try {
+                if (goals && typeof goals.get === 'function') {
+                    const view = goals.get(agent);
+                    // 用户已手动恢复 / 暂停 / 完成 / 清除过目标 ⇒ 旧的「本插件暂停过」标记作废。
+                    if (view && !(view.phase === 'active' && view.activation === 'disarmed')) {
+                        forgetPausedGoal(sid);
+                        stillPaused = false;
+                    }
+                }
+            } catch (error) {
+                // degrade: 读不到当前目标状态 ⇒ 保守按「仍在暂停中」处理，不重复 disarm
+                logger?.debug?.(`[${name}] 读原生目标状态失败（按仍暂停处理）: ${error?.message ?? error}`);
+            }
+            if (stillPaused) return { disarmed: false, reason: 'already-paused', alreadyPaused: true };
+        }
+        const paused = await disarmNativeGoal({ goals, agent, logger });
+        if (paused.disarmed === true) {
+            goalPausedByPlugin.set(sid, { reason: why, at: Date.now() });
+            persistGoalPauseMarkers();
+            logger.info?.(`[${name}] 等用户回复：已暂停原生目标自动续跑（${why}）`);
+        } else {
+            logger.debug?.(`[${name}] 等用户回复：暂停原生目标未生效（${paused.reason}）`);
+        }
+        try {
+            appendDiagnosticLine(
+                path.join(diagnosticDir, 'idle-audit.jsonl'),
+                JSON.stringify({
+                    at: new Date().toISOString(),
+                    sessionId: sid,
+                    idle: why === 'idle-waiting-user',
+                    why,
+                    pendingQuestions: Math.max(0, Number(pendingCount) || 0),
+                    runningSubagents: Math.max(0, Number(runningSubagents) || 0),
+                    disarmed: paused.disarmed === true,
+                    disarmReason: paused.disarmed ? '' : String(paused.reason ?? ''),
+                }),
+            );
+        } catch (error) {
+            // degrade: 审计写入失败不影响停等动作本身
+            logger?.debug?.('[等用户回复] 审计写入失败: ' + (error?.message ?? error));
+        }
+        return paused;
+    };
+
+    /**
+     * 用户回话 / 卡片答复 ⇒ 把本插件暂停过的原生目标恢复自动续跑（只恢复 active+disarmed）。
+     * 用户自己暂停/完成/清除过的目标不碰；宿主没有 get/resume 时退缩、不抛。
+     *
+     * @param {any} payload pre-step 负载（要带活着的 agent）。
+     * @param {string} sessionId 会话 id。
+     * @param {{humanTurn?: boolean}} [context]
+     * @returns {Promise<{resumed: boolean, reason: string, error?: string}>}
+     */
+    const resumeNativeGoalAfterUserReply = async (payload, sessionId, { humanTurn = false } = {}) => {
+        const sid = String(sessionId ?? '');
+        if (sid === '') return { resumed: false, reason: 'not-paused' };
+        loadGoalPauseMarkers();
+        if (!goalPausedByPlugin.has(sid)) return { resumed: false, reason: 'not-paused' };
+        const marker = goalPausedByPlugin.get(sid);
+        const spokeAt = Number(userSpokeAt.get(sid) ?? 0);
+        if (humanTurn !== true && !(marker.at > 0 && spokeAt > marker.at)) {
+            return { resumed: false, reason: 'no-user-reply' };
+        }
+        const agent = payload?.agent ?? null;
+        const goals = resolveGoals();
+        if (!agent || !goals || typeof goals.get !== 'function' || typeof goals.resume !== 'function') {
+            return { resumed: false, reason: 'resume-unavailable' };
+        }
+        let view = null;
+        try {
+            view = goals.get(agent);
+        } catch (error) {
+            // degrade: 读不到原生目标 ⇒ 本轮不恢复（不抛、不卡死这一轮）
+            logger?.debug?.(`[${name}] 读原生目标失败（暂不恢复）: ${error?.message ?? error}`);
+            return { resumed: false, reason: 'get-failed' };
+        }
+        if (!view || view.phase !== 'active' || view.activation !== 'disarmed') {
+            forgetPausedGoal(sid);
+            return { resumed: false, reason: 'not-disarmed-active' };
+        }
+        try {
+            const outcome = goals.resume(agent, { id: view.id, revision: view.revision });
+            if (outcome && typeof outcome.then === 'function') await outcome;
+            forgetPausedGoal(sid);
+            skipGoalPauseOnce.add(sid);
+            logger.info?.(`[${name}] 用户已回话：原生目标已恢复自动续跑（此前因 ${marker.reason} 暂停）`);
+            return { resumed: true, reason: 'resumed' };
+        } catch (error) {
+            const message = String(error?.message ?? error);
+            if (/already active and armed/i.test(message)) {
+                forgetPausedGoal(sid);
+                skipGoalPauseOnce.add(sid);
+                return { resumed: false, reason: 'already-armed' };
+            }
+            logger?.debug?.(`[${name}] 恢复原生目标失败（不影响本轮）: ${message}`);
+            return { resumed: false, reason: 'resume-failed', error: message };
+        }
+    };
+
+    /**
+     * 回合收尾的停等判定：只剩等用户（goal-ask-followup 到期注入，或待答问题已挂起**且本轮空转/
+     * 无进展**，或等你拍板）且没有运行中的子代理 ⇒ 暂停原生目标自动续跑。
+     * ★ 只有待答问题、但本轮仍在推进（未空转/非无进展）⇒ 不暂停，保持 goal_ask 非阻塞语义。
+     *
+     * @param {{payload?: any, sessionId?: string, outcome?: any}} [input]
+     * @returns {Promise<object|null>}
+     */
+    const settleNativeGoalWaitPause = async ({ payload = null, sessionId = '', outcome = null } = {}) => {
+        const sid = String(sessionId ?? '');
+        if (sid === '') return null;
+        const followupDue = pendingGoalFollowupPause.delete(sid);
+        // 用户刚回话并恢复了目标的那一轮：先让这一轮把活干完，不在同一回合立刻再暂停。
+        if (skipGoalPauseOnce.delete(sid)) return null;
+        let pendingCount = Array.isArray(outcome?.pendingQuestions) ? outcome.pendingQuestions.length : null;
+        if (pendingCount === null) {
+            try {
+                pendingCount = (await pendingQuestionsForJudge(sid)).length;
+            } catch {
+                // degrade: 待答清单读不到 ⇒ 按没有待答问题处理（只可能少停一次，不误停）
+                pendingCount = 0;
+            }
+        }
+        if (!followupDue && pendingCount <= 0) return null;
+        const idleVerdict = outcome?.decision?.idle?.verdict ?? null;
+        const sentinelIdle = outcome?.decision?.verdict === 'idle' || idleVerdict?.idle === true;
+        const noProgressThisRound = Number(idleVerdict?.windows?.short?.noAdvance ?? 0) > 0;
+        // ★★ F2：仅有待答问题不算「只剩等用户」——还要本轮空转命中/无进展（或 followup 到期注入）。
+        const onlyWaitingForUser = followupDue || sentinelIdle || noProgressThisRound;
+        if (!onlyWaitingForUser) {
+            logger.debug?.(`[${name}] 还有待答问题但本轮仍在推进（未判空转/非无进展）：不暂停原生目标自动续跑（保持 goal_ask 非阻塞语义）`);
+            return null;
+        }
+        let runningSubagents = outcome?.runningSubagents;
+        if (runningSubagents === undefined) {
+            runningSubagents = await readRunningSubagentsForSentinel(payload, sid);
+        }
+        if (Number(runningSubagents) > 0) {
+            logger.debug?.(`[${name}] 还有 ${Number(runningSubagents)} 个子代理在跑：不暂停原生目标（${followupDue ? 'goal-ask-followup' : 'goal-ask-pending'}）`);
+            return null;
+        }
+        const reason = followupDue ? 'goal-ask-followup' : (sentinelIdle ? 'idle-waiting-user' : 'goal-ask-pending');
+        return pauseNativeGoalForUserWait({
+            sessionId: sid,
+            agent: payload?.agent,
+            reason,
+            pendingCount,
+            runningSubagents,
+        });
+    };
+
         // ★★ 2026-11-14：与 userSpokeAt **同构**的第二张表 —— 「用户这一轮说了什么」。
         //   用途：面板「待你拍板」卡片上那句「你这轮说了什么」。以前客户端一直读
         //   `pending.userQuote`，而写入侧从来没写过这个字段 → 那句话永远是兜底文案。
@@ -10206,6 +10468,7 @@ const rememberAction = (sessionId, execution) => {
       //   ★ 包一层是必须的：这一环是**只读旁路**，抛出来不许把整条状态路由打穿。
       listPendingQuestions: (sessionId) => {
         try {
+          // ★ 返回 Promise（P6 冷读是异步的）；状态路由那边 await 它，读失败在那边也降级成空清单。
           return readPendingEntries(sessionId);
         } catch (error) {
      // degrade: 读不到 ⇒ 这一格退成空数组（降级）
@@ -10756,6 +11019,17 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.warn?.(`[${name}] 承诺自动取证失败（本轮继续）：${error?.message ?? error}`);
                     }
+                    // ── ★★ P1/P2（停等恢复）：用户回话 ⇒ 把本插件暂停过的原生目标恢复自动续跑 ──
+                    //   只恢复「本插件因等用户暂停、且仍为 active+disarmed」的目标；失败绝不影响本轮。
+                    try {
+                        const resumedGoal = await resumeNativeGoalAfterUserReply(payload, sessionId, { humanTurn });
+                        if (resumedGoal.resumed) {
+                            logger.info?.(`[${name}] 停等恢复：原生目标已恢复自动续跑`);
+                        }
+                    } catch (error) {
+                        // degrade: 停等恢复失败不影响这一轮（用户回话本身照常处理）
+                        logger.debug?.(`[${name}] 停等恢复失败（不影响这一轮）: ${error?.message ?? error}`);
+                    }
                     // ── ★★ 首句引导：没有契约时，**第一句话**就说清「建目标对你有好处」────
                     //
                     // ★ 病根（真机数据）：934 个会话里只有 112 个有契约（12%）。
@@ -11020,12 +11294,12 @@ const rememberAction = (sessionId, execution) => {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                         logger.debug?.(`[${name}] 陪伴逻辑处理失败（不影响这一轮）: ${error?.message ?? error}`);
                     }
-                    // ── ★★ 2026-12-26（B+C / t6）：里程碑提醒 = 任务事件就绪提醒 + 陈旧兜底 + 极短进度行 + 一次性未过提醒 ──
-                    //   · 旧完成句路径已退场：不再读最终回复完成句、不再用 milestonePendingHits/旧双冷却/固定 179 字文案驱动运行层。
-                    //   · 纯逻辑在 milestone-reminder.js（plan/commit）与 task-readiness.js（只读团队 + 任务绑定）；
-                    //     这里只做接线：观测 → 逐个动作经统一出口 injectWithAudit（class=milestone-reminder，共用总开关）→ 按实际结果 commit。
-                    //   · 冷却只限频、不丢未解决事件（readyPending/readyNotified 持久在状态 v3）；进度行不更新 lastInjected*。
-                    //   · 开关关闭：仍走统一出口写 injected:false/chars:0；suppressed 提交各自已抑制标记，不更新 lastInjected*、重开不补发。
+                    // ── ★★ 2026-12-29 改造：里程碑提醒 = 陈旧兜底 + 目标收尾确认提醒 + 一次性未过提醒 ──
+                    //   · 旧完成句路径与就绪提醒 / 极短进度行注入均已退场：不再读最终回复完成句，也不向对话注入【已达标·待确认】或【目标进度】。
+                    //   · 纯逻辑在 milestone-reminder.js（plan/commit；状态 v4）与 task-readiness.js（只读团队 + 任务绑定）；
+                    //     这里只做接线：观测 → 动作经统一出口 injectWithAudit（class=milestone-reminder，共用总开关）→ 按实际结果 commit。
+                    //   · 陈旧兜底 24 步且 3 轮；收尾确认首次即时、之后 24 步且 3 轮，直到目标准确完成；taskReadiness 只用于陈旧清单里的已就绪标注。
+                    //   · 开关关闭：仍走统一出口写 injected:false/chars:0；suppressed 提交 attempt，不更新 lastInjected*、重开不补发。
                     //   · 未过提醒：行为逐字不变（持久水位、一次性、不按冷却卡、不更新 lastInjected*）。
                     //   · 整块 fail-open：出错只 debug，绝不影响这一轮。
                     try {
@@ -11070,18 +11344,19 @@ const rememberAction = (sessionId, execution) => {
                                 milestoneStateDirty = true;
                             }
                         }
-                        // ② 新提醒（就绪 / 陈旧 / 进度行）：账本 entries 读成功才规划；契约读失败（异常）不推进/不清状态。
+                        // ② 新提醒（陈旧兜底 / 目标收尾确认）：账本 entries 读成功才规划；契约读失败（异常）不推进/不清状态。
                         if (Array.isArray(milestoneLedgerEntries)) {
                             let milestoneContractForStep;
                             try {
                                 milestoneContractForStep = await ledger.read(sessionId);
                             } catch (error) {
-                                // degrade: 读契约失败 → 本步不规划、不推进/不清就绪或进度状态
+                                // degrade: 读契约失败 → 本步不规划、不推进/不清状态
                                 milestoneContractForStep = undefined;
                                 logger.debug?.(`[${name}] 里程碑提醒读契约失败（本步不提醒、不推进）: ${error?.message ?? error}`);
                             }
                             if (milestoneContractForStep !== undefined) {
-                                const eligibleForStep = isMilestoneReminderEligible(milestoneContractForStep, milestoneLedgerEntries);
+                                const eligibleForStep = isMilestoneReminderEligible(milestoneContractForStep, milestoneLedgerEntries)
+                                    || isClosureReminderEligible(milestoneContractForStep, milestoneLedgerEntries);
                                 let readinessForStep = null;
                                 if (eligibleForStep) {
                                     let workspaceRootForStep = '';
@@ -11136,9 +11411,6 @@ const rememberAction = (sessionId, execution) => {
                                         }
                                     }
                                 }
-                                const allowProgress = currentTurn > 0
-                                    ? Number(currentEntry.lastProgressTurn) !== currentTurn
-                                    : true;
                                 const plan = planMilestoneReminderStep({
                                     entry: currentEntry,
                                     contract: milestoneContractForStep,
@@ -11146,7 +11418,6 @@ const rememberAction = (sessionId, execution) => {
                                     taskReadiness: readinessForStep,
                                     currentStep,
                                     currentTurn,
-                                    allowProgress,
                                     now: Date.now(),
                                 });
                                 if (plan && plan.entry && typeof plan.entry === 'object') {
@@ -11168,39 +11439,7 @@ const rememberAction = (sessionId, execution) => {
                                 for (const action of actions) {
                                     try {
                                         let reminderText = '';
-                                        if (action?.type === 'readiness') {
-                                            // 待提醒就绪项按 planner 的 readyPending 顺序排（前 3 条 = action.keys），
-                                            // 把全部 pending-ready 项交给 builder：它自取前 3 并提示「另有 N 条」。
-                                            const byKey = new Map();
-                                            for (const item of (readinessForStep?.items ?? [])) {
-                                                if (!item || item.state !== 'ready') continue;
-                                                const key = String(item.targetKey ?? '');
-                                                if (key !== '' && !byKey.has(key)) byKey.set(key, item);
-                                            }
-                                            const orderedItems = [];
-                                            for (const pendingEntry of (currentEntry.readyPending ?? [])) {
-                                                const item = byKey.get(String(pendingEntry?.key ?? ''));
-                                                if (item) orderedItems.push(item);
-                                            }
-                                            if (orderedItems.length === 0) {
-                                                for (const key of (Array.isArray(action.keys) ? action.keys : [])) {
-                                                    const item = byKey.get(String(key));
-                                                    if (item) orderedItems.push(item);
-                                                }
-                                            }
-                                            let pendingItemsForNotice = [];
-                                            try {
-                                                pendingItemsForNotice = collectPendingMilestoneItems(milestoneContractForStep, milestoneLedgerEntries);
-                                            } catch {
-                                                // degrade: 未勾清单取不到 → 文案不带未勾 N（不影响节点口径/提醒）
-                                                pendingItemsForNotice = [];
-                                            }
-                                            reminderText = buildTaskReadinessNotice({
-                                                teamId: readinessForStep?.teamId ?? '',
-                                                items: orderedItems,
-                                                pendingItems: pendingItemsForNotice,
-                                            }, { maxItems: TASK_READINESS_NOTICE_MAX_ITEMS });
-                                        } else if (action?.type === 'stale' || action?.type === 'progress') {
+                                        if (action?.type === 'stale' || action?.type === 'closure') {
                                             reminderText = String(action.text ?? '');
                                         }
                                         if (reminderText === '') continue;
@@ -11291,7 +11530,7 @@ const rememberAction = (sessionId, execution) => {
                                 && followupAskTurn === followupTurn;
                             let followupPendingQuestion = false;
                             try {
-                                followupPendingQuestion = pendingQuestionsForJudge(sessionId).length > 0;
+                                followupPendingQuestion = (await pendingQuestionsForJudge(sessionId)).length > 0;
                             } catch {
                                 // degrade: 读不到待答清单 ⇒ 按没有挂起问题处理
                                 followupPendingQuestion = false;
@@ -11330,6 +11569,23 @@ const rememberAction = (sessionId, execution) => {
                                 decision = followupOut.decision;
                                 if (followupOut.injected) {
                                     logger.info?.(`[${name}] 待用户决定提醒已注入（turn=${followupTurn} step=${followupStep}；到期阈值 ${GOAL_ASK_FOLLOWUP_MAX_STEPS} 个模型步 / 下一 turn 结束先到）`);
+                                    // ★★ P2：命中「没有其他事可做就停手等回复」不能只靠文案 ⇒
+                                    //   本回合收尾时用同一套停等机制暂停原生目标自动续跑；
+                                    //   仍有运行中的子代理（还有别的活）⇒ 不安排暂停。
+                                    try {
+                                        const goalsForWait = resolveGoals();
+                                        if (goalsForWait && typeof goalsForWait.disarm === 'function') {
+                                            const followupRunning = await readRunningSubagentsForSentinel(payload, sessionId);
+                                            if (Number(followupRunning) > 0) {
+                                                logger.debug?.(`[${name}] 待用户决定提醒命中，但还有 ${Number(followupRunning)} 个子代理在跑：不暂停原生目标`);
+                                            } else {
+                                                pendingGoalFollowupPause.add(sessionId);
+                                            }
+                                        }
+                                    } catch (error) {
+                                        // degrade: 停等安排失败不影响提醒注入与这一轮
+                                        logger.debug?.(`[${name}] 待用户决定提醒的停等安排失败（不影响这一轮）: ${error?.message ?? error}`);
+                                    }
                                 }
                             } else if (followupOutcome.cleared !== '') {
                                 logger.debug?.(`[${name}] 待用户决定提醒已清除（${followupOutcome.cleared}）`);
@@ -13045,8 +13301,9 @@ const rememberAction = (sessionId, execution) => {
                 //     ② 它自己整段 try/catch（fail-open），等它不会拖住回合、更不会抛。
                 //   ★ 每轮都跑（不管有没有契约）：审计要「每轮一行」，消息生命周期判的
                 //     「用户那句话处理了没有」也与有没有目标无关。
+                let sentinelOutcome = null;
                 try {
-                    await runSentinelTurnEnd(payload, sessionId);
+                    sentinelOutcome = await runSentinelTurnEnd(payload, sessionId);
                     // ★★ t79（队长交办）：回合收尾时把**运行层的审计**落盘。
                     //   审计改成异步写（唯一写入口 appendBoundedLine）⇒「这一行被接受」
                     //   不等于「已经落盘」；不 flush 的话，离线回放按 `at` 对齐会读不到这一行。
@@ -13060,6 +13317,15 @@ const rememberAction = (sessionId, execution) => {
                 } catch (error) {
      // degrade: 读不到 ⇒ 这一格按兜底值继续（降级）
                     logger.debug?.(`[${name}] 新检测器回合收尾失败（不影响这一轮）: ${error?.message ?? error}`);
+                }
+                // ★★ P1/P2（停等机制）：当前回合已结束 ⇒ 只剩等用户（待答问题已挂起 /
+                //   goal-ask-followup 刚到期）且没有运行中的子代理时，真正暂停原生目标自动续跑。
+                //   有别的活（如子代理在跑）或无等待用户信号 ⇒ 不停；用户刚回话恢复的那一轮也不立刻再停。
+                try {
+                    await settleNativeGoalWaitPause({ payload, sessionId, outcome: sentinelOutcome });
+                } catch (error) {
+                    // degrade: 停等判定失败不影响这一轮（最多少停一次，不误停）
+                    logger.debug?.(`[${name}] 停等判定失败（不影响这一轮）: ${error?.message ?? error}`);
                 }
                 // ★★ 「等你拍板」分支（用户 2026-12-03 的设计）：每轮收尾判一次。
                 //   二审说「这条得你来定」→ **目标停在这里**，不再一轮轮空跑。
@@ -13077,7 +13343,18 @@ const rememberAction = (sessionId, execution) => {
                         try {
                             const waiting = waitingHumanOf(await ledger.history(sessionId));
                             if (waiting.waiting) {
-                                const paused = await disarmNativeGoal({ goals: resolveGoals(), agent: payload?.agent, logger });
+                                // ★★ P1/P2 + F1：走同一套停等机制（记下「本插件暂停过」，用户回话后由 pre-step 恢复）。
+                                //   子代理数走与 settleNativeGoalWaitPause 同一入口 readRunningSubagentsForSentinel 的
+                                //   真实读数：有子代理在跑（还有别的活）⇒ 不停，不再硬编码 0 绕过边界。
+                                const waitingRunning = await readRunningSubagentsForSentinel(payload, sessionId);
+                                const paused = await pauseNativeGoalForUserWait({
+                                    sessionId,
+                                    agent: payload?.agent,
+                                    reason: 'waiting-human',
+                                    pendingCount: 0,
+                                    runningSubagents: waitingRunning,
+                                });
+                                const pausedNow = paused.disarmed === true || paused.alreadyPaused === true;
                                 try {
                                     // ★★ t79：改走唯一写入口（异步 + 10MB 封顶 + 轮转）。
                                     appendDiagnosticLine(
@@ -13088,8 +13365,8 @@ const rememberAction = (sessionId, execution) => {
                                             idle: true,
                                             why: 'waiting-human',
                                             waitingHumanReason: String(waiting.reason ?? '').slice(0, 200),
-                                            disarmed: paused.disarmed === true,
-                                            disarmReason: paused.disarmed ? '' : String(paused.reason ?? ''),
+                                            disarmed: pausedNow,
+                                            disarmReason: pausedNow ? '' : String(paused.reason ?? ''),
                                         }),
                                     );
                                 } catch (error) {
@@ -13097,7 +13374,7 @@ const rememberAction = (sessionId, execution) => {
                                     logger?.debug?.('[等你拍板] 审计写入失败: ' + (error?.message ?? error));
                                 }
                                 logger?.info?.('[等你拍板] 命中：' + (waiting.reason || '(无理由)')
-                                    + '｜暂停原生目标=' + (paused.disarmed ? '成功' : paused.reason));
+                                    + '｜暂停原生目标=' + (pausedNow ? '成功' : paused.reason));
                                 return;
                             }
                         } catch (error) {
@@ -13625,7 +13902,7 @@ const rememberAction = (sessionId, execution) => {
                                     && followupAskTurn === followupReplyTurn;
                                 let followupPendingQuestion = false;
                                 try {
-                                    followupPendingQuestion = pendingQuestionsForJudge(sessionId).length > 0;
+                                    followupPendingQuestion = (await pendingQuestionsForJudge(sessionId)).length > 0;
                                 } catch {
                                     // degrade: 读不到待答清单 ⇒ 按没有挂起问题处理
                                     followupPendingQuestion = false;
@@ -14278,7 +14555,8 @@ export function createConfirmCompletionChannel({
         //   但那张卡的问题正文不是照抄的确认卡面 ⇒ 多半是模型改写了卡面。**不认它，但要留诊断**。
         let unbound = null;
         try {
-            const pending = readPendingEntries(target);
+            // ★ P6：读待答清单可能是异步的（重启后会话对象暂时取不到时要从持久化事件重放）。
+            const pending = await readPendingEntries(target);
             const list = Array.isArray(pending) ? pending : [];
             // ★ 从**最新**那条往前找：多张确认卡时，用**最近那张已答的卡**的答复时刻
             //   （否则会停在旧的已答卡上 ⇒ 用户答了新卡也不认）。
@@ -14900,4 +15178,78 @@ export function gcOff(which, stateDir) {
     if (which === 'guard') return mode === 'no-guard';
     if (which === 'pre') return mode === 'no-pre';
     return false;
+}
+
+/**
+ * 读一个会话的**待答问题清单**（同步 live 路径；与旧签名/返回值兼容）。
+ *
+ * ★ 这就是插件内部那个 `readPendingEntries` 的**本体** —— 提到模块级是为了
+ *   它**能单测**（宿主投影句柄、sessions/agents 服务、插件状态目录都从参数进）。
+ * ★ 读不到（没有投影句柄 / 会话已经不在了 / 状态读失败）→ 给空数组
+ *   （**降级，绝不抛**：这条链在回合收尾时跑，抛出去会连累整个回合）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {any} [session] 已知的会话对象（有就省一次查表）。
+ * @param {{handle?: any, resolveAgents?: (() => any)|null, resolveSession?: ((id: string) => any)|null, logger?: any, stateDir?: string, returnLiveDetail?: boolean}} [options]
+ *   `returnLiveDetail: true` 时返回 `{entries, live}`（给 `readPendingEntriesForSession` 判断要不要走持久化兜底）。
+ * @returns {Array<{callId: string, status: string, questions: any[]}>|{entries: any[], live: boolean}} 待答清单。
+ */
+export function readPendingEntriesFrom(sessionId, session = null, options = {}) {
+    const detailed = readPendingEntriesLiveDetailed(sessionId, session, options);
+    return options?.returnLiveDetail === true ? detailed : detailed.entries;
+}
+
+/**
+ * 读一个会话的**待答问题清单**：live 投影优先；会话对象暂时取不到（如刚重启 DSH，旧会话
+ * 还没被宿主加载、agents.get 返回 null / sessions.get 也没有）时，**从持久化会话存储读回**。
+ *
+ * ★ P6 根因：旧实现只看 `handle.stateOf(session)`，而它必须拿到会话对象；重启后旧会话未加载
+ *   ⇒ 目标为空 ⇒ 直接返回 [] ⇒ 状态路由 pendingCount:0，界面把仍挂起的问题读成「没有了」。
+ *   实际上挂起状态一直在持久化事件日志里（tool/call goal_ask），直到用户回答或模型显式
+ *   `goal_ask(action:"void")` 才被结算。所以这里在拿不到 live 状态时，用 `loadEvents`
+ *   （接线层 = sessionlog.js 的四级级联：live → sessionQuery → sessionPersistence → 文件）
+ *   读回该会话的持久化事件，再用同一份投影定义折出 pending。
+ * ★ **不按时间 / 重启过期**：只要没有 answered / voided，重启多久都仍是 pending。
+ * ★ 读不到 / 坏数据 / 抛错 ⇒ 返回 live 的空结果（fail-open，绝不抛）。
+ *
+ * @param {string} sessionId 会话 id。
+ * @param {any} [session] 已知的会话对象。
+ * @param {{handle?: any, resolveAgents?: (() => any)|null, resolveSession?: ((id: string) => any)|null, loadEvents?: ((id: string) => Promise<any[]>)|null, logger?: any, stateDir?: string}} [options]
+ * @returns {Promise<Array<{callId: string, status: string, questions: any[]}>>} 待答清单。
+ */
+export async function readPendingEntriesForSession(sessionId, session = null, {
+    handle = null,
+    resolveAgents = null,
+    resolveSession = null,
+    loadEvents = null,
+    logger = console,
+    stateDir = '',
+} = {}) {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (id === '') return [];
+    let live = { entries: [], live: false };
+    try {
+        live = readPendingEntriesFrom(id, session, {
+            handle,
+            resolveAgents,
+            resolveSession,
+            logger,
+            stateDir,
+            returnLiveDetail: true,
+        });
+    } catch (error) {
+     // degrade: live 读取意外抛错 ⇒ 退到持久化重放（降级，绝不抛）
+        logger?.debug?.('[' + name + '] 读 live 待答清单失败（改走持久化事件重放）: ' + (error?.message ?? error));
+    }
+    if (live.live) return live.entries;
+    if (typeof loadEvents !== 'function') return live.entries;
+    try {
+        const events = await loadEvents(id);
+        const pending = pendingEntriesFromSessionEvents(events, id);
+        return mergePendingSettles(pending, id, stateDir, { logger });
+    } catch (error) {
+     // degrade: 读不到持久化会话事件 ⇒ 按空处理（降级，绝不抛）
+        logger?.debug?.('[' + name + '] 读持久化会话事件失败（待答清单按空处理）: ' + (error?.message ?? error));
+        return live.entries;
+    }
 }

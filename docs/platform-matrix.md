@@ -6,6 +6,21 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
+## 0.5.9（2026-12-30）
+
+| 端 | 本轮实测 | 读数（可核） |
+|---|---|---|
+| **Windows 桌面宿主**（真实 `DeepSeek Harness.exe` 窗口，profile `desktop`） | ✅ **插件详情页版本与运行态真机**（后台无障碍读取；本轮只验插件详情页，不在桌面端触发提醒/业务注入） | 真实窗口标题 `DeepSeek Harness`；插件详情页显示 `v0.5.9`、`当前版本 0.5.9`、`dsh-goal-contract / 运行中`、`代码来源 link:C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract`；无目标契约的项目里共 1 个组件运行中。证据：`C:/Users/Administrator/.dsh-scratch/work/release-059/desktop-plugin-detail-tree.txt`（193 行无障碍树）与同目录 `desktop-plugin-detail-fullscreen.png`（197861 字节；窗口截图报 `WINDOW_CHANGED`，按 skill 降级为真实全屏 PNG）。 |
+| **隔离真实模型会话（用于本版行为验证）** | ✅ **真实模型端到端盲测 A–E 通过**（每样本全新 DSH_HOME、全新进程/session/空工作区；输入为普通业务话术，不含测试/改动/预期行为字眼） | 全量 `node --test test/`（沙箱）`tests 3519 / pass 3517 / fail 0 / skipped 2 / exit 0`；README 一致性 exit 0；证据脚本 16/16。盲测：A 目标收尾确认提醒 3 个独立会话首次即发、逐字 194 码点、真完成后停；B 陈旧兜底第 14 轮（24 步）才首次出现，之后 48 步再出现，清单变化重置已观测；C 旧就绪提醒/进度行注入 0 条，而 `goal_milestone(list)` 仍返回任务证据块；D（补测）真实制造一次 `reject` 后下一个模型步收到 122 字【里程碑未过提醒】，不套 24+3；E 对照组无误报。证据根 `C:/Users/Administrator/.dsh-scratch/work/t8-blind/`（`PLAN.md`、`REPORT.md`、`ADDENDUM-02.md`、`runs/`、`home/`）。 |
+| **WSL2 Ubuntu-22.04 托管 `dsh web`**（独立 profile `web`，`127.0.0.1:5601`） | ✅ **插件页版本与运行态真机**（ego-browser 真实 Chromium，打开插件页 → 查看 目标契约 → full snapshot + 截图；本轮只验插件详情页，不在 Web 会话里触发业务注入） | 真实页面 URL `http://127.0.0.1:5601/`；页面显示 `v0.5.9`、`当前版本：0.5.9`、`共 1 个 · 1 运行中`、`代码来源 link:/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract`；插件代码来自主检出软链（并非旧副本）。证据：`C:/Users/Administrator/.dsh-scratch/work/release-059/web-059/04-goal-plugin-detail.txt`（183556 字节）与同目录 `04-goal-plugin-detail.png`（121683 字节）。 |
+| Windows 宿主上的 `dsh web` / 原生 Linux 上的 `dsh web` | ❌ 未验 | — |
+
+**备注（0.5.9 节）**
+
+- 0.5.8 已发布（npm 0.5.8 / tag v0.5.8 / GitHub Release）；0.5.9 是在 0.5.8 之上的补丁版本，包含 P1–P6 审计修复、停等机制、待答问题跨重启保留、里程碑提醒改造（删除就绪提醒与极短进度行；陈旧兜底 24 模型步且 3 轮；新增目标收尾确认提醒）及文档口径同步。
+- 全量自动化测试、独立验证、复审与真实盲测记录见工作区证据目录 `C:/Users/Administrator/.dsh-scratch/work/t8-blind/` 与提交说明；本版没有改动客户端渲染与设置页 UI。
+- **诚实限制**：两端 UI 实测只覆盖插件详情页的版本、运行态与代码来源（读到真实 0.5.9 与真实截图），未在桌面窗口或共享 Web 页面里复验提醒注入/任务联动等业务交互；行为结论来自隔离真实模型会话的持久化事件、注入审计与账本。Windows 宿主 `dsh web`、原生 Linux `dsh web` 未验。
+
 ## 0.5.8（2026-12-27）
 
 | 端 | 本轮实测 | 读数（可核） |

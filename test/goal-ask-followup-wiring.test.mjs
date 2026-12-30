@@ -37,6 +37,7 @@ import {
     GOAL_ASK_FOLLOWUP_TAIL_CHARS,
     GOAL_ASK_FOLLOWUP_TEXT,
 } from '../src/goal-ask-followup.js';
+import { idleSoftText } from '../src/round-control-soft.js';
 import { createSandboxOnce } from './_dsh-sandbox.mjs';
 
 // 每轮一个 DSH 专用运行根（~/.dsh-scratch/test-runs/dsh-goal-contract/<runId>）：本文件的临时夹具全部落进它的 os-temp，
@@ -100,14 +101,23 @@ function humanMessage(id, text = '继续') {
     return message;
 }
 
-function makeContext({ table, pendingList = null } = {}) {
+function makeContext({ table, pendingList = null, goals = null, subagents = null, statuses = null } = {}) {
     const handlers = new Map();
     const registeredTools = new Map();
-    const agentsService = { get: (id) => table.get(id) };
+    const agentsService = {
+        get: (id) => {
+            const record = table.get(id);
+            if (!record) return undefined;
+            const status = statuses instanceof Map ? statuses.get(id) : undefined;
+            return status === undefined ? record : { ...record, status };
+        },
+    };
+    const services = { agents: agentsService, goals, subagents };
     const ctx = {
         logger: quiet,
         provide: () => {},
-        reflect: { get: (name) => (name === 'agents' ? agentsService : undefined) },
+        reflect: { get: (name) => services[name] ?? undefined },
+        get: (name) => services[name] ?? null,
         inject: (deps, cb) => {
             if (Array.isArray(deps) && deps.includes('sessionProjections')) {
                 // 只有测试要模拟「已有挂起问题」时才提供投影句柄（stateOf 返回 pending 清单）。
@@ -221,6 +231,9 @@ function boot({
     rawState = null,
     toggles = null,
     pendingList = null,
+    goals = null,
+    subagents = null,
+    statuses = null,
 } = {}) {
     if (rawState !== null) {
         fs.writeFileSync(path.join(dir, GOAL_ASK_FOLLOWUP_STATE_FILE), rawState, 'utf8');
@@ -231,7 +244,7 @@ function boot({
         fs.writeFileSync(path.join(dir, 'injection-toggles.json'), JSON.stringify(toggles), 'utf8');
     }
     const table = new Map([[ROOT, agentRecord(ROOT)]]);
-    const { ctx, handlers, registeredTools } = makeContext({ table, pendingList });
+    const { ctx, handlers, registeredTools } = makeContext({ table, pendingList, goals, subagents, statuses });
     const service = apply(ctx, { stateDir: dir });
     return makeApi(dir, handlers, service, table, registeredTools);
 }
@@ -716,10 +729,10 @@ test('旧完成句消费者退场后：同回合最终回复仍被待用户决�
     const api = boot();
     try {
         await api.declare(ROOT);
-        await api.step(1); // stepSeq=1：新口径首回合首步只发极短进度行（class 相同，但不是旧完成句更新提醒）
+        await api.step(1); // stepSeq=1：2026-12-29 改造后首回合首步不再注入就绪提醒 / 极短进度行（也不产生审计）
         const milestoneRowsAtStart = await api.audit(MILESTONE_REMINDER_CLASS);
+        assert.equal(milestoneRowsAtStart.length, 0, '首步无就绪提醒 / 进度行 / 兜底审计');
         assert.equal(milestoneRowsAtStart.some((row) => String(row.reason).includes('命中可能的完成句')), false, '旧完成句审计理由不再出现');
-        assert.equal(milestoneRowsAtStart.every((row) => String(row.reason).startsWith('目标进度行')), true, '首步只有新进度行审计');
         // 同一条最终回复：既有完成句（旧里程碑消费者已退场），又有「请确认…」（待用户决定命中）。
         api.reply('已完成：里程碑更新提醒已经接入统一注入出口。请确认下一步是否继续。', { turn: 1, step: 1 });
         await api.stopTurn();
@@ -753,5 +766,282 @@ test('旧完成句消费者退场后：同回合最终回复仍被待用户决�
         assert.equal(api.pendingOf(ROOT), null);
     } finally {
         api.cleanup();
+    }
+});
+
+// ── ★★ P1/P2：停等机制（纯等待用户时暂停原生目标自动续跑；用户回话后恢复） ──────────
+
+test('★★ P2：待答问题已挂起且无子代理 ⇒ 回合收尾 disarm 一次；用户回话 ⇒ resume 当前 ref；恢复当轮不立刻二次暂停', async () => {
+    const pendingList = [{ callId: 'card-p2', status: 'pending', questions: [{ id: 'q1', question: '选哪套？' }] }];
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const resumeCalls = [];
+    const goals = {
+        get: () => ({ id: 'goal-p2', revision: 7, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: (agent, ref) => { resumeCalls.push({ agent, ref }); activation = 'armed'; },
+    };
+    const api = boot({ pendingList, goals });
+    try {
+        await settleMicrotasks();
+        await api.step(1);
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 待答问题已挂起且没有子代理在跑 ⇒ 回合收尾暂停原生目标一次');
+        // 自动续轮（不是用户回话）不恢复。
+        await api.step(2);
+        assert.equal(resumeCalls.length, 0, '★ 自动续轮不是用户回话 ⇒ 不恢复');
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 同一等待段只 disarm 一次（不重复调用宿主暂停）');
+        // 用户回话 ⇒ 下一轮 pre-step 恢复自动续跑。
+        await api.step(3, { messages: [humanMessage('u-reply', '我选方案 A，按这个做')] });
+        assert.equal(resumeCalls.length, 1, '★ 用户回话后恢复原生目标一次');
+        assert.deepEqual(resumeCalls[0].ref, { id: 'goal-p2', revision: 7 }, '★ resume 用当前 goal 的 {id, revision}');
+        assert.equal(activation, 'armed', '★ 目标恢复为 armed（自动续跑恢复）');
+        // 恢复当轮收尾不立刻再暂停（即使旧 pending 投影还在，也给这一轮把活干完的机会）。
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 恢复当轮不立刻二次暂停');
+        // 旧问题被结算后 ⇒ 后续回合不再暂停。
+        pendingList.length = 0;
+        await api.step(4);
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 待答问题结算后不再暂停');
+        const debts = await api.service.debts.list(ROOT);
+        for (const gone of ['idle-interrupted', 'tool-fail-interrupted', 'loop-interrupted']) {
+            assert.equal(debts.some((one) => String(one?.check ?? '') === gone), false, '★ 停等不新增旧红条：' + gone);
+        }
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('★★ P2：待答问题已挂起但仍有运行中子代理 ⇒ 不误停；子代理跑完后回合收尾才暂停', async () => {
+    const pendingList = [{ callId: 'card-sub', status: 'pending', questions: [{ id: 'q1', question: '选哪套？' }] }];
+    const statuses = new Map([['sub-1', 'running']]);
+    const subagents = {
+        rootOf: () => ({ id: ROOT }),
+        listDescendants: async () => [{ id: 'sub-1', kind: 'child' }],
+    };
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const goals = {
+        get: () => ({ id: 'goal-sub', revision: 1, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: () => { activation = 'armed'; },
+    };
+    const api = boot({ pendingList, goals, subagents, statuses });
+    try {
+        api.addMember('sub-1', ROOT);
+        await settleMicrotasks();
+        await api.step(1);
+        await api.stopTurn();
+        assert.equal(disarmCalls, 0, '★★ 还有运行中的子代理（别的活在跑）⇒ 不得误停原生目标');
+        statuses.set('sub-1', 'inactive');
+        await api.step(2);
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 子代理跑完且只剩待答问题 ⇒ 回合收尾才暂停一次');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('★★ P2：goal-ask-followup 命中注入 ⇒ 本回合收尾 disarm 一次；有运行中子代理时不停', async () => {
+    // ① 无子代理：提醒注入后本回合收尾暂停原生目标（pre-step 不打断当前回合）。
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const goals = {
+        get: () => ({ id: 'goal-fu', revision: 2, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: () => { activation = 'armed'; },
+    };
+    let api = boot({ goals });
+    try {
+        await api.step(2);
+        api.reply(ASK_TEXT_ZH, { turn: 2, step: 1 });
+        await api.stopTurn();
+        await api.step(3);
+        await api.stopTurn();
+        const due = await api.step(4);
+        assert.equal(due.followupTexts.length, 1, '★ 到期注入待用户决定提醒');
+        assert.equal(due.followupTexts[0], GOAL_ASK_FOLLOWUP_TEXT);
+        assert.equal(disarmCalls, 0, '★ pre-step 只排停等，不在回合中途 disarm（避免打断当前回合）');
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★★ goal-ask-followup 命中后本回合收尾暂停原生目标一次');
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 同一等待段不重复 disarm');
+    } finally {
+        api.cleanup();
+    }
+    // ② 有运行中的子代理：提醒照常注入，但不安排暂停（不能误停）。
+    let activation2 = 'armed';
+    let disarmCalls2 = 0;
+    const goals2 = {
+        get: () => ({ id: 'goal-fu2', revision: 2, phase: 'active', activation: activation2 }),
+        disarm: () => { disarmCalls2 += 1; activation2 = 'disarmed'; },
+        resume: () => { activation2 = 'armed'; },
+    };
+    const statuses = new Map([['sub-1', 'running']]);
+    const subagents = {
+        rootOf: () => ({ id: ROOT }),
+        listDescendants: async () => [{ id: 'sub-1', kind: 'child' }],
+    };
+    api = boot({ goals: goals2, subagents, statuses });
+    try {
+        api.addMember('sub-1', ROOT);
+        await api.step(2);
+        api.reply(ASK_TEXT_ZH, { turn: 2, step: 1 });
+        await api.stopTurn();
+        await api.step(3);
+        await api.stopTurn();
+        const due2 = await api.step(4);
+        assert.equal(due2.followupTexts.length, 1, '★ 有子代理在跑时提醒照常注入');
+        await api.stopTurn();
+        assert.equal(disarmCalls2, 0, '★★ 仍有运行中子代理 ⇒ 不误停原生目标');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('★★ P1：空转单独命中只提醒不误停；待答问题挂起后（只剩等用户）回合收尾 disarm 一次，同段不重复', async () => {
+    const pendingList = [];
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const goals = {
+        get: () => ({ id: 'goal-idle', revision: 4, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: () => { activation = 'armed'; },
+    };
+    const api = boot({ pendingList, goals });
+    try {
+        await settleMicrotasks();
+        const toolResult = async (turn, ok = false) => {
+            await api.handlers.get('tools/result')(
+                { name: 'ops_grep', args: { pattern: `x${turn}` }, agent: { id: ROOT, session: { id: ROOT } } },
+                { content: ok ? `完成结果 ${turn}` : '同样的报错', isError: !ok },
+            );
+        };
+        const stopping = async (turn) => {
+            await api.handlers.get('agent/turn-stopping')({
+                agent: { id: ROOT, session: { id: ROOT } },
+                turn: { id: String(turn) },
+                messages: [],
+            });
+        };
+        await api.step(1, { messages: [humanMessage('u-idle-start', '帮我把周报发给张三')] });
+        for (let i = 0; i < 4; i += 1) await toolResult(1);
+        await stopping(1);
+        let sawIdleSoft = false;
+        for (let turn = 2; turn <= 7; turn += 1) {
+            const decision = await api.step(turn);
+            if (decision.systemTexts.includes(idleSoftText())) sawIdleSoft = true;
+            for (let i = 0; i < 4; i += 1) await toolResult(turn);
+            await stopping(turn);
+        }
+        assert.equal(sawIdleSoft, true, '★ 空转软提示已注入（新文案含 goal_ask 挂起指引）');
+        assert.equal(disarmCalls, 0, '★★ 只有空转、没有待答问题/等待用户信号 ⇒ 不误停（留给模型换思路）');
+        // 模型把问题挂起（只剩等用户）⇒ 下一回合收尾真正暂停原生目标。
+        pendingList.push({ callId: 'card-idle', status: 'pending', questions: [{ id: 'q1', question: '选哪套？' }] });
+        await api.step(8);
+        await stopping(8);
+        assert.equal(disarmCalls, 1, '★★ 空转/等待用户命中且无子代理在跑 ⇒ 回合收尾 disarm 一次');
+        await api.step(9);
+        await stopping(9);
+        assert.equal(disarmCalls, 1, '★ 同一等待段只 disarm 一次');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('★★ F2：待答问题已挂起但本轮仍在推进（有进展）⇒ 不误停；下一轮无进展才暂停', async () => {
+    const pendingList = [{ callId: 'card-progress', status: 'pending', questions: [{ id: 'q1', question: '选哪套？' }] }];
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const goals = {
+        get: () => ({ id: 'goal-progress', revision: 3, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: () => { activation = 'armed'; },
+    };
+    const api = boot({ pendingList, goals });
+    try {
+        await settleMicrotasks();
+        await api.step(1);
+        // 本轮有成功工具调用（有推进）⇒ 还有别的活可做，不能因为挂了问题就停。
+        api.toolResult('pwsh', { command: 'echo progress' }, { callId: 'c-progress' });
+        await api.stopTurn();
+        assert.equal(disarmCalls, 0, '★★ 待答问题已挂起但本轮仍有进展 ⇒ 不暂停（保持 goal_ask 非阻塞语义）');
+        // 下一轮没有任何进展（仍是同一挂起问题）⇒ 只剩等用户，才在收尾暂停一次。
+        await api.step(2);
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★★ 无进展且待答问题仍挂起 ⇒ 回合收尾暂停原生目标一次');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('★★ F1：等你拍板分支读真实子代理数；子代理在跑⇒不误停，跑完后收尾才 disarm', async () => {
+    const statuses = new Map([['sub-1', 'running']]);
+    const subagents = {
+        rootOf: () => ({ id: ROOT }),
+        listDescendants: async () => [{ id: 'sub-1', kind: 'child' }],
+    };
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const goals = {
+        get: () => ({ id: 'goal-wait', revision: 5, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: () => { activation = 'armed'; },
+    };
+    const api = boot({ goals, subagents, statuses });
+    try {
+        api.addMember('sub-1', ROOT);
+        await api.service.ledger.append({
+            goalId: ROOT, revision: 1, at: 1000, kind: 'declare', from: null, to: CONTRACT,
+            reason: '首次声明目标契约', by: 'model',
+        });
+        await api.service.ledger.append({
+            goalId: ROOT, revision: await api.service.ledger.currentRevision(ROOT), at: 2000,
+            kind: 'pause', from: CONTRACT, to: CONTRACT, reason: '等你拍板：请选方案', by: 'reviewer', state: 'paused',
+        });
+        await api.step(1);
+        await api.stopTurn();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(disarmCalls, 0, '★★ 等你拍板 + 运行中子代理 ⇒ 不误停原生目标');
+        statuses.set('sub-1', 'inactive');
+        await api.step(2);
+        await api.stopTurn();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        assert.equal(disarmCalls, 1, '★ 等你拍板 + 子代理跑完（无别的活在跑）⇒ 回合收尾 pause 一次');
+    } finally {
+        api.cleanup();
+    }
+});
+
+test('★★ F3：暂停标记落盘 —— 模拟 DSH 重启后（宿主 active+disarmed）用户回话仍恢复自动续跑', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gaf-pause-restart-'));
+    const pendingList = [{ callId: 'card-restart', status: 'pending', questions: [{ id: 'q1', question: '选哪套？' }] }];
+    let activation = 'armed';
+    let disarmCalls = 0;
+    const resumeRefs = [];
+    const goals = {
+        get: () => ({ id: 'goal-restart', revision: 9, phase: 'active', activation }),
+        disarm: () => { disarmCalls += 1; activation = 'disarmed'; },
+        resume: (_agent, ref) => { resumeRefs.push(ref); activation = 'armed'; },
+    };
+    let api = boot({ dir, pendingList, goals });
+    try {
+        await settleMicrotasks();
+        await api.step(1);
+        await api.stopTurn();
+        assert.equal(disarmCalls, 1, '★ 首次进程：只剩等用户时暂停一次');
+        assert.equal(fs.existsSync(path.join(dir, 'goal-pause.json')), true, '★★ 暂停标记已落盘到 <stateDir>/goal-pause.json');
+        // 模拟 DSH 重启：新的 apply 实例（内存标记丢失），宿主 goals 的 activation 是进程内状态 ⇒ 仍为 disarmed，durable phase 仍 active。
+        activation = 'disarmed';
+        api = boot({ dir, goals });
+        await api.step(2, { messages: [humanMessage('u-after-restart', '按方案 A 继续')] });
+        assert.deepEqual(resumeRefs, [{ id: 'goal-restart', revision: 9 }], '★★ 重启后用户回话仍能恢复原生目标自动续跑');
+        assert.equal(activation, 'armed', '★ 目标恢复为 armed');
+        const saved = JSON.parse(fs.readFileSync(path.join(dir, 'goal-pause.json'), 'utf8'));
+        assert.equal(Object.prototype.hasOwnProperty.call(saved.sessions, ROOT), false, '★ 恢复后清掉落盘标记');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });

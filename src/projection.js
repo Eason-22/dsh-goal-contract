@@ -693,6 +693,39 @@ export function settlePendingQuestion(pending, callId, { status = PENDING_STATUS
 }
 
 /**
+ * 从一份持久化的会话事件列表里重放出「待答问题」清单（**纯函数**，fail-open）。
+ *
+ * ★ 用途（P6）：重启后旧会话还没被宿主加载时，`handle.stateOf(session)` 拿不到会话对象
+ *   ⇒ 读不到投影状态。这时读持久化会话存储里的全部事件（sessionlog.js 的四级级联），
+ *   用**同一份投影定义**（createGoalContractProjectionDefinition 的 init/apply）折一遍 ——
+ *   挂起状态本来就在事件日志里（tool/call goal_ask），不是靠时间或重启猜的。
+ * ★ 不按时间过期：所有事件都参与折叠，最早的问题只要没有 answered / voided 仍是 pending。
+ * ★ 失败/token 形状不对 ⇒ 返回空数组（绝不抛）。
+ *
+ * @param {unknown} events 会话事件数组（持久化日志重放出来的）。
+ * @param {string} [sessionId] 这个投影属于哪个会话。
+ * @returns {any[]} 待答问题清单（callId / status / questions 原样）。
+ */
+export function pendingEntriesFromSessionEvents(events, sessionId = '') {
+    const list = Array.isArray(events) ? events : [];
+    if (list.length === 0) return [];
+    try {
+        const definition = createGoalContractProjectionDefinition();
+        let state = definition.init({ sessionId: String(sessionId ?? '') }, 0);
+        for (const event of list) {
+            if (!event || typeof event !== 'object') continue;
+            state = definition.apply(state, event);
+        }
+        return pendingListOf(state?.pending).map((item) => (
+            item && typeof item === 'object' ? { ...item } : item
+        ));
+    } catch {
+     // degrade: 事件形状坏 / 折叠抛错 ⇒ 空数组（降级，绝不抛）
+        return [];
+    }
+}
+
+/**
  * 从工具调用的参数里读出「要作废哪些提问」（**纯函数**）。
  *
  * ★ 模型自己撤那条问题的入口：`ask({ voidCallIds: ['call-1'] })`。

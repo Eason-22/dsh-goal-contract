@@ -112,7 +112,7 @@ test('★★★ t225 反证：把源码改坏一处 ⇒ 必须有 ✘ 行且**�
     }
 });
 
-test('★★★ t225/t6 反证：破坏迁移后的新验收（方案标识符回流 / B+C 新常量与旧完成句退场）⇒ [2.1] 与 [2.3] 必须红且非零退出', () => {
+test('★★★ t225/t6 反证：破坏迁移后的新验收（方案标识符回流 / 新提醒节奏常量与旧完成句退场）⇒ [2.1] 与 [2.3] 必须红且非零退出', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-t225-migrate-'));
     try {
         for (const name of ['src', 'scripts', 'test']) {
@@ -137,34 +137,34 @@ test('★★★ t225/t6 反证：破坏迁移后的新验收（方案标识符�
         assert.notEqual(planRun.code, 0, '★★ [2.1] 有 ✘ 时退出码必须非零');
         fs.writeFileSync(notesPath, notesOrig, 'utf8');
 
-        // ② 迁移验收 [2.3]（B+C 新口径）：把 nudge 冷却阈值改坏（4 → 1）⇒ 新常量判据必须红。
+        // ② 迁移验收 [2.3]（2026-12-29 新口径）：把陈旧兜底步数阈值改坏（24 → 16）⇒ 新常量判据必须红。
         const reminderPath = path.join(dir, 'src', 'milestone-reminder.js');
         const reminderOrig = fs.readFileSync(reminderPath, 'utf8');
         const mutated = reminderOrig.replace(
-            'export const MILESTONE_NUDGE_MIN_STEPS = 4;',
-            'export const MILESTONE_NUDGE_MIN_STEPS = 1;',
+            'export const MILESTONE_STALE_MIN_STEPS = 24;',
+            'export const MILESTONE_STALE_MIN_STEPS = 16;',
         );
-        assert.notEqual(mutated, reminderOrig, '★ 变异必须真的改到源码（nudge 新常量锚点没变说明反证失效）');
+        assert.notEqual(mutated, reminderOrig, '★ 变异必须真的改到源码（陈旧兜底步数常量锚点没变说明反证失效）');
         fs.writeFileSync(reminderPath, mutated, 'utf8');
         const reminderRun = runEvidence(dir, script);
         const reminderFailed = readingLines(reminderRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
         assert.ok(reminderFailed.some((line) => line.startsWith('[2.3]')),
-            `★★ 新 nudge 冷却阈值被改坏 ⇒ [2.3] 必须报红（实际失败行：${reminderFailed.join(' / ') || '（无）'}）`);
+            `★★ 陈旧兜底步数阈值被改坏 ⇒ [2.3] 必须报红（实际失败行：${reminderFailed.join(' / ') || '（无）'}）`);
         assert.notEqual(reminderRun.code, 0, '★★ [2.3] 有 ✘ 时退出码必须非零');
         fs.writeFileSync(reminderPath, reminderOrig, 'utf8');
 
-        // ②b 再证新行为：把进度行上限改坏（120 → 999）⇒ [2.3] 的新口径常量/进度行判据必须红（不是只靠旧常量兼容断言）。
+        // ②b 再证新行为：把收尾确认复提醒步数阈值改坏（24 → 12）⇒ [2.3] 的新节奏常量判据必须红（不是只靠旧常量兼容断言）。
         const mutatedMax = reminderOrig.replace(
-            'export const MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS = 120;',
-            'export const MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS = 999;',
+            'export const MILESTONE_CLOSURE_MIN_STEPS = 24;',
+            'export const MILESTONE_CLOSURE_MIN_STEPS = 12;',
         );
-        assert.notEqual(mutatedMax, reminderOrig, '★ 变异必须真的改到源码（进度行上限锚点没变说明反证失效）');
+        assert.notEqual(mutatedMax, reminderOrig, '★ 变异必须真的改到源码（收尾确认步数锚点没变说明反证失效）');
         fs.writeFileSync(reminderPath, mutatedMax, 'utf8');
         const maxRun = runEvidence(dir, script);
         const maxFailed = readingLines(maxRun.stdout).filter((line) => /^\[\d+\.\d+\] ✘ /u.test(line));
         assert.ok(maxFailed.some((line) => line.startsWith('[2.3]')),
-            `★★ 进度行上限被改坏 ⇒ [2.3] 必须报红（实际失败行：${maxFailed.join(' / ') || '（无）'}）`);
-        assert.notEqual(maxRun.code, 0, '★★ [2.3] 新进度上限判据有 ✘ 时退出码必须非零');
+            `★★ 收尾确认步数阈值被改坏 ⇒ [2.3] 必须报红（实际失败行：${maxFailed.join(' / ') || '（无）'}）`);
+        assert.notEqual(maxRun.code, 0, '★★ [2.3] 新收尾确认阈值判据有 ✘ 时退出码必须非零');
         fs.writeFileSync(reminderPath, reminderOrig, 'utf8');
 
         // ②c 旧完成句运行路径退场判据：把旧符号以活代码形式塞回 index.js ⇒ [2.3] 必须红（不能只是注释残留）。

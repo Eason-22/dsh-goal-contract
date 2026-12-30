@@ -4,7 +4,8 @@
  *   A. toolFail / loop 阈值沿用 v2 配置（6 / 5）：阈值前不提醒；达阈值后下一模型步只有 v4 软句，
  *      没有 deny / agent.cancel / 异常红条；两条检测器互不连坐、消费一次即止。
  *   B. 空转经真实 turn-stopping → 下一 pre-step 注入：同一连续 idle 段只注入一次；恢复（用户新话 +
- *      模型正文 + 成功工具）后新一段再提醒一次；不 disarm、不 cancel、不写 idle/tool-fail/loop 异常红条；
+ *      模型正文 + 成功工具）后新一段再提醒一次；单独空转（无待答问题/无等待用户信号）不误 disarm、
+ *      不 cancel、不写 idle/tool-fail/loop 异常红条；等待用户时的暂停/恢复见 goal-ask-followup-wiring；
  *      soft.idle.enabled=false 时整段不注入。
  *   C. 文本重复：提前句（软提醒）→ 下一 pre-step 注入；硬截断仍是唯一停轮；截断后下一 pre-step 注入
  *      截断后句；soft.textRepeat.enabled=false ⇒ 不注入但硬截断照常；hard.textRepeat.enabled=false ⇒ 不截断。
@@ -218,10 +219,10 @@ test('A3 cua_run_code 内部子调用（宿主真实形状：name=cua + method=s
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// B. 空转：真实接线：一段一次、恢复重置、不 disarm/cancel、开关可关
+// B. 空转：真实接线：一段一次、恢复重置、无等待用户信号时不误停、开关可关
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('B1 空转经真实 turn-stopping → 下一 pre-step：一段只提醒一次；恢复后新段再提醒；不 disarm/cancel/红条', async () => {
+test('B1 空转经真实 turn-stopping → 下一 pre-step：一段只提醒一次；恢复后新段再提醒；无待答问题不误停、不 cancel/红条', async () => {
     const dir = makeTempDir('dsh-v4-beh-idle-');
     try {
         let cancelled = 0;
@@ -281,7 +282,7 @@ test('B1 空转经真实 turn-stopping → 下一 pre-step：一段只提醒一�
         assert.equal(secondSegment[0].text, idleSoftText(), '第二段仍是 v4 空转软提示原文');
 
         assert.equal(cancelled, 0, '空转不 cancel 回合（只提醒）');
-        assert.equal(disarmed, 0, '空转不 disarm 原生目标（旧 stop/disarm 路径已删）');
+        assert.equal(disarmed, 0, '只有空转、没有待答问题或其他等待用户信号 ⇒ 不误停原生目标（留给模型换思路）');
         const debts = await service.debts.list(sid);
         for (const gone of ['idle-interrupted', 'tool-fail-interrupted', 'loop-interrupted']) {
             assert.equal(debts.some((one) => String(one?.check ?? '') === gone), false, '空转不写红条记录：' + gone);

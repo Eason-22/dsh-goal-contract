@@ -4781,6 +4781,9 @@ export function injectionToggleEnabled(toggles, className) {
     return value !== false;
 }
 
+/** 收尾清单的字符上限（≤300 字，与 README 口径一致；按码点计）。 */
+export const CLOSING_LIST_MAX = 300;
+
 /**
  * 造**收尾清单**（一次，≤300 字）：目标完成 + 欠账汇总 + 全部未结 note（§5.2 第 4 条）。
  *
