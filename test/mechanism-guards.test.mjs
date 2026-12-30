@@ -221,8 +221,8 @@ const TEST_ONLY_WHITELIST = Object.freeze([
         //   §5.2.1「旧导出全部保留、语义不变」继续导出（兼容旧调用方/单测），但生产代码已不再调用它们
         //   （index.js 只 import planner/commit 等新函数）。逐项登记；清理归「旧死代码」单，删它要改契约。
         file: 'src/milestone-reminder.js',
-        names: ['milestoneReminderCoolingDown', 'milestoneReminderText'],
-        why: '旧里程碑提醒纯函数的兼容保留导出（契约 §5.2.1 要求旧导出全部保留、语义不变；运行层已改走 planner/commit，不再调用这两个旧函数）：只有测试与证据脚本在用；清理归「旧死代码」单',
+        names: ['milestoneReminderText'],
+        why: '旧里程碑提醒纯函数的兼容保留导出（运行层已改走 planner/commit，不再调用这个旧函数）：只有测试在用；清理归「旧死代码」单',
     },
     {
         file: 'src/queue.js',

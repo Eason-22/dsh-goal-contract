@@ -29,7 +29,6 @@ export const TASK_READINESS_STATE_DIR = '.agent-teams';
 export const TASK_READINESS_TEAM_FILE = 'team.json';
 export const TASK_READINESS_VERSION = 1;
 export const TASK_READINESS_LABEL = '已达标·待确认';
-export const TASK_READINESS_NOTICE_HEADLINE = '【已达标·待确认】';
 export const TASK_READINESS_STATUSES = Object.freeze([
     'ready', 'pending', 'blocked', 'unbound', 'inactive', 'no-team', 'degraded', 'unavailable',
 ]);
@@ -44,8 +43,6 @@ export const TASK_READINESS_MAX_TITLE_CHARS = 120;
 export const TASK_READINESS_MAX_SUBJECT_CHARS = 80;
 export const TASK_READINESS_MAX_EXCERPT_CHARS = 160;
 export const TASK_READINESS_MAX_NEXT_STEP_CHARS = 300;
-export const TASK_READINESS_NOTICE_MAX_ITEMS = 3;
-export const TASK_READINESS_NOTICE_MAX_CODEPOINTS = 600;
 
 /**
  * 声明 / 建任务时的 coverageOf 绑定引导（逐字；`goal_lifecycle(action:"declare")` 成功回执引用它）。
@@ -60,10 +57,6 @@ const TASK_REASONS = Object.freeze(['', 'not-completed', 'task-failed', 'task-ca
 const EVIDENCE_FIELD_WHITELIST = Object.freeze(['output', 'acceptanceResults', 'commandsRun', 'changedPaths']);
 
 // ── 字符串 / 数值小工具（全部码点安全、不抛错）───────────────────────────────
-
-function codepointsOf(text) {
-    return Array.from(String(text ?? '')).length;
-}
 
 /** 按 Unicode 码点截断（不切坏 surrogate pair）；超长时末尾加 `…` 并计入上限。 */
 function clipText(value, maxCodepoints) {
@@ -936,125 +929,5 @@ export function computeTaskReadiness(input = {}) {
     } catch {
         // degrade: 任何意外 → 空 unavailable（不抛错、不影响调用方）
         return emptyTaskReadiness('unavailable');
-    }
-}
-
-// ── 提醒文本（就绪）──────────────────────────────────────────────────────────
-
-function taskIdsForNotice(item) {
-    const tasks = Array.isArray(item?.tasks) ? item.tasks : [];
-    const passed = tasks.filter((one) => one && one.outcome === 'passed' && typeof one.id === 'string' && one.id.trim() !== '');
-    const picked = passed.length > 0 ? passed : tasks.filter((one) => one && typeof one.id === 'string' && one.id.trim() !== '');
-    const ids = [];
-    for (const one of picked) {
-        const id = one.id.trim();
-        if (!ids.includes(id)) ids.push(id);
-    }
-    return ids;
-}
-
-/**
- * 就绪提醒正文（≤600 码点；无 ready 项 → ''）。
- *
- * ★ 父子节点口径（t3/t4/t6 唯一）：
- *   · 父节点（`nodeOnly: true` / 带 `pendingChildKeys`，即 m1 级绑定命中仍有未勾验收子项的里程碑节点）：
- *     只写「节点 m1 绑定任务已通过（已达标·待确认）；仅指该节点，其下未勾验收子项 m1/a1、m1/a3 仍未勾」，
- *     绝不说整个里程碑 / 其子验收已达标，也不给整条 accept 模板；
- *   · 验收叶子 / 无子项的独立里程碑：仍点名条目原文与通过任务；
- *   · 可选 `pendingItems`（未勾项清单，如 collectPendingMilestoneItems 的输出）：给出未勾总数 N，
- *     说明未勾项仍未勾、不会自动勾选。
- *
- * @param {{teamId?: string, items?: any[], pendingItems?: any[]}} [input]
- * @param {{maxItems?: number}} [options]
- * @returns {string}
- */
-export function buildTaskReadinessNotice(input = {}, options = {}) {
-    try {
-        const safeInput = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-        const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
-        const teamId = safeInput.teamId;
-        const items = safeInput.items;
-        const maxItems = safeOptions.maxItems === undefined ? TASK_READINESS_NOTICE_MAX_ITEMS : safeOptions.maxItems;
-        const source = Array.isArray(items) ? items : [];
-        const ready = source.filter((one) => one && typeof one === 'object'
-            && one.state === 'ready'
-            && typeof one.targetKey === 'string' && one.targetKey.trim() !== '');
-        if (ready.length === 0) return '';
-        // 可选未勾清单：只取 key（对象 {key} 或字符串）；给未勾总数 N，不改写任何项的勾选态。
-        const rawPending = Array.isArray(safeInput.pendingItems) ? safeInput.pendingItems : [];
-        const pendingKeys = [];
-        for (const one of rawPending) {
-            const key = typeof one === 'string' ? one.trim() : (one && typeof one === 'object' && typeof one.key === 'string' ? one.key.trim() : '');
-            if (key === '' || pendingKeys.includes(key)) continue;
-            pendingKeys.push(key);
-        }
-        const pendingCount = pendingKeys.length;
-        let limit = Number.isFinite(Number(maxItems)) ? Math.floor(Number(maxItems)) : TASK_READINESS_NOTICE_MAX_ITEMS;
-        limit = Math.min(TASK_READINESS_NOTICE_MAX_ITEMS, Math.max(1, limit));
-        const selected = ready.slice(0, limit);
-        const remaining = ready.length - selected.length;
-        const team = typeof teamId === 'string' ? teamId.trim() : '';
-        void team;
-        const header = `${TASK_READINESS_NOTICE_HEADLINE}以下 ${selected.length} 项绑定任务已通过（${TASK_READINESS_LABEL}），但账本还没勾选（不会自动勾选；验收仍走既有判据）：`;
-        const footer = '下一步：先用 goal_milestone(action:"list") 查看证据线索，再按既有验收判据用 goal_milestone(action:"accept", …) 提交验收。';
-        const moreLine = remaining > 0
-            ? `…另有 ${remaining} 条绑定任务已通过（${TASK_READINESS_LABEL}），用 goal_milestone(action:"list") 查看。`
-            : '';
-
-        const compose = (titleLimit, compact = false) => {
-            const keyMax = compact ? 16 : 32;
-            const idEachMax = compact ? 12 : 16;
-            const idsMax = compact ? 24 : 40;
-            const childMax = compact ? 24 : 48;
-            const lines = [header];
-            if (pendingCount > 0) {
-                lines.push(compact
-                    ? `当前目标仍有未勾项 ${pendingCount} 项仍未勾（不会自动勾选）。`
-                    : `当前目标仍有 ${pendingCount} 项未勾项仍未勾（不会自动勾选）；以上仅指对应绑定对象，不代表未勾项已完成。`);
-            }
-            for (const item of selected) {
-                const keyRaw = String(item.targetKey).trim();
-                const key = clipText(keyRaw, keyMax);
-                const titleRaw = typeof item.title === 'string' ? item.title.trim() : '';
-                const title = titleRaw === '' ? '' : ` ${clipText(titleRaw, titleLimit)}`;
-                const ids = taskIdsForNotice(item).map((id) => clipText(id, idEachMax)).join('、');
-                const idText = ids === '' ? '—' : clipText(ids, idsMax);
-                const childrenRaw = Array.isArray(item.pendingChildKeys)
-                    ? item.pendingChildKeys.filter((one) => typeof one === 'string' && one.trim() !== '').map((one) => one.trim())
-                    : [];
-                const children = childrenRaw.length > 0
-                    ? childrenRaw
-                    : pendingKeys.filter((one) => one.startsWith(`${keyRaw}/`));
-                const isAcceptance = item.kind === 'acceptance' || (item.kind !== 'milestone' && keyRaw.includes('/'));
-                const nodeOnly = isAcceptance === false && (item.nodeOnly === true || children.length > 0);
-                if (nodeOnly) {
-                    // 父节点：只代表节点自身绑定通过，绝不写成整个里程碑/其未勾子验收已达标。
-                    const childText = children.length > 0 ? clipText(children.join('、'), childMax) : '';
-                    lines.push(childText !== ''
-                        ? `· 节点 ${key} 绑定任务已通过（${TASK_READINESS_LABEL}）；仅指该节点，其下未勾验收子项 ${childText} 仍未勾（任务 ${idText} completed）`
-                        : `· 节点 ${key} 绑定任务已通过（${TASK_READINESS_LABEL}）；仅指该节点绑定，其下未勾验收子项仍未勾（任务 ${idText} completed）`);
-                } else if (isAcceptance) {
-                    lines.push(`· ${key}${title} — ${TASK_READINESS_LABEL}（任务 ${idText} completed）`);
-                } else {
-                    lines.push(`· ${key}${title} — ${TASK_READINESS_LABEL}（任务 ${idText} completed）`);
-                }
-            }
-            if (moreLine !== '') lines.push(moreLine);
-            lines.push(footer);
-            return lines.join('\n');
-        };
-        for (const titleLimit of [24, 16, 8, 0]) {
-            const text = compose(titleLimit, false);
-            if (codepointsOf(text) <= TASK_READINESS_NOTICE_MAX_CODEPOINTS) return text;
-        }
-        for (const titleLimit of [16, 8, 0]) {
-            const text = compose(titleLimit, true);
-            if (codepointsOf(text) <= TASK_READINESS_NOTICE_MAX_CODEPOINTS) return text;
-        }
-        // 极端长 key / 团队无关字段：兜底按码点截断，保证上限
-        return clipText(compose(0, true), TASK_READINESS_NOTICE_MAX_CODEPOINTS);
-    } catch {
-        // degrade: 文案构造失败 → 空串
-        return '';
     }
 }

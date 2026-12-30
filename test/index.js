@@ -605,7 +605,7 @@ import './idle-subagent-waiting.test.mjs';
 import './plan-removal.test.mjs';
 import './state-notes-payload.test.mjs';
 import './milestone-contract.test.mjs';
-//   · milestone-reminder.test.mjs / milestone-reminder-wiring.test.mjs：里程碑更新提醒纯函数 + 运行层接线（impl-B）。
+//   · milestone-reminder.test.mjs / milestone-reminder-wiring.test.mjs：里程碑提醒（陈旧兜底 + 目标收尾确认）纯函数 + 运行层接线（2026-12-29 改造）。
 //   · temp-artifact-tempdir.test.mjs：系统临时目录 temp-artifact 口径（impl-B）。
 //   · plan-runtime-removal.test.mjs：运行层移除执行方案钩子 / 不清理旧 data 的守卫（impl-B）。
 import './milestone-reminder.test.mjs';
@@ -674,7 +674,7 @@ import './temp-sandbox-guard.test.mjs';
 //   · task-readiness-state.test.mjs：状态载荷接线 taskReadiness（state-route + projection reader；回调可空 / 抛错降级 / 不串会话）。
 //   · task-readiness-tools.test.mjs：goal_milestone(list) 任务联动块 + goal_lifecycle 成功回执 bindingGuidance。
 //   · task-readiness-client.test.mjs：面板徽章纯校验/透传/渲染（ready 才出徽章，不自动勾选）。
-//   · task-readiness-wiring.test.mjs：index 运行层接线（就绪/进度/陈旧提醒、预算、缓存失效、不自动 accept）。
+//   · task-readiness-wiring.test.mjs：index 运行层接线（只读任务联动数据、预算、缓存失效、不自动 accept；不再单独注入就绪提醒）。
 //   · host-0-4-compat.test.mjs：宿主 0.4 小兼容（schemastery peer 范围 + environment/change 未知事件原样返回）。
 import './task-readiness.test.mjs';
 import './task-readiness-state.test.mjs';
@@ -682,6 +682,8 @@ import './task-readiness-tools.test.mjs';
 import './task-readiness-client.test.mjs';
 import './task-readiness-wiring.test.mjs';
 import './host-0-4-compat.test.mjs';
+// ── P3 收尾清单构建器真实行为用例（300 字上限常量被删会当场 ReferenceError 变红）──
+import './closing-list.test.mjs';
 const SHIM_SOURCE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
 /**

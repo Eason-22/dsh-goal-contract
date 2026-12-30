@@ -1,11 +1,10 @@
 /**
- * task-175：服务端那半的三件事。
+ * task-175 / v4：服务端那半的三件事。
  *
- *   ① 空转拦截（stop）⇒ 账本里多一条 `check='idle-interrupted'` 的异常提醒记录
- *      （前端 `collectInterruptRecords` 读得到 ⇒ 那条常驻红条读得到）；
- *      **提示阶段（hint / escalate）不写**（那是给模型的提醒，不是给用户看的拦截）。
- *   ② 子代理被强制打断 ⇒ 留一条「待主代理处理」的记录，主代理下一轮 pre-step 收到一句注入；
- *      主代理自己被打断 ⇒ **收不到**（那条是给用户看红条的）；拿不到父子关系 ⇒ 不猜、只记 warn。
+ *   ① 子代理被强制打断 ⇒ 留一条「待主代理处理」的记录，主代理下一轮 pre-step 收到一句注入；
+ *      现在唯一会真正打断的只有**文本重复硬截断**（`text-repeat-interrupted`）——
+ *      工具连续失败 / 原地打转 / 空转只提醒、不停轮，旧原因枚举不得复活。
+ *   ② 主代理自己被打断 ⇒ **收不到**（那条是给用户看红条的）；拿不到父子关系 ⇒ 不猜、只记 warn。
  *   ③ onboarding 两处偏差：读失败 ⇒ `shouldShow=false`；写失败 ⇒ 载荷里的 `shouldShow=false`；
  *      真·首次安装（文件不存在）⇒ 仍然该弹。
  *
@@ -41,17 +40,21 @@ const __dshSandbox = createSandboxOnce({ kind: 'test', owner: 'dsh-goal-contract
 
 // ── ② 子代理被打断 ⇒ 通知主代理（不弹前端） ───────────────────────────────
 
-test('★ 四种强制打断的中文原因（工具连续失败 / 原地打转 / 输出重复 / 空转）', () => {
-  assert.equal(subagentInterruptReasonText('tool-fail-interrupted'), '工具连续失败');
-  assert.equal(subagentInterruptReasonText('loop-interrupted'), '原地打转');
+test('★ 子代理打断原因只剩文本重复硬截断；旧 toolFail/loop/idle 原因枚举已清理', () => {
   assert.equal(subagentInterruptReasonText('text-repeat-interrupted'), '输出重复');
-  assert.equal(subagentInterruptReasonText('idle-interrupted'), '空转');
+  assert.equal(subagentInterruptReasonText('tool-fail-interrupted'), '被强制打断', '★ 旧的工具连续失败不再是子代理打断原因');
+  assert.equal(subagentInterruptReasonText('loop-interrupted'), '被强制打断', '★ 旧的原地打转不再是子代理打断原因');
+  assert.equal(subagentInterruptReasonText('idle-interrupted'), '被强制打断', '★ 旧的空转不再是子代理打断原因');
   assert.equal(subagentInterruptReasonText('不认识'), '被强制打断', '★ 不认识的 check 也有话可说');
   assert.deepEqual(
-    Object.keys(SUBAGENT_INTERRUPT_REASONS).sort(),
-    ['idle-interrupted', 'loop-interrupted', 'text-repeat-interrupted', 'tool-fail-interrupted'],
-    '★ 四种打断各有一个中文原因',
+    Object.keys(SUBAGENT_INTERRUPT_REASONS),
+    ['text-repeat-interrupted'],
+    '★ 实际会发生的子代理打断只剩文本重复这一条',
   );
+  const src = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  for (const gone of ['tool-fail-interrupted', 'loop-interrupted', 'idle-interrupted']) {
+    assert.equal(src.includes(gone), false, '★ index.js 不得再保留旧原因键：' + gone);
+  }
 });
 
 test('★ 子代理被打断 ⇒ 主代理下一轮 pre-step 收到那句提示；子代理自己收不到', () => {
@@ -63,9 +66,9 @@ test('★ 子代理被打断 ⇒ 主代理下一轮 pre-step 收到那句提示�
     rootSessionId: target.rootSessionId,
     sessionId: 'sub-1',
     label: 'impl-server2',
-    check: 'idle-interrupted',
-    reason: '空转',
-    content: '空转被拦截：debug:window-too-few-rounds',
+    check: 'text-repeat-interrupted',
+    reason: '输出重复',
+    content: '输出连续重复，已被硬截断',
     at: 1,
   });
   assert.equal(takeSubagentInterruptNotice(pending, 'sub-1'), '', '★ 子代理自己的 pre-step 取不到');
@@ -74,8 +77,8 @@ test('★ 子代理被打断 ⇒ 主代理下一轮 pre-step 收到那句提示�
   assert.notEqual(notice, '', '★ 主代理下一轮 pre-step 收到那句提示');
   assert.equal(notice.includes('impl-server2'), true, '★ 写清是哪个子代理（标签）');
   assert.equal(notice.includes('sub-1'), true, '★ 写清是哪个子代理（会话 id）');
-  assert.equal(notice.includes('空转'), true, '★ 写清因为什么被打断');
-  assert.equal(notice.includes('空转被拦截：debug:window-too-few-rounds'), true, '★ 写清原文摘要');
+  assert.equal(notice.includes('输出重复'), true, '★ 写清因为什么被打断');
+  assert.equal(notice.includes('输出连续重复，已被硬截断'), true, '★ 写清原文摘要');
   assert.equal(takeSubagentInterruptNotice(pending, 'root-1'), '', '★ 取一次就删（免得每轮念一遍）');
 });
 

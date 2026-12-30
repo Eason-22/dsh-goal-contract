@@ -2,7 +2,7 @@
  * 宿主 0.4.0-alpha.1 小兼容（t6）：
  *   · package.json：@deepseek-ai/schemastery peer 范围同时容纳旧宿主 3.18.4+ 正式族（0.3.0-rc.5 用 ~3.20.1）
  *     与 0.4.0-alpha.1 用的 3.20.2-alpha.* 预发布族（0.4.0-alpha.2 用 ~3.20.2-alpha.4）；
- *     版本号仍 0.5.8、engines.dsh 不变、未接 auxiliary-model；
+ *     版本号 0.5.9、engines.dsh 不变、未接 auxiliary-model；
  *   · 新会话事件 environment/change：投影 apply 原样返回同一引用（不推进 refreshSeq/pending/payload）；
  *     sessionlog 解析/最后一轮助手正文不受夹入的 environment/change 行影响；
  *     运行层 session/event 收到 environment/change（含空/怪异 data）不抛、不推进 stepSeq/currentTurns、
@@ -32,10 +32,10 @@ const NOW = 1_700_000_000_000;
 
 const readPkg = () => JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
 
-test('H0-1 package.json：schemastery peer 范围两段并集；版本仍 0.5.8、engines 不变；无 auxiliary-model', () => {
+test('H0-1 package.json：schemastery peer 范围两段并集；版本 0.5.9、engines 不变；无 auxiliary-model', () => {
     const pkg = readPkg();
     assert.equal(pkg.name, 'dsh-goal-contract');
-    assert.equal(pkg.version, '0.5.8', '本轮不改版本号');
+    assert.equal(pkg.version, '0.5.9', '发版版本号');
     assert.equal(pkg.engines?.dsh, '>=0.2.1-alpha.4', 'engines.dsh 已容纳 0.4.0-alpha.1，不动');
     assert.equal(pkg.engines?.node, '>=24');
     const range = pkg.peerDependencies?.['@deepseek-ai/schemastery'];
@@ -136,7 +136,9 @@ test('H0-4 运行层：environment/change 不推进步数/轮次、不写审计�
         assert.ok(Array.isArray(decided?.messages));
         await flushBoundedAppends();
         const stateBefore = fs.readFileSync(statePath, 'utf8');
-        const auditBefore = fs.readFileSync(auditPath, 'utf8');
+        const readAudit = () => (fs.existsSync(auditPath) ? fs.readFileSync(auditPath, 'utf8') : '');
+        const auditBefore = readAudit();
+        assert.equal(auditBefore, '', '改造后首步不再注入就绪提醒 / 进度行，因此不产生注入审计');
         assert.equal(JSON.parse(stateBefore).sessions[SID].stepSeq, 1);
         // 喂各种 environment/change：不抛、不改任何状态/审计
         const sessionHandler = handlers.get('session/event');
@@ -153,21 +155,22 @@ test('H0-4 运行层：environment/change 不推进步数/轮次、不写审计�
         }
         await flushBoundedAppends();
         const stateAfter = fs.readFileSync(statePath, 'utf8');
-        const auditAfter = fs.readFileSync(auditPath, 'utf8');
-        assert.equal(stateAfter, stateBefore, 'environment/change 不得推进 stepSeq/currentTurns/里程碑状态/进度指纹');
+        const auditAfter = readAudit();
+        assert.equal(stateAfter, stateBefore, 'environment/change 不得推进 stepSeq/currentTurns/里程碑状态/未勾计时');
         assert.equal(auditAfter, auditBefore, 'environment/change 不得写注入审计');
         const sess = JSON.parse(stateAfter).sessions[SID];
         assert.equal(sess.stepSeq, 1);
-        assert.equal(sess.lastProgressTurn, 1);
         assert.equal(sess.lastPendingChangeStep, 1);
-        // 后续正常 pre-step（turn2）：同一状态不重复进度/不产生新审计；stepSeq 只因模型步 +1
+        assert.equal(sess.lastPendingChangeTurn, 1);
+        // 后续正常 pre-step（turn2）：同一状态不产生新审计；stepSeq 只因模型步 +1，未勾计时不重置
         const second = await step(2);
         assert.ok(Array.isArray(second?.messages));
         await flushBoundedAppends();
         const afterSecond = JSON.parse(fs.readFileSync(statePath, 'utf8')).sessions[SID];
         assert.equal(afterSecond.stepSeq, 2, '只有真正 pre-step 才推进模型步');
-        assert.equal(afterSecond.lastProgressTurn, 1, '状态未变不重发进度');
-        assert.equal(fs.readFileSync(auditPath, 'utf8'), auditBefore, '第二步无新提醒/新审计');
+        assert.equal(afterSecond.lastPendingChangeStep, 1, '状态未变未勾计时不重置');
+        assert.equal(afterSecond.lastPendingChangeTurn, 1);
+        assert.equal(readAudit(), auditBefore, '第二步无新提醒/新审计（未到 24 步/3 轮）');
         // turn-stopping 仍正常（不阻断、不抛）
         const stopping = await handlers.get('agent/turn-stopping')({ agent: { session: { id: SID } } });
         assert.equal(stopping, undefined);

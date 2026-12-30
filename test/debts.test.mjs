@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { apply } from '../src/index.js';
+import { MILESTONE_CLOSURE_REMINDER_TEXT } from '../src/milestone-reminder.js';
 import { buildGoalToolDefinitions, createDebtService, NOTE_ACTIONS } from '../src/tools.js';
 import { createLedger, memoryLedgerPort } from '../src/ledger.js';
 // ★★★ v5（0.5.0）/ P3-1：欠账的写入口已随老工具下线 ⇒ 老欠账用夹具直接写账本。
@@ -668,8 +669,12 @@ test('开工前注入（v4）：会话第一轮 pre-step 不再注入欠账/会�
       { agent: { session: { id: 's1' } } },
       async () => decision,
     );
-    // ★★ v4：欠账汇总不再每轮注入；旧「会话开始状态行」通道也已删除 ⇒ 第一轮一条注入都没有。
-    assert.equal(first.messages.length, 1, '第一轮只有原始用户消息，不再有状态行/欠账简报');
+    // ★★ v4：欠账汇总不再每轮注入；旧「会话开始状态行」通道也已删除。2026-12-29 起该契约全部条目已勾选，
+    //   按新口径唯一允许的系统注入是【目标收尾确认提醒】（全部勾选但目标尚未标记完成）。
+    const firstSystem = first.messages.filter((m) => m?.source?.kind === 'system')
+      .map((m) => (Array.isArray(m?.content) ? m.content.map((part) => String(part?.text ?? '')).join('') : String(m?.content ?? '')));
+    assert.equal(first.messages.length, 2, '第一轮只有原始用户消息 + 目标收尾确认提醒，不再有状态行/欠账简报');
+    assert.deepEqual(firstSystem, [MILESTONE_CLOSURE_REMINDER_TEXT], '★ 唯一系统注入是目标收尾确认提醒（逐字）');
     const firstJson = JSON.stringify(first.messages);
     assert.ok(!/补 README/.test(firstJson), '★★ 欠账不许贴进上下文（并入收尾清单）');
     assert.ok(!/目标：/.test(firstJson), '★★ 旧会话开始状态行注入已退场');
@@ -785,8 +790,11 @@ test('F-A 开工前注入（v4）：无债/记欠账后再跑 pre-step 都不注
       { agent: { session: { id: 's1' } } },
       async () => idleDecision,
     );
-    // ★★ v4：旧会话开始状态行注入也已删除；第一轮不注入任何内容。
-    assert.equal(first.messages.length, 1, '★ 第一轮无状态行、无欠账简报');
+    // ★★ v4：旧会话开始状态行注入也已删除；该契约全部条目已勾选 → 第一轮唯一系统注入是目标收尾确认提醒（逐字）。
+    const firstSystem = first.messages.filter((m) => m?.source?.kind === 'system')
+      .map((m) => (Array.isArray(m?.content) ? m.content.map((part) => String(part?.text ?? '')).join('') : String(m?.content ?? '')));
+    assert.equal(first.messages.length, 2, '★ 第一轮无状态行、无欠账简报，只有目标收尾确认提醒');
+    assert.deepEqual(firstSystem, [MILESTONE_CLOSURE_REMINDER_TEXT], '★ 唯一系统注入是目标收尾确认提醒（逐字）');
     assert.ok(!/目标：/.test(JSON.stringify(first.messages)), '★ 旧会话开始状态行不再出现');
 
     // ② 中途**真实 add** 记一条欠账（走 createDebtService.add → 账本）。

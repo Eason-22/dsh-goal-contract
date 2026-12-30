@@ -41,10 +41,9 @@ const BANNED_WORDS = Object.freeze([
  *       且证据摘录本身也带着某个登记词；行号漂移或原文不再含词 ⇒ 校验报错（见下方反证用例）。
  *   ★ 扫描读数（文件数 / 格数 / 放行格数 / 违规数）全部由扫描现算，不写死。
  *
- *   豁免文件 × 词清单（4 个文件）：
+ *   豁免文件 × 词清单（3 个文件；2026-12-29 起 milestone-reminder.js 不再提及 AgentTeams，已删该失效豁免）：
  *     · src/task-readiness.js → agent-teams, agent_teams, AgentTeams, AgentTeam
  *     · src/tools.js          → agent-teams, AgentTeams, AgentTeam
- *     · src/milestone-reminder.js → AgentTeams, AgentTeam（仅 JSDoc）
  *     · src/index.js          → agent-teams（仅注释）
  */
 const ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
@@ -54,9 +53,9 @@ const ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
         evidence: Object.freeze([
             'src/task-readiness.js:4 * ★ 它只做一件事：读当前工作区 `.agent-teams/<teamId>/team.json`（只读），把 AgentTeams 任务的通过记录',
             "src/task-readiness.js:28 export const TASK_READINESS_STATE_DIR = '.agent-teams';",
-            'src/task-readiness.js:54 export const TASK_BINDING_GUIDANCE_TEXT = ... AgentTeams ... agent_teams_create_task ... agent_teams_edit_plan ...',
-            'src/task-readiness.js:561 : `.agent-teams/${tid}/${TASK_READINESS_TEAM_FILE}`,',
-            'src/task-readiness.js:870 path: `.agent-teams/${teamId}/${TASK_READINESS_TEAM_FILE}`,',
+            'src/task-readiness.js:51 export const TASK_BINDING_GUIDANCE_TEXT = ... AgentTeams ... agent_teams_create_task ... agent_teams_edit_plan ...',
+            'src/task-readiness.js:554 : `.agent-teams/${tid}/${TASK_READINESS_TEAM_FILE}`,',
+            'src/task-readiness.js:863 path: `.agent-teams/${teamId}/${TASK_READINESS_TEAM_FILE}`,',
         ]),
     }),
     'src/tools.js': Object.freeze({
@@ -69,18 +68,11 @@ const ECOSYSTEM_WORD_EXEMPTIONS = Object.freeze({
             'src/tools.js:6194 // ★★★ 2026-12-26（B+C）：**只读任务联动回调**（由 index.js 注入：读契约 + 账本 + `<workspace>/.agent-teams`',
         ]),
     }),
-    'src/milestone-reminder.js': Object.freeze({
-        words: Object.freeze(['AgentTeams', 'AgentTeam']),
-        reason: '仅模块头 JSDoc 说明提醒语义「AgentTeams 绑定任务全部通过 → 已达标·待确认」（契约 §5.2）；本模块不读团队文件、不依赖 AgentTeams，只 import rules.js / ledger.js',
-        evidence: Object.freeze([
-            'src/milestone-reminder.js:5 *   · 观测驱动：就绪提醒（AgentTeams 绑定任务全部通过 → 「已达标·待确认」）、',
-        ]),
-    }),
     'src/index.js': Object.freeze({
         words: Object.freeze(['agent-teams']),
         reason: '仅注释说明 taskReadinessOf 回调读取 <workspace>/.agent-teams/<teamId>/team.json 的只读路径（契约 §5.6）；实际读盘在 src/task-readiness.js',
         evidence: Object.freeze([
-            'src/index.js:6271 // ★★ 2026-12-26（t6）：任务联动就绪回调 — 只读账本 + 只读 `.agent-teams/<teamId>/team.json`；',
+            'src/index.js:6269 // ★★ 2026-12-26（t6）：任务联动就绪回调 — 只读账本 + 只读 `.agent-teams/<teamId>/team.json`；',
         ]),
     }),
 });
@@ -513,10 +505,9 @@ test('★ 通用性反证：C 的生态词豁免是窄的 —— 非集成文件
     const staleProblems = validateEcosystemExemptions(new Map([
         ['task-readiness.js', '// 这个文件里已经没有任何被豁免的生态词了'],
         ['tools.js', '// 同样没有'],
-        ['milestone-reminder.js', '// 同样没有'],
         ['index.js', '// 同样没有'],
     ]));
-    assert.ok(staleProblems.length >= 4, '★ 每个登记文件的豁免词都不再出现时必须逐文件报问题（失效豁免要删）');
+    assert.ok(staleProblems.length >= 3, '★ 每个登记文件的豁免词都不再出现时必须逐文件报问题（失效豁免要删）');
     assert.ok(staleProblems.some((line) => line.includes('src/task-readiness.js')), '★ 问题必须点名失效的登记文件');
 });
 

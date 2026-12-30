@@ -320,7 +320,9 @@ test('★ t13（G-A，判别力）：先 waiting 若干回合 → 再真正空�
         assert.equal(rows[3].text, idleSoftText(), '★ 第一次判空转送 v4 空转软提示原文：' + rows[3].text);
         assert.ok(rows.slice(4).every((r) => r.text === ''), '★ 同段后续回合不再重复提醒');
         assert.ok(rows.slice(3).every((r) => r.stop === false), '★ 空转永不停轮（没有 stop）');
-        assert.ok(rows.every((r) => !r.text.includes('goal_ask')), '★★ 任何一轮都不再注入 goal_ask 卡提示');
+        assert.equal(rows[3].text, idleSoftText(), '★★ 空转软提示已改写：区分换思路与用 goal_ask 挂起并停手等回复');
+        assert.ok(rows[3].text.includes('goal_ask(action:"ask")'), '★★ 指导挂起问题的句子在空转软提示里（不是旧 ask 卡字段）');
+        assert.ok(rows.slice(4).every((r) => r.text === ''), '★★ 同段后续回合不再重复注入任何提示');
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

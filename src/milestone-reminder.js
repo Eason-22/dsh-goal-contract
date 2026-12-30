@@ -1,17 +1,19 @@
 /**
- * 里程碑更新提醒（`milestone-reminder`）—— **纯函数模块**（零 IO、确定性、坏输入不抛错）。
+ * 里程碑提醒（`milestone-reminder`）—— **纯函数模块**（零 IO、确定性、坏输入不抛错）。
  *
- * ★ 口径（B+C 计划，状态 v3；旧 24 步 / 4 turn 完成句口径仅作导出兼容，不再驱动运行层）：
- *   · 观测驱动：就绪提醒（AgentTeams 绑定任务全部通过 → 「已达标·待确认」）、
- *     陈旧兜底（连续 16 个模型步无验收更新且仍有未勾项 → 带未勾清单提醒一次）、
- *     极短进度行（每回合首步且状态指纹变化 → 一行 ≤120 码点）；
- *   · 只提醒 active + started 且存在未勾项的目标；已勾 / 已豁免 / 已结案 / 非 active 一律不提；
- *   · 节流按**未解决状态**：就绪事件留在 `readyPending`，4 步冷却只限频不丢事件；
- *     同一目标同一任务签名只提醒一次，签名变化 / 重新就绪才算新事件；
- *   · 进度行不占就绪 / 陈旧提醒的冷却；本模块只产出 Plan / 提交后的状态，不注入、不写盘；
- *   · 不自动勾选、不改账本、不绕过验收：`已达标·待确认` 只是任务侧证据就绪的显示标签，
- *     未勾项在进度行 / 陈旧兜底眼里仍是未勾；落盘与注入接线在 src/index.js。
- *   · 旧导出（完成句切句、24/4 冷却、固定 179 字文案）保留供旧调用方/旧单测引用，语义不变。
+ * ★ 现行口径（状态 v4；旧 24 步 / 4 turn 完成句等导出仅作兼容保留，不再驱动运行层）：
+ *   · 陈旧兜底：目标 active + started 且有未勾项；距未勾清单最近变化（首次为首次具备资格）
+ *     至少 24 个模型步 AND 至少 3 个轮次；且距上次实际注入（或关闭被抑制的尝试）
+ *     同样至少 24 步 AND 3 轮 → 带未勾清单的【里程碑更新提醒·兜底】提醒一次；
+ *   · 目标收尾确认提醒：目标 active + started、至少有一条里程碑/验收项、所有条目已勾选或豁免、
+ *     且目标尚未真正标记完成（complete-requested 等用户确认仍算未完成）→ 全部勾选后的
+ *     下一个模型步立即提醒一次【目标收尾确认提醒】；之后距上次实际提醒至少 24 步 AND 3 轮
+ *     再提醒，直到目标真正完成才停止；中途新增未完成项则本条暂停，再次全部勾完重新触发；
+ *   · 不向对话注入就绪提醒或进度行；`已达标·待确认` 只作为任务侧证据标签保留在面板 /
+ *     goal_milestone(list)，并可作陈旧兜底未勾清单里已就绪项的标注；
+ *   · 开关关闭时不注入、不补发、不更新实际注入时间；关闭被抑制时记一次尝试，重开不补发；
+ *   · 本模块只产出 Plan / 提交后的状态，不注入、不写盘；不自动勾选、不改账本；
+ *   · 旧导出（完成句切句、24/4 冷却、固定 179 字更新文案、未过提醒文案）保留供旧调用方引用，语义不变。
  *
  * ★ 依赖：只 import ./rules.js 的契约纯函数与 ./ledger.js 的归约纯函数；
  *   rules.js **不** import 本模块（不成环）；本模块不 import index.js。
@@ -21,54 +23,51 @@
 
 import { contractMilestones } from './rules.js';
 import {
-    completionRequestOf,
     reduceAcceptanceState,
     reduceGoalState,
-    waitingHumanOf,
 } from './ledger.js';
 
 /** 注入类名（唯一；与 rules.js 的 INJECTION_TOGGLE_CLASSES、client 的镜像同名）。 */
 export const MILESTONE_REMINDER_CLASS = 'milestone-reminder';
-/** 冷却：至少 24 个模型步。 */
+/** 旧完备提醒（24 步 / 4 turn）纯函数兼容常量：仅 milestoneReminderCoolingDown 使用，不驱动运行层。 */
 export const MILESTONE_REMINDER_MIN_STEPS = 24;
-/** 冷却：至少 4 个 turn。 */
+/** 旧完备提醒（24 步 / 4 turn）纯函数兼容常量：仅 milestoneReminderCoolingDown 使用，不驱动运行层。 */
 export const MILESTONE_REMINDER_MIN_TURNS = 4;
 /** 状态文件名（落在 <stateDir> 下）。 */
 export const MILESTONE_REMINDER_STATE_FILE = 'milestone-reminder.json';
-/** 状态文件版本（v3：v2 继承字段 + 进度指纹 / 未勾签名 / 陈旧尝试 / readyPending / readyNotified；v1 / v2 可读）。 */
-export const MILESTONE_REMINDER_STATE_VERSION = 3;
-/** 就绪 / 陈旧提醒两次实际注入之间的最小模型步差（冷却只限频，不丢未解决事件）。 */
-export const MILESTONE_NUDGE_MIN_STEPS = 4;
-/** 未勾清单无变化且无提醒注入的陈旧阈值（模型步）。 */
-export const MILESTONE_STALE_MIN_STEPS = 16;
-/** 极短进度行最大 Unicode 码点数。 */
-export const MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS = 120;
-/** 极短进度行抬头。 */
-export const MILESTONE_PROGRESS_LINE_HEADLINE = '【目标进度】';
+/** 状态文件版本（v4：移除就绪/进度状态；v1/v2/v3 可读，未知字段归一化时丢弃）。 */
+export const MILESTONE_REMINDER_STATE_VERSION = 4;
+/** 陈旧兜底：首次/未勾清单变化后至少等待的模型步数。 */
+export const MILESTONE_STALE_MIN_STEPS = 24;
+/** 陈旧兜底：首次/未勾清单变化后至少等待的轮次数。 */
+export const MILESTONE_STALE_MIN_TURNS = 3;
+/** 目标收尾确认提醒：两次实际提醒之间至少间隔的模型步数。 */
+export const MILESTONE_CLOSURE_MIN_STEPS = 24;
+/** 目标收尾确认提醒：两次实际提醒之间至少间隔的轮次数。 */
+export const MILESTONE_CLOSURE_MIN_TURNS = 3;
 /** 陈旧兜底提醒抬头。 */
 export const MILESTONE_STALE_REMINDER_HEADLINE = '【里程碑更新提醒·兜底】';
 /** 陈旧兜底文案列出的未勾项上限。 */
 export const MILESTONE_STALE_REMINDER_MAX_ITEMS = 5;
 /** 陈旧兜底文案最大 Unicode 码点数。 */
 export const MILESTONE_STALE_REMINDER_MAX_CODEPOINTS = 800;
-/** `readyPending` / `readyNotified` 各最多保留条数（归一化截断）。 */
-export const MILESTONE_READY_TRACK_LIMIT = 100;
 /** 任务侧证据就绪的显示标签（逐字；与 task-readiness.js 的 TASK_READINESS_LABEL 必须一致，由各自单测断言）。 */
 const MILESTONE_TASK_READY_LABEL = '已达标·待确认';
-/** 就绪提醒一次最多点名的目标数（与 task-readiness.js 的 TASK_READINESS_NOTICE_MAX_ITEMS 同值；本模块不 import 它）。 */
-const MILESTONE_READY_ACTION_MAX_ITEMS = 3;
 /** 陈旧兜底最多列出的条数硬上限（入参 maxItems 夹在 1..10）。 */
 const MILESTONE_STALE_REMINDER_MAX_ITEMS_CEILING = 10;
 /** 状态里字符串字段的长度上限（Unicode 码点）。 */
 const MILESTONE_STATE_STRING_MAX = 128;
-/** 状态里跟踪项 key / taskIds 的长度上限（Unicode 码点）。 */
-const MILESTONE_STATE_TRACK_KEY_MAX = 80;
-const MILESTONE_STATE_TRACK_TASK_IDS_MAX = 200;
+/** 陈旧兜底里就绪项 key 的长度上限（Unicode 码点）。 */
+const MILESTONE_READY_KEY_MAX = 80;
 /** 文案抬头。 */
 export const MILESTONE_REMINDER_HEADLINE = '【里程碑更新提醒】';
+/** 目标收尾确认提醒抬头。 */
+export const MILESTONE_CLOSURE_REMINDER_HEADLINE = '【目标收尾确认提醒】';
+/** 目标收尾确认提醒文案（逐字；软提醒：先向用户确认是否收尾，不得自行标完成）。 */
+export const MILESTONE_CLOSURE_REMINDER_TEXT = `${MILESTONE_CLOSURE_REMINDER_HEADLINE}所有里程碑都已勾选，但目标还没有标记为完成。\n请先向用户确认：这项工作是否已经全部完成？还有没有需要补充的内容，或需要新增的里程碑？\n如果有新增，请用 goal_milestone(action:"add") 把新增的里程碑加进去，再继续推进；\n如果用户确认已经完成，再按既有流程完成目标。需要用户拍板时，可以用 goal_ask 挂起问题。\n不要自行把目标标成完成。`;
 /** 未过提醒抬头。 */
 export const MILESTONE_FAILED_REMINDER_HEADLINE = '【里程碑未过提醒】';
-/** 里程碑更新提醒文案（逐字，软提醒：只提供线索，由模型自己判断）。 */
+/** 旧里程碑更新提醒文案（逐字，仅导出兼容，不再驱动运行层）。 */
 export const MILESTONE_REMINDER_TEXT = `${MILESTONE_REMINDER_HEADLINE}检测到可能有工作事项已经完成了。请你自己判断：如果确实有里程碑已经完成，就及时用 goal_milestone(action:"list") 查看未勾项，再用 goal_milestone（action:"accept"，milestoneId、证据按实际填）提交验收，坚决不要把里程碑都留到最后再一次性勾选——那样用户完全看不清你的进度。`;
 /** 里程碑未过提醒文案（逐字：新出现验收被拒或验收员未评审之后的下一个模型步注入一次）。 */
 export const MILESTONE_FAILED_REMINDER_TEXT = `${MILESTONE_FAILED_REMINDER_HEADLINE}你刚才的验收没有通过（被拒或未评审），那些里程碑还不算完成。请用 goal_milestone(action:"list") 看未勾项：能补证的继续补证；做不了或需要用户拍板的，就如实告诉用户还差什么，不要把没过的说成已完成。`;
@@ -315,7 +314,42 @@ export function collectPendingMilestoneItems(contract, entries) {
 }
 
 /**
- * 目标仍进行中且存在未勾项才可评估。
+ * 统计契约里至少有多少条「里程碑 / 验收项」（用于收尾确认提醒的「至少一条」门槛）。
+ * 带验收子项的里程碑只数验收子项；不带验收的独立里程碑数它自己。
+ *
+ * @param {any} contract 契约。
+ * @returns {number}
+ */
+export function countMilestoneReminderItems(contract) {
+    try {
+        if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return 0;
+        const owners = contractMilestones(contract);
+        if (!Array.isArray(owners)) return 0;
+        let total = 0;
+        for (const owner of owners) {
+            if (!owner || typeof owner !== 'object') continue;
+            const acceptance = Array.isArray(owner.acceptance) ? owner.acceptance : [];
+            if (acceptance.length > 0) {
+                total += acceptance.filter((entry) => entry && typeof entry === 'object').length;
+            } else {
+                total += 1;
+            }
+        }
+        return total;
+    } catch {
+        // degrade: 坏输入按 0 条处理，不抛错
+        return 0;
+    }
+}
+
+/** 目标 active 且 started（已真正声明/修订过契约）。 */
+function goalActiveStarted(entries) {
+    const goalState = reduceGoalState(Array.isArray(entries) ? entries : []);
+    return goalState?.state === 'active' && goalState?.started === true;
+}
+
+/**
+ * 陈旧兜底资格：目标 active + started 且存在未勾项。
  *
  * @param {any} contract 契约。
  * @param {any[]} entries 账本条目。
@@ -325,12 +359,28 @@ export function isMilestoneReminderEligible(contract, entries) {
     try {
         if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return false;
         if (collectPendingMilestoneItems(contract, entries).length === 0) return false;
-        const list = Array.isArray(entries) ? entries : [];
-        const goalState = reduceGoalState(list);
-        if (goalState?.state !== 'active' || goalState?.started !== true) return false;
-        if (completionRequestOf(list)?.pending === true) return false;
-        if (waitingHumanOf(list)?.waiting === true) return false;
-        return true;
+        return goalActiveStarted(entries);
+    } catch {
+        // degrade: 坏输入降级为空结果，不抛错
+        return false;
+    }
+}
+
+/**
+ * 目标收尾确认资格：目标 active + started、至少有一条里程碑/验收项、
+ * 所有条目都已勾选或豁免（没有未勾项），且目标尚未标记完成
+ * （已提交完成申请等待用户确认时状态仍为 active，仍算未完成，照常提醒）。
+ *
+ * @param {any} contract 契约。
+ * @param {any[]} entries 账本条目。
+ * @returns {boolean}
+ */
+export function isClosureReminderEligible(contract, entries) {
+    try {
+        if (!contract || typeof contract !== 'object' || Array.isArray(contract)) return false;
+        if (countMilestoneReminderItems(contract) === 0) return false;
+        if (collectPendingMilestoneItems(contract, entries).length !== 0) return false;
+        return goalActiveStarted(entries);
     } catch {
         // degrade: 坏输入降级为空结果，不抛错
         return false;
@@ -425,27 +475,12 @@ function stableShortHash(text) {
     return hash.toString(16).padStart(16, '0');
 }
 
-/** 通过任务签名：`item.tasks` 中 `outcome === 'passed'` 的 id 按原顺序以 `,` 连接；为空 / 坏 → `targetKey`。 */
-function passedTaskSignatureOf(item, fallbackKey) {
-    const tasks = isPlainObjectValue(item) && Array.isArray(item.tasks) ? item.tasks : [];
-    const ids = [];
-    for (const task of tasks) {
-        if (!isPlainObjectValue(task) || task.outcome !== 'passed') continue;
-        let id = '';
-        if (typeof task.id === 'string') id = task.id.trim();
-        else if (typeof task.id === 'number' && Number.isFinite(task.id)) id = String(task.id);
-        if (id !== '') ids.push(id);
-    }
-    return ids.length > 0 ? ids.join(',') : String(fallbackKey ?? '');
-}
-
 /**
- * 从 taskReadiness（可空 / 坏）取当前 ready 目标：`state === 'ready'` 且 `targetKey` 为非空字符串；
- * 同一 key 去重取第一个；key / taskIds 按状态上限规范化（正常输入原样）。
+ * 从 taskReadiness（可空 / 坏）取当前 ready 目标的 key（只用于陈旧兜底清单里标注已就绪项）。
  *
- * @returns {Array<{key:string, taskIds:string}>}
+ * @returns {string[]}
  */
-function currentReadyTargets(taskReadiness) {
+function currentReadyKeys(taskReadiness) {
     const items = isPlainObjectValue(taskReadiness) && Array.isArray(taskReadiness.items) ? taskReadiness.items : [];
     const seen = new Set();
     const out = [];
@@ -454,11 +489,10 @@ function currentReadyTargets(taskReadiness) {
             if (!isPlainObjectValue(item) || item.state !== 'ready') continue;
             const rawKey = item.targetKey;
             if (typeof rawKey !== 'string' || rawKey.trim() === '') continue;
-            const key = truncateCodepoints(rawKey.trim(), MILESTONE_STATE_TRACK_KEY_MAX);
+            const key = truncateCodepoints(rawKey.trim(), MILESTONE_READY_KEY_MAX);
             if (key === '' || seen.has(key)) continue;
             seen.add(key);
-            const taskIds = truncateCodepoints(passedTaskSignatureOf(item, key), MILESTONE_STATE_TRACK_TASK_IDS_MAX);
-            out.push({ key, taskIds });
+            out.push(key);
         } catch {
             // degrade: 单个坏项跳过，不影响其它项
         }
@@ -472,32 +506,23 @@ function pendingSignatureOf(pendingItems) {
     return `ps1:${Array.from(canonical).length}:${stableShortHash(canonical)}`;
 }
 
-/**
- * 就绪 / 陈旧提醒的步数冷却（只限频）：距上次实际注入不足 4 个模型步 → true。
- * - `lastInjectedStep` 非有限或 <= 0 → false（从未注入不冷却）；
- * - `currentStep` 非有限 → true（保守挡住）；
- * - 否则 `currentStep - lastInjectedStep < MILESTONE_NUDGE_MIN_STEPS`。
- *
- * @param {any} [input]
- * @returns {boolean}
- */
-export function milestoneNudgeCoolingDown(input = {}) {
-    try {
-        const source = isPlainObjectValue(input) ? input : {};
-        const last = Number(source.lastInjectedStep);
-        if (!Number.isFinite(last) || last <= 0) return false;
-        const current = Number(source.currentStep);
-        if (!Number.isFinite(current)) return true;
-        return (current - last) < MILESTONE_NUDGE_MIN_STEPS;
-    } catch {
-        // degrade: 坏输入不抛错，按从未注入 / 不冷却处理
-        return false;
-    }
+/** 双维冷却：距 from 至少 minSteps 个模型步 AND 至少 minTurns 个轮次。 */
+function elapsedAtLeast(currentStep, currentTurn, fromStep, fromTurn, minSteps, minTurns) {
+    if (!Number.isFinite(currentStep) || !Number.isFinite(currentTurn)) return false;
+    if (!Number.isFinite(fromStep) || !Number.isFinite(fromTurn)) return false;
+    return (currentStep - fromStep) >= minSteps && (currentTurn - fromTurn) >= minTurns;
+}
+
+function positiveOrZero(value) {
+    const num = Number(value);
+    return Number.isFinite(num) && num > 0 ? num : 0;
 }
 
 /**
- * 陈旧兜底是否到点：未勾清单自 lastPendingChangeStep 起 ≥16 步，且距 lastInjectedStep / lastStaleAttemptStep
- * 两者较晚者 ≥16 步。不抛错。
+ * 陈旧兜底是否到点（不抛错）：
+ *   · 未勾清单自 lastPendingChangeStep / lastPendingChangeTurn 起至少 24 步 AND 3 轮；
+ *   · 且距上一次实际注入（lastInjectedStep/Turn）或关闭被抑制的尝试
+ *     （lastStaleAttemptStep/Turn）两者较晚者至少 24 步 AND 3 轮。
  *
  * @param {any} [input]
  * @returns {boolean}
@@ -506,15 +531,15 @@ export function milestoneStaleDue(input = {}) {
     try {
         const source = isPlainObjectValue(input) ? input : {};
         const current = Number(source.currentStep);
+        const currentTurn = Number(source.currentTurn);
         const change = Number(source.lastPendingChangeStep);
-        if (!Number.isFinite(current) || !Number.isFinite(change) || change <= 0) return false;
-        const lastInjectedRaw = Number(source.lastInjectedStep);
-        const lastAttemptRaw = Number(source.lastStaleAttemptStep);
-        const lastInjected = Number.isFinite(lastInjectedRaw) && lastInjectedRaw > 0 ? lastInjectedRaw : 0;
-        const lastAttempt = Number.isFinite(lastAttemptRaw) && lastAttemptRaw > 0 ? lastAttemptRaw : 0;
-        const gapChange = current - change;
-        const gapNudge = current - Math.max(lastInjected, lastAttempt);
-        return gapChange >= MILESTONE_STALE_MIN_STEPS && gapNudge >= MILESTONE_STALE_MIN_STEPS;
+        const changeTurn = Number(source.lastPendingChangeTurn);
+        if (!Number.isFinite(current) || !Number.isFinite(currentTurn)) return false;
+        if (!Number.isFinite(change) || !Number.isFinite(changeTurn) || change <= 0) return false;
+        if (!elapsedAtLeast(current, currentTurn, change, changeTurn, MILESTONE_STALE_MIN_STEPS, MILESTONE_STALE_MIN_TURNS)) return false;
+        const stepFloor = Math.max(positiveOrZero(source.lastInjectedStep), positiveOrZero(source.lastStaleAttemptStep));
+        const turnFloor = Math.max(positiveOrZero(source.lastInjectedTurn), positiveOrZero(source.lastStaleAttemptTurn));
+        return elapsedAtLeast(current, currentTurn, stepFloor, turnFloor, MILESTONE_STALE_MIN_STEPS, MILESTONE_STALE_MIN_TURNS);
     } catch {
         // degrade: 坏输入不抛错、不认定到点
         return false;
@@ -522,115 +547,26 @@ export function milestoneStaleDue(input = {}) {
 }
 
 /**
- * 进度指纹：不 eligible → ''；否则对「未勾项 key + title（collectPendingMilestoneItems 顺序）」与
- * 「ready 目标 key + 通过任务签名（taskReadiness.items 顺序）」的规范串取稳定短哈希。
- * 不看时间 / 步号、不读盘；坏 taskReadiness 当作无就绪项。
- * 口径：这里按 §5.2.3.3 纳入**所有**有效 ready 项（含带未勾子项的父里程碑节点 `m1`），
- * 所以「父节点就绪 / 任务签名变化」仍算状态变化；进度行的就绪计数另按下文只数本身是未勾项的 ready 项。
+ * 目标收尾确认提醒的后续复提醒是否到点：
+ * 距上次实际注入（lastInjectedStep/Turn）或关闭被抑制的尝试
+ * （lastClosureAttemptStep/Turn）两者较晚者至少 24 步 AND 3 轮。
+ * （本轮次的「首次即时」由 planner 的 closureEpisodeActive 判断，不走本函数。）
  *
  * @param {any} [input]
- * @returns {string}
+ * @returns {boolean}
  */
-export function milestoneProgressFingerprint(input = {}) {
+export function milestoneClosureReminderDue(input = {}) {
     try {
         const source = isPlainObjectValue(input) ? input : {};
-        const { contract, entries, taskReadiness = null } = source;
-        if (!isMilestoneReminderEligible(contract, entries)) return '';
-        const pendingItems = collectPendingMilestoneItems(contract, entries);
-        const readyTargets = currentReadyTargets(taskReadiness);
-        const pendingPart = pendingItems.map((item) => `p\u0001${item.key}\u0001${item.title}`).join('\u0002');
-        const readyPart = readyTargets.map((target) => `r\u0001${target.key}\u0001${target.taskIds}`).join('\u0002');
-        const canonical = `fp1\u0003${pendingPart}\u0003${readyPart}`;
-        return `fp1:${Array.from(canonical).length}:${stableShortHash(canonical)}`;
+        const current = Number(source.currentStep);
+        const currentTurn = Number(source.currentTurn);
+        if (!Number.isFinite(current) || !Number.isFinite(currentTurn)) return false;
+        const stepFloor = Math.max(positiveOrZero(source.lastInjectedStep), positiveOrZero(source.lastClosureAttemptStep));
+        const turnFloor = Math.max(positiveOrZero(source.lastInjectedTurn), positiveOrZero(source.lastClosureAttemptTurn));
+        return elapsedAtLeast(current, currentTurn, stepFloor, turnFloor, MILESTONE_CLOSURE_MIN_STEPS, MILESTONE_CLOSURE_MIN_TURNS);
     } catch {
-        // degrade: 坏输入 → 空指纹（不触发进度行）
-        return '';
-    }
-}
-
-/**
- * 极短进度行（单行、≤120 Unicode 码点）。不 eligible / 无未勾项 → 空形状。
- * 必含：抬头、`未勾 N 项`、`下一项：<key>`；有就绪目标时含 `已达标·待确认 R 项`。
- * 超限时依次缩短 / 去掉标题、再去掉尾提示；正常 key 不截断；病态超长 key 仍守住 120 硬上限。
- *
- * ★ 唯一口径（父里程碑节点，C v1 对齐）：
- *   `taskReadiness.items` 可能含「带未勾子验收的父里程碑节点」（m1 级绑定 → targetKey = `m1`）。
- *   它只代表**该里程碑节点自身**由任务侧覆盖达标，不代表未勾的子验收（`m1/a1` 等）达标。
- *   进度行是关于未勾项的：`readyCount` 与 `下一项` 的可选就绪标记**只统计 targetKey 恰是
- *   `collectPendingMilestoneItems` 返回的未勾项 key（验收叶子 key 或无子项里程碑 key）的 ready 项**；
- *   父里程碑节点（`m1` 不在 pendingItems 里）不计入 `已达标·待确认 R 项`，也绝不把子项标成就绪。
- *   （指纹仍按 §5.2.3.3 纳入所有有效 ready 项含父节点；planner 的就绪集 / 提醒仍按 §5.2.3.6 含父节点。）
- *
- * @param {any} [input]
- * @returns {{text:string, fingerprint:string, pendingCount:number, readyCount:number}}
- */
-export function buildMilestoneProgressLine(input = {}) {
-    const empty = { text: '', fingerprint: '', pendingCount: 0, readyCount: 0 };
-    try {
-        const source = isPlainObjectValue(input) ? input : {};
-        const { contract, entries, taskReadiness = null } = source;
-        if (!isMilestoneReminderEligible(contract, entries)) return empty;
-        const pendingItems = collectPendingMilestoneItems(contract, entries);
-        const pendingCount = pendingItems.length;
-        if (pendingCount === 0) return empty;
-        const pendingKeySet = new Set(pendingItems.map((item) => item.key));
-        // 只认「本身就是未勾项」的 ready 目标：父里程碑节点（带未勾子验收）不计入进度行就绪计数、不标记子项。
-        const readyTargets = currentReadyTargets(taskReadiness).filter((target) => pendingKeySet.has(target.key));
-        const readyCount = readyTargets.length;
-        const fingerprint = milestoneProgressFingerprint({ contract, entries, taskReadiness });
-        const readyKeySet = new Set(readyTargets.map((target) => target.key));
-        const nextItem = pendingItems.find((item) => item && !readyKeySet.has(item.key)) ?? pendingItems[0] ?? null;
-        const nextKey = singleLine(nextItem?.key ?? '');
-        const nextIsReady = readyKeySet.has(nextItem?.key ?? '');
-        const rawTitle = singleLine(nextItem?.title ?? '');
-        const titleShort = rawTitle === '' ? '' : truncateCodepoints(rawTitle, 24);
-        const max = MILESTONE_PROGRESS_LINE_MAX_CODEPOINTS;
-        const len = (text) => Array.from(text).length;
-
-        const head = `${MILESTONE_PROGRESS_LINE_HEADLINE}未勾 ${pendingCount} 项`;
-        const readySegment = readyCount > 0 ? `｜${MILESTONE_TASK_READY_LABEL} ${readyCount} 项` : '';
-        const nextPrefix = `｜下一项：${nextKey}`;
-        const readyMark = `（${MILESTONE_TASK_READY_LABEL}）`;
-        const tail = '｜goal_milestone(action:"list") 看证据';
-        const result = (text) => ({ text, fingerprint, pendingCount, readyCount });
-
-        // 标题候选：完整短标题 → 逐码点缩短的标题 → 无标题；就绪的下一项可带（已达标·待确认）。
-        const titleVariants = [];
-        if (titleShort !== '') {
-            const mark = nextIsReady ? readyMark : '';
-            titleVariants.push(` ${titleShort}${mark}`);
-            const titleChars = Array.from(titleShort);
-            for (let keep = titleChars.length - 1; keep >= 1; keep -= 1) {
-                const shortened = truncateCodepoints(titleShort, keep);
-                if (shortened !== titleShort) titleVariants.push(` ${shortened}${mark}`);
-            }
-        }
-        titleVariants.push(nextIsReady ? readyMark : '');
-        titleVariants.push('');
-
-        // 先保留尾提示、逐步缩短/去掉标题；仍超限再去掉尾提示。
-        for (const withTail of [true, false]) {
-            for (const variant of titleVariants) {
-                const candidate = `${head}${readySegment}${nextPrefix}${variant}${withTail ? tail : ''}`;
-                if (len(candidate) <= max) return result(candidate);
-            }
-        }
-
-        // 病态超长 key：正常 key 不会走到这里；仍守住 120 硬上限，按键的码点安全截短并保留抬头 / 计数 / 下一项。
-        const beforeKey = `${head}${readySegment}｜下一项：`;
-        const budget = max - len(beforeKey);
-        if (budget >= 1) {
-            const truncatedKey = truncateCodepoints(nextKey, budget);
-            const withMark = `${beforeKey}${truncatedKey}${nextIsReady ? readyMark : ''}`;
-            if (len(withMark) <= max) return result(withMark);
-            const bare = `${beforeKey}${truncatedKey}`;
-            if (len(bare) <= max) return result(bare);
-        }
-        const minimal = `${head}${readySegment}`;
-        return result(len(minimal) <= max ? minimal : truncateCodepoints(minimal, max));
-    } catch {
-        // degrade: 坏输入 → 空形状
-        return empty;
+        // degrade: 坏输入不抛错、不认定到点
+        return false;
     }
 }
 
@@ -685,31 +621,7 @@ export function buildMilestoneStaleReminder(input = {}) {
     }
 }
 
-/** 跟踪项（readyPending / readyNotified）白名单归一化：key / taskIds 长度上限、去重、上限 100 条。 */
-function normalizeTrackedEntries(rawList, kind) {
-    const out = [];
-    if (!Array.isArray(rawList)) return out;
-    const seen = new Set();
-    const timeField = kind === 'pending' ? 'sinceStep' : 'at';
-    for (const raw of rawList) {
-        if (out.length >= MILESTONE_READY_TRACK_LIMIT) break;
-        if (!isPlainObjectValue(raw)) continue;
-        if (typeof raw.key !== 'string') continue;
-        const key = truncateCodepoints(raw.key.trim(), MILESTONE_STATE_TRACK_KEY_MAX);
-        if (key === '' || seen.has(key)) continue;
-        seen.add(key);
-        const taskIds = typeof raw.taskIds === 'string'
-            ? truncateCodepoints(raw.taskIds, MILESTONE_STATE_TRACK_TASK_IDS_MAX)
-            : '';
-        const time = toNonNegativeNumber(raw[timeField]);
-        out.push(kind === 'pending'
-            ? { key, taskIds, sinceStep: time }
-            : { key, taskIds, at: time });
-    }
-    return out;
-}
-
-/** 会话状态项默认值（v3）。每次返回新对象。 */
+/** 会话状态项默认值（v4）。每次返回新对象。 */
 function defaultSessionEntry() {
     return {
         stepSeq: 0,
@@ -718,18 +630,18 @@ function defaultSessionEntry() {
         lastInjectedAt: 0,
         pendingFailedReminder: false,
         acceptanceFailedWatermark: -1,
-        lastProgressFingerprint: '',
-        lastProgressTurn: 0,
-        lastProgressAt: 0,
         lastPendingSignature: '',
         lastPendingChangeStep: 0,
+        lastPendingChangeTurn: 0,
         lastStaleAttemptStep: 0,
-        readyPending: [],
-        readyNotified: [],
+        lastStaleAttemptTurn: 0,
+        closureEpisodeActive: false,
+        lastClosureAttemptStep: 0,
+        lastClosureAttemptTurn: 0,
     };
 }
 
-/** 规整单个会话的 v3 状态项（坏 / 缺 → 默认值；只保留白名单键；字段顺序固定）。 */
+/** 规整单个会话的 v4 状态项（坏 / 缺 → 默认值；只保留白名单键；旧就绪/进度字段丢弃）。 */
 function normalizeSessionEntry(raw) {
     try {
         if (!isPlainObjectValue(raw)) return defaultSessionEntry();
@@ -745,18 +657,16 @@ function normalizeSessionEntry(raw) {
             lastInjectedAt: toNonNegativeNumber(raw.lastInjectedAt),
             pendingFailedReminder: raw.pendingFailedReminder === true,
             acceptanceFailedWatermark,
-            lastProgressFingerprint: typeof raw.lastProgressFingerprint === 'string'
-                ? truncateCodepoints(raw.lastProgressFingerprint, MILESTONE_STATE_STRING_MAX)
-                : '',
-            lastProgressTurn: toNonNegativeNumber(raw.lastProgressTurn),
-            lastProgressAt: toNonNegativeNumber(raw.lastProgressAt),
             lastPendingSignature: typeof raw.lastPendingSignature === 'string'
                 ? truncateCodepoints(raw.lastPendingSignature, MILESTONE_STATE_STRING_MAX)
                 : '',
             lastPendingChangeStep: toNonNegativeNumber(raw.lastPendingChangeStep),
+            lastPendingChangeTurn: toNonNegativeNumber(raw.lastPendingChangeTurn),
             lastStaleAttemptStep: toNonNegativeNumber(raw.lastStaleAttemptStep),
-            readyPending: normalizeTrackedEntries(raw.readyPending, 'pending'),
-            readyNotified: normalizeTrackedEntries(raw.readyNotified, 'notified'),
+            lastStaleAttemptTurn: toNonNegativeNumber(raw.lastStaleAttemptTurn),
+            closureEpisodeActive: raw.closureEpisodeActive === true,
+            lastClosureAttemptStep: toNonNegativeNumber(raw.lastClosureAttemptStep),
+            lastClosureAttemptTurn: toNonNegativeNumber(raw.lastClosureAttemptTurn),
         };
     } catch {
         // degrade: 坏输入（含抛错 getter / Proxy）→ 默认值
@@ -765,18 +675,12 @@ function normalizeSessionEntry(raw) {
 }
 
 /**
- * 观测一步并规划至多三个动作（顺序固定：readiness → stale → progress；readiness / stale 互斥）。
+ * 观测一步并规划至多一个提醒动作（陈旧兜底、目标收尾确认提醒二选一；互斥）。
  * 纯函数：不修改任何入参、不注入、不写盘；`entry` 不含任何注入结果（由 commitMilestoneReminderAction 提交）。
  * 任何子步骤抛错 → 整体 catch 返回空计划（entry 为归一化副本，changed:false）。
  *
- * ★ 唯一口径（父里程碑节点）：`readyKeys` / `readyPending` / `readyNotified` / readiness 动作按 §5.2.3.6
- *   以 `taskReadiness.items` 的 ready 项为准（含带未勾子项的父里程碑节点 `m1`：父节点就绪是真实事件，
- *   仍进 pending、冷却满足后提醒一次、签名变化再提醒）；但父节点就绪**只代表该节点自身**，不代表其未勾
- *   子验收达标。index 拼正文时必须把父节点写成「里程碑节点 m1（未勾子验收仍未勾）」，不得说整个里程碑完成；
- *   进度行的就绪计数 / 下一项标记只数本身是未勾项的 ready 项（见 buildMilestoneProgressLine）。
- *
  * @param {any} [input]
- * @returns {{entry:object, changed:boolean, actions:object[], pendingCount:number, pendingKeys:string[], readyKeys:string[], fingerprint:string}}
+ * @returns {{entry:object, changed:boolean, actions:object[], pendingCount:number, pendingKeys:string[], readyKeys:string[]}}
  */
 export function planMilestoneReminderStep(input = {}) {
     const source = isPlainObjectValue(input) ? input : {};
@@ -784,32 +688,26 @@ export function planMilestoneReminderStep(input = {}) {
     try {
         baseEntry = normalizeSessionEntry(source.entry);
     } catch {
-        // degrade: entry 读取抛错（抛错 getter / Proxy）→ 默认 v3 条目
+        // degrade: entry 读取抛错（抛错 getter / Proxy）→ 默认 v4 条目
         baseEntry = defaultSessionEntry();
     }
     try {
         const { contract, ledgerEntries, taskReadiness = null } = source;
         const currentStep = toFiniteNonNegative(source.currentStep);
         const currentTurn = toFiniteNonNegative(source.currentTurn);
-        const allowProgress = source.allowProgress === undefined ? true : source.allowProgress === true;
+        const entry = { ...baseEntry };
+        const staleEligible = isMilestoneReminderEligible(contract, ledgerEntries);
+        const closureEligible = isClosureReminderEligible(contract, ledgerEntries);
+        const readyKeys = currentReadyKeys(taskReadiness);
 
-        // 步骤 A（资格）：不 eligible 时清掉就绪待处理 / 已提醒与全部计时 / 指纹（暂停期间不攒事件、恢复不补发旧行）。
-        const eligible = isMilestoneReminderEligible(contract, ledgerEntries);
-        const pendingItems = eligible ? collectPendingMilestoneItems(contract, ledgerEntries) : [];
-        const pendingKeys = pendingItems.map((item) => item.key);
-        const entry = {
-            ...baseEntry,
-            readyPending: baseEntry.readyPending.map((one) => ({ ...one })),
-            readyNotified: baseEntry.readyNotified.map((one) => ({ ...one })),
-        };
-        if (!eligible) {
-            entry.readyPending = [];
-            entry.readyNotified = [];
+        // 两者都不具备资格：清掉未勾清单计时与收尾确认事件状态（暂停期间不攒事件、恢复不补发旧提醒）。
+        if (!staleEligible && !closureEligible) {
             entry.lastPendingSignature = '';
             entry.lastPendingChangeStep = 0;
-            entry.lastProgressFingerprint = '';
-            entry.lastProgressTurn = 0;
-            entry.lastProgressAt = 0;
+            entry.lastPendingChangeTurn = 0;
+            entry.closureEpisodeActive = false;
+            entry.lastClosureAttemptStep = 0;
+            entry.lastClosureAttemptTurn = 0;
             return {
                 entry,
                 changed: JSON.stringify(entry) !== JSON.stringify(baseEntry),
@@ -817,86 +715,65 @@ export function planMilestoneReminderStep(input = {}) {
                 pendingCount: 0,
                 pendingKeys: [],
                 readyKeys: [],
-                fingerprint: '',
             };
         }
 
-        // 步骤 B（未勾签名）：签名变化（含首次 eligible）→ 重置陈旧计时起点。
+        const actions = [];
+
+        // 目标收尾确认：全部条目已勾选/豁免且目标未真正完成。
+        if (closureEligible) {
+            // 没有未勾项 → 未勾计时归零；收尾提醒有自己的事件状态。
+            entry.lastPendingSignature = '';
+            entry.lastPendingChangeStep = 0;
+            entry.lastPendingChangeTurn = 0;
+            const firstOfEpisode = entry.closureEpisodeActive !== true;
+            if (firstOfEpisode || milestoneClosureReminderDue({
+                currentStep,
+                currentTurn,
+                lastInjectedStep: entry.lastInjectedStep,
+                lastInjectedTurn: entry.lastInjectedTurn,
+                lastClosureAttemptStep: entry.lastClosureAttemptStep,
+                lastClosureAttemptTurn: entry.lastClosureAttemptTurn,
+            })) {
+                actions.push({
+                    type: 'closure',
+                    text: MILESTONE_CLOSURE_REMINDER_TEXT,
+                    keys: [],
+                    reason: '目标收尾确认提醒：全部里程碑已完成·待用户确认是否收尾',
+                });
+            }
+            return {
+                entry,
+                changed: JSON.stringify(entry) !== JSON.stringify(baseEntry),
+                actions,
+                pendingCount: 0,
+                pendingKeys: [],
+                readyKeys,
+            };
+        }
+
+        // 陈旧兜底：有未勾项。离开收尾态（含中途新增未完成里程碑）→ 清除收尾事件状态，
+        // 再次全部勾完时按「首次事件」重新触发；未勾签名变化（含首次具备资格）→ 重置步/轮计时。
+        entry.closureEpisodeActive = false;
+        entry.lastClosureAttemptStep = 0;
+        entry.lastClosureAttemptTurn = 0;
+        const pendingItems = collectPendingMilestoneItems(contract, ledgerEntries);
+        const pendingKeys = pendingItems.map((item) => item.key);
         const pendingSignature = pendingSignatureOf(pendingItems);
         if (entry.lastPendingSignature !== pendingSignature) {
             entry.lastPendingSignature = pendingSignature;
             entry.lastPendingChangeStep = currentStep;
+            entry.lastPendingChangeTurn = currentTurn;
         }
-
-        // 步骤 C（就绪集同步）：readyPending 存未送达事件，readyNotified 存本轮已提醒（或关闭被抑制）。
-        const readyTargets = currentReadyTargets(taskReadiness);
-        const readyKeys = readyTargets.map((target) => target.key);
-        const readyByKey = new Map(readyTargets.map((target) => [target.key, target.taskIds]));
-        const orderIndex = new Map(readyTargets.map((target, index) => [target.key, index]));
-
-        const notifiedRetained = [];
-        for (const old of entry.readyNotified) {
-            if (readyByKey.has(old.key) && readyByKey.get(old.key) === old.taskIds) notifiedRetained.push({ ...old });
-        }
-        const notifiedKeySet = new Set(notifiedRetained.map((one) => one.key));
-
-        const pendingRetained = [];
-        const pendingSeen = new Set();
-        for (const old of entry.readyPending) {
-            if (!readyByKey.has(old.key)) continue; // 不再 ready（已勾 / 豁免 / 暂停 / 签名不再出现）→ 已解决，不再提醒
-            if (notifiedKeySet.has(old.key)) continue; // 同签名已在已提醒 → 保持「仅一次」
-            if (pendingSeen.has(old.key)) continue;
-            const signature = readyByKey.get(old.key);
-            pendingSeen.add(old.key);
-            if (old.taskIds === signature) {
-                pendingRetained.push({ ...old });
-            } else {
-                // 任务签名变了 → 替换为新事件（新 sinceStep）
-                pendingRetained.push({ key: old.key, taskIds: signature, sinceStep: currentStep });
-            }
-        }
-        for (const target of readyTargets) {
-            if (notifiedKeySet.has(target.key) || pendingSeen.has(target.key)) continue;
-            pendingSeen.add(target.key);
-            pendingRetained.push({ key: target.key, taskIds: target.taskIds, sinceStep: currentStep });
-        }
-        pendingRetained.sort((a, b) => (orderIndex.get(a.key) ?? 0) - (orderIndex.get(b.key) ?? 0));
-        entry.readyPending = normalizeTrackedEntries(pendingRetained, 'pending');
-        entry.readyNotified = normalizeTrackedEntries(notifiedRetained, 'notified');
-
-        // 步骤 D（动作选择）。
-        const actions = [];
-        const cooling = milestoneNudgeCoolingDown({ currentStep, lastInjectedStep: entry.lastInjectedStep });
-
-        // readiness：有待处理就绪事件且不在冷却 → 取前至多 3 条；其余留在 readyPending，下一轮冷却满足后再提醒。
-        if (entry.readyPending.length > 0 && !cooling) {
-            const chosen = entry.readyPending.slice(0, MILESTONE_READY_ACTION_MAX_ITEMS);
-            const notified = chosen.map((one) => ({ key: one.key, taskIds: one.taskIds }));
-            const keys = chosen.map((one) => one.key);
-            const taskIdList = [];
-            for (const one of chosen) {
-                for (const id of String(one.taskIds).split(',')) {
-                    const trimmed = id.trim();
-                    if (trimmed !== '' && !taskIdList.includes(trimmed)) taskIdList.push(trimmed);
-                }
-            }
-            const teamId = isPlainObjectValue(taskReadiness) && typeof taskReadiness.teamId === 'string'
-                ? taskReadiness.teamId
-                : '';
-            actions.push({
-                type: 'readiness',
-                keys,
-                notified,
-                reason: `任务/验证事件达标·待确认（未勾 ${keys.join('、')}；团队 ${teamId}；任务 ${taskIdList.join('、')}）`,
-            });
-        }
-
-        // stale：仅当本步没有就绪动作、仍有未勾项且到点。
-        if (actions.length === 0 && pendingItems.length > 0 && milestoneStaleDue({
+        if (pendingItems.length > 0 && milestoneStaleDue({
             currentStep,
+            currentTurn,
             lastPendingChangeStep: entry.lastPendingChangeStep,
+            lastPendingChangeTurn: entry.lastPendingChangeTurn,
             lastInjectedStep: entry.lastInjectedStep,
+            lastInjectedTurn: entry.lastInjectedTurn,
             lastStaleAttemptStep: entry.lastStaleAttemptStep,
+            lastStaleAttemptTurn: entry.lastStaleAttemptTurn,
         })) {
             const staleSteps = currentStep - entry.lastPendingChangeStep;
             const text = buildMilestoneStaleReminder({
@@ -909,22 +786,8 @@ export function planMilestoneReminderStep(input = {}) {
                 actions.push({
                     type: 'stale',
                     text,
-                    keys: pendingItems.map((item) => item.key),
-                    reason: `陈旧兜底：已连续 ${staleSteps} 个模型步没有验收更新且仍有未勾项（未勾 ${pendingItems.map((item) => item.key).join('、')}）`,
-                });
-            }
-        }
-
-        // progress：回合首步（allowProgress）且指纹变化才出；不更新 lastInjected*，不占就绪 / 陈旧冷却。
-        const fingerprint = milestoneProgressFingerprint({ contract, entries: ledgerEntries, taskReadiness });
-        if (allowProgress && fingerprint !== '' && fingerprint !== entry.lastProgressFingerprint) {
-            const line = buildMilestoneProgressLine({ contract, entries: ledgerEntries, taskReadiness });
-            if (line.text !== '') {
-                actions.push({
-                    type: 'progress',
-                    text: line.text,
-                    fingerprint,
-                    reason: `目标进度行（未勾 ${pendingItems.length} 项；状态变化）`,
+                    keys: pendingKeys,
+                    reason: `陈旧兜底：已连续 ${staleSteps} 个模型步没有验收更新且仍有未勾项（未勾 ${pendingKeys.join('、')}）`,
                 });
             }
         }
@@ -936,7 +799,6 @@ export function planMilestoneReminderStep(input = {}) {
             pendingCount: pendingItems.length,
             pendingKeys,
             readyKeys,
-            fingerprint,
         };
     } catch {
         // degrade: 整体失败 → 空计划（不提醒、不推进状态）
@@ -947,20 +809,18 @@ export function planMilestoneReminderStep(input = {}) {
             pendingCount: 0,
             pendingKeys: [],
             readyKeys: [],
-            fingerprint: '',
         };
     }
 }
 
 /**
- * 按**实际注入结果**提交一个动作到 v3 状态项（纯函数，返回新对象，不改入参）。
- * - injected：真实注入 → 就绪 / 陈旧更新 lastInjected*；进度只更新 lastProgress*；
- * - suppressed（开关关闭）：就绪事件移入 readyNotified（不再重试）、陈旧记 lastStaleAttemptStep、进度记当前指纹，
- *   三者都**不更新** lastInjected*；
- * - 两者皆 false（decision 不可注入等）：不改任何字段，事件保留待下一步重试。
+ * 按**实际注入结果**提交一个动作到 v4 状态项（纯函数，返回新对象，不改入参）。
+ * - injected：真实注入 → 更新 lastInjectedStep/Turn/At；陈旧记 attempt，收尾标记本事件已送达并记 attempt；
+ * - suppressed（开关关闭）：写一次 attempt 抑制标记，**不更新** lastInjected*；收尾事件标记为已处理（重开不补发）；
+ * - 两者皆 false（decision 不可注入等）：不改任何字段，动作保留待下一步重试。
  *
  * @param {any} [input]
- * @returns {object} 归一化后的 v3 会话状态项
+ * @returns {object} 归一化后的 v4 会话状态项
  */
 export function commitMilestoneReminderAction(input = {}) {
     let source = {};
@@ -970,58 +830,20 @@ export function commitMilestoneReminderAction(input = {}) {
         entry = normalizeSessionEntry(source.entry);
         const action = isPlainObjectValue(source.action) ? source.action : null;
         const type = action && typeof action.type === 'string' ? action.type : '';
-        if (!action || (type !== 'readiness' && type !== 'stale' && type !== 'progress')) return entry;
+        if (!action || (type !== 'stale' && type !== 'closure')) return entry;
 
         const injected = source.injected === true;
         const suppressed = source.suppressed === true;
+        if (!injected && !suppressed) return entry;
+
         const currentStep = toFiniteNonNegative(source.currentStep);
         const currentTurn = toFiniteNonNegative(source.currentTurn);
         const nowValue = source.now === undefined ? Date.now() : Number(source.now);
         const now = Number.isFinite(nowValue) && nowValue >= 0 ? nowValue : 0;
 
-        if (type === 'readiness') {
-            if (!injected && !suppressed) return entry;
-            const keysToRemove = new Set();
-            if (Array.isArray(action.keys)) {
-                for (const key of action.keys) {
-                    if (typeof key === 'string' && key.trim() !== '') keysToRemove.add(truncateCodepoints(key.trim(), MILESTONE_STATE_TRACK_KEY_MAX));
-                }
-            }
-            const incoming = [];
-            const notifiedInput = Array.isArray(action.notified) ? action.notified : [];
-            for (const item of notifiedInput) {
-                if (!isPlainObjectValue(item) || typeof item.key !== 'string' || item.key.trim() === '') continue;
-                const key = truncateCodepoints(item.key.trim(), MILESTONE_STATE_TRACK_KEY_MAX);
-                const taskIds = typeof item.taskIds === 'string'
-                    ? truncateCodepoints(item.taskIds, MILESTONE_STATE_TRACK_TASK_IDS_MAX)
-                    : '';
-                incoming.push({ key, taskIds });
-                keysToRemove.add(key);
-            }
-            // 动作已送达（或开关关闭被抑制一次）：从 pending 移除，写入 / 更新 notified（at = now）。
-            entry.readyPending = entry.readyPending.filter((one) => !keysToRemove.has(one.key));
-            for (const item of incoming) {
-                const existing = entry.readyNotified.find((one) => one.key === item.key);
-                if (existing) {
-                    existing.taskIds = item.taskIds;
-                    existing.at = now;
-                } else {
-                    entry.readyNotified.push({ key: item.key, taskIds: item.taskIds, at: now });
-                }
-            }
-            entry.readyNotified = normalizeTrackedEntries(entry.readyNotified, 'notified');
-            entry.readyPending = normalizeTrackedEntries(entry.readyPending, 'pending');
-            if (injected) {
-                entry.lastInjectedStep = currentStep;
-                entry.lastInjectedTurn = currentTurn;
-                entry.lastInjectedAt = now;
-            }
-            return entry;
-        }
-
         if (type === 'stale') {
-            if (!injected && !suppressed) return entry;
             entry.lastStaleAttemptStep = currentStep;
+            entry.lastStaleAttemptTurn = currentTurn;
             if (injected) {
                 entry.lastInjectedStep = currentStep;
                 entry.lastInjectedTurn = currentTurn;
@@ -1030,27 +852,32 @@ export function commitMilestoneReminderAction(input = {}) {
             return entry;
         }
 
-        // type === 'progress'：只写自己的 lastProgress*，永不更新 lastInjected*。
-        if (!injected && !suppressed) return entry;
-        entry.lastProgressFingerprint = truncateCodepoints(String(action.fingerprint ?? ''), MILESTONE_STATE_STRING_MAX);
-        entry.lastProgressTurn = currentTurn;
-        entry.lastProgressAt = now;
+        // type === 'closure'
+        entry.closureEpisodeActive = true;
+        entry.lastClosureAttemptStep = currentStep;
+        entry.lastClosureAttemptTurn = currentTurn;
+        if (injected) {
+            entry.lastInjectedStep = currentStep;
+            entry.lastInjectedTurn = currentTurn;
+            entry.lastInjectedAt = now;
+        }
         return entry;
     } catch {
         // degrade: 坏输入 → 尽量返回归一化副本，不抛错
         try {
             return normalizeSessionEntry(source.entry);
         } catch {
-            // degrade: 连归一化也失败（抛错 getter / Proxy）→ 返回默认 v3 条目
+            // degrade: 连归一化也失败（抛错 getter / Proxy）→ 返回默认 v4 条目
             return defaultSessionEntry();
         }
     }
 }
 
 /**
- * 规整落盘状态为 v3（坏形状回落 `{version:3, sessions:{}}`；只保留白名单键）。
- * 旧 v1 / v2 可直接读入：`stepSeq / lastInjected* / pendingFailedReminder / acceptanceFailedWatermark` 保留，
- * v3 新字段缺省为零值 / 空数组；旧 `pendingReminder` 与任何未知字段忽略丢弃，不恢复待发。
+ * 规整落盘状态为 v4（坏形状回落 `{version:4, sessions:{}}`；只保留白名单键）。
+ * 旧 v1 / v2 / v3 可直接读入：`stepSeq / lastInjected* / pendingFailedReminder / acceptanceFailedWatermark /
+ * lastPendingSignature / lastPendingChangeStep / lastStaleAttemptStep` 保留；旧就绪/进度字段
+ * （readyPending / readyNotified / lastProgress* 等）与任何未知字段忽略丢弃，不恢复待发。
  * 幂等；`JSON.stringify` 后可直接落盘；会话键用 defineProperty 安全写入（防原型污染）。
  *
  * @param {any} raw 读盘解析后的对象。

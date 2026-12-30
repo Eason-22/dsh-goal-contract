@@ -87,11 +87,19 @@ test('loopSoftText：v4 原文逐字 + 工具名/次数替换', () => {
     );
 });
 
-test('idleSoftText：v4 原文逐字（无参数）', () => {
+test('idleSoftText：逐字；同时说清「换思路」与「只用 goal_ask 挂起并停手等回复」，不宣称已拦截', () => {
+    const text = soft.idleSoftText();
     assert.equal(
-        soft.idleSoftText(),
-        '【轮次控制 · 软提示】检测到最近几轮没有新的进展。请自行判断是否在空转；若确实如此，建议转换思路，不要原样反复尝试。',
+        text,
+        '【轮次控制 · 软提示】检测到最近几轮没有新的进展。请自行判断：还有别的办法就换个思路，不要原样反复尝试；如果只能等用户（等拍板、等回复），别原地重试，还没挂起问题就先用 goal_ask(action:"ask") 把问题挂起，然后停手等回复，别把未完成标成完成。',
     );
+    assert.ok(text.includes('还有别的办法就换个思路'), '有别的出路 ⇒ 换思路');
+    assert.ok(text.includes('只能等用户'), '只能等用户 ⇒ 走挂起并停手分支');
+    assert.equal(text.includes('重启'), false, 'F4：语义不明的重启项已删除');
+    assert.ok(text.includes('goal_ask(action:"ask")'), '明确给出挂起问题的工具与动作');
+    assert.ok(text.includes('停手等回复'), '挂起后停手等回复');
+    assert.ok(text.includes('别把未完成标成完成'), '未完成不许标完成');
+    assert.equal(/已拦截|已强制打断|已停下/.test(text), false, '不许说成已拦截/已强制打断');
 });
 
 test('textRepeatWarningSoftText：v4 原文逐字（括号只写次数与上限；上限缺省时省略括号）', () => {

@@ -42,12 +42,14 @@ import {
     PENDING_SETTLE_CLEAN_MAX_FILES,
     PENDING_SETTLE_DIR_NAME,
     PENDING_SETTLE_FILE_NAME,
+    apply,
     appendPendingSettleEvent,
     cleanupPendingSettleFiles,
     mergePendingSettles,
     pendingSettleDir,
     pendingSettleFileName,
     pendingSettlePath,
+    readPendingEntriesForSession,
     readPendingEntriesFrom,
     readPendingSettle,
     writePendingSettle,
@@ -488,6 +490,256 @@ test('★★ mergePendingSettles：清单是空的 / 会话 id 是空串 ⇒ **�
             pending,
             '★ 没有会话 id ⇒ 原样（不许乱结算）',
         );
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+// ── ⑥' P6：重启后会话对象暂时取不到（agents.get 返回 null）仍读得回待答问题 ──
+
+test('★★★ P6：agents.get 返回 null、sessions 服务也没有该会话 ⇒ 从持久化事件重放读到 pending 项（不因重启/时间清掉）', async () => {
+    const root = tempRoot();
+    try {
+        const stateDir = stateDirOf(root);
+        const questions = [{ id: 'q1', question: '重启后还挂着的这一件？', header: 'P6' }];
+        const persistedEvents = [
+            { type: 'session/end-seed', seq: 0, time: 1, data: {} },
+            {
+                type: 'tool/call',
+                seq: 1,
+                time: 1000,
+                data: { name: 'goal_ask', callId: 'call-cold', arguments: JSON.stringify({ questions }) },
+            },
+            { type: 'session/end-seed', seq: 2, time: 1001, data: {} },
+        ];
+        const agentsWithNull = { get: () => null };
+        // ★ 重启后：agents.get 返回 null（旧会话没在新进程加载）、sessions 服务取不到；
+        //   投影句柄即使还在也读不到会话对象 ⇒ 必须走持久化会话事件重放。
+        const list = await readPendingEntriesForSession('sess-cold', null, {
+            handle: fakeHandle([]),
+            resolveAgents: () => agentsWithNull,
+            resolveSession: () => null,
+            loadEvents: async (requestedId) => {
+                assert.equal(requestedId, 'sess-cold', '★ 读的是会话存储里这个会话的事件');
+                return persistedEvents;
+            },
+            stateDir,
+            logger: quietLogger,
+        });
+        assert.equal(list.length, 1, '★★ 仍能读到那条挂起的问题（不是空清单）');
+        assert.equal(list[0].callId, 'call-cold');
+        assert.equal(list[0].status, 'pending', '★★ 仍是 pending（不按时间/重启过期）');
+        assert.deepEqual(list[0].questions, questions, '★ 题目原样');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('★★ P6：投影句柄还没注册 / stateOf 抛错 ⇒ 仍能从持久化事件重放读到 pending（fail-open）', async () => {
+    const root = tempRoot();
+    try {
+        const stateDir = stateDirOf(root);
+        const persistedEvents = [{
+            type: 'tool/call',
+            seq: 0,
+            time: 5,
+            data: { name: 'goal_ask', callId: 'call-cold-2', arguments: JSON.stringify({ questions: [{ id: 'q1', question: '还在吗？' }] }) },
+        }];
+        const noHandle = await readPendingEntriesForSession('sess-cold', null, {
+            handle: null,
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            loadEvents: async () => persistedEvents,
+            stateDir,
+            logger: quietLogger,
+        });
+        assert.equal(noHandle.length, 1, '★ 没有投影句柄也能从持久化事件读到');
+        assert.equal(noHandle[0].status, 'pending');
+        const throwingHandle = await readPendingEntriesForSession('sess-cold', null, {
+            handle: { stateOf: () => { throw new Error('session not loaded'); } },
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            loadEvents: async () => persistedEvents,
+            stateDir,
+            logger: quietLogger,
+        });
+        assert.equal(throwingHandle.length, 1, '★ stateOf 抛错 ⇒ 退到持久化重放');
+        assert.equal(throwingHandle[0].callId, 'call-cold-2');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('★★ P6：sessions 服务能拿到会话对象（agents.get 仍是 null）⇒ 走 live 投影读到 pending，不必重放事件', () => {
+    const root = tempRoot();
+    try {
+        const stateDir = stateDirOf(root);
+        const list = readPendingEntriesFrom('sess-1', null, {
+            handle: fakeHandle([pendingEntry('call-1')]),
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => ({ id: 'sess-1' }),
+            stateDir,
+            logger: quietLogger,
+        });
+        assert.equal(list.length, 1, '★ agents.get 返回 null 但 sessions 服务拿到会话对象 ⇒ 读 live 投影');
+        assert.equal(list[0].status, 'pending');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('★★★ P6：只有 pending-settle 标记 answered / voided 后才不算是待答（冷读同样合并结算）', async () => {
+    const root = tempRoot();
+    try {
+        const stateDir = stateDirOf(root);
+        const persistedEvents = [{
+            type: 'tool/call',
+            seq: 0,
+            time: 1000,
+            data: { name: 'goal_ask', callId: 'call-settle', arguments: JSON.stringify({ questions: [{ id: 'q1', question: '答过了吗？' }] }) },
+        }];
+        const readCold = () => readPendingEntriesForSession('sess-cold', null, {
+            handle: null,
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            loadEvents: async () => persistedEvents,
+            stateDir,
+            logger: quietLogger,
+        });
+        const before = await readCold();
+        assert.equal(before[0].status, 'pending', '★ 没结算 ⇒ 仍然 pending');
+        appendPendingSettleEvent(null, 'sess-cold', 'call-settle', 'answered', '答过了', { stateDir, logger: quietLogger });
+        const answered = await readCold();
+        assert.equal(answered.length, 1);
+        assert.equal(answered[0].status, 'answered', '★★ 结算 answered ⇒ 不再是 pending');
+        assert.equal(answered[0].answer, '答过了', '★ 答案原样');
+        assert.equal(answered.filter((one) => one.status === 'pending').length, 0, '★ 待答清单里没有还挂着的');
+        appendPendingSettleEvent(null, 'sess-cold', 'call-settle', 'voided', null, { stateDir, logger: quietLogger });
+        const voided = await readCold();
+        assert.equal(voided[0].status, 'voided', '★★ 结算 voided ⇒ 不再是 pending');
+        assert.equal(voided.filter((one) => one.status === 'pending').length, 0, '★ 待答清单里没有还挂着的');
+        // ★ 别的会话不受影响（冷读亦按会话读结算文件）。
+        const other = await readPendingEntriesForSession('sess-other', null, {
+            handle: null,
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            loadEvents: async () => persistedEvents,
+            stateDir,
+            logger: quietLogger,
+        });
+        assert.equal(other[0].status, 'pending', '★★ 结算按会话隔离');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('★★ P6：持久化事件读不到 / 抛错 / 损坏 / 形状不对 ⇒ 空数组（fail-open，绝不抛）', async () => {
+    const root = tempRoot();
+    try {
+        const stateDir = stateDirOf(root);
+        const base = {
+            handle: fakeHandle([]),
+            resolveAgents: () => ({ get: () => null }),
+            resolveSession: () => null,
+            stateDir,
+            logger: quietLogger,
+        };
+        const thrown = await readPendingEntriesForSession('sess-cold', null, {
+            ...base,
+            loadEvents: async () => { throw new Error('session store exploded'); },
+        });
+        assert.deepEqual(thrown, [], '★ loadEvents 抛错 ⇒ 空数组，不抛');
+        const corrupt = await readPendingEntriesForSession('sess-cold', null, {
+            ...base,
+            loadEvents: async () => '这不是事件数组',
+        });
+        assert.deepEqual(corrupt, [], '★ 形状不对 ⇒ 空数组');
+        const badEvents = await readPendingEntriesForSession('sess-cold', null, {
+            ...base,
+            loadEvents: async () => [null, 42, { type: 'tool/call', data: { name: 'goal_ask', callId: 'c', arguments: '坏 JSON' } }],
+        });
+        assert.deepEqual(badEvents, [], '★ 坏事件 ⇒ 不记坏数据，空数组');
+        const noLoader = await readPendingEntriesForSession('sess-cold', null, base);
+        assert.deepEqual(noLoader, [], '★ 没有持久化读取器 ⇒ 空数组，不抛');
+        assert.deepEqual(await readPendingEntriesForSession('', null, { ...base, loadEvents: async () => [{ type: 'x' }] }), [], '★ 空会话 id ⇒ 空数组');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+// ── ⑥'' P6 真接线：apply 之后状态路由在 agents.get 返回 null 时仍读回待答问题 ──
+
+test('★★★ P6 接线：apply 后状态路由在 agents.get 返回 null（会话未加载）时仍从持久化事件读回 pendingCount=1', async () => {
+    const root = tempRoot();
+    try {
+        const stateDir = stateDirOf(root);
+        const routes = [];
+        const services = {
+            agents: { get: () => null },
+            sessions: { get: () => null },
+            sessionQuery: {
+                readSession: async () => ({
+                    events: [{
+                        type: 'tool/call',
+                        seq: 0,
+                        time: 1000,
+                        data: {
+                            name: 'goal_ask',
+                            callId: 'call-wired',
+                            arguments: JSON.stringify({ questions: [{ id: 'q1', question: '接线后的重启冷读？' }] }),
+                        },
+                    }],
+                }),
+            },
+        };
+        const ctx = {
+            logger: quietLogger,
+            provide: () => {},
+            reflect: { get: (serviceName) => services[serviceName] ?? undefined },
+            get: (serviceName) => services[serviceName] ?? null,
+            inject: (deps, callback) => {
+                if (Array.isArray(deps) && deps.includes('sessionProjections')) {
+                    return callback({
+                        sessionProjections: { register: () => ({ stateOf: () => ({ pending: [] }), dispose: () => {} }) },
+                        effect: () => {},
+                    });
+                }
+                if (Array.isArray(deps) && deps.includes('webServer')) {
+                    return callback({
+                        webServer: { register: (route) => { routes.push(route); return () => {}; } },
+                        effect: () => {},
+                    });
+                }
+                return callback({
+                    tools: { register: () => () => {}, guard: () => () => {} },
+                    effect: () => {},
+                });
+            },
+            on: () => () => {},
+        };
+        const service = apply(ctx, { stateDir });
+        await service.ledger.append({
+            goalId: 'sess-wired',
+            revision: 1,
+            at: 1000,
+            kind: 'declare',
+            from: null,
+            to: { objective: 'P6 重启冷读', allow: ['**'], deny: [], milestones: [] },
+            reason: '首次声明目标契约',
+            by: 'model',
+        });
+        assert.equal(routes.length, 1, '★ apply 后状态路由挂上了');
+        const res = { statusCode: 0, body: '', end(body) { this.body = body; return this; } };
+        await routes[0].handler(
+            { method: 'GET', url: '/api/dsh-goal-contract/state?sessionId=sess-wired', headers: { host: 'localhost' } },
+            res,
+        );
+        assert.equal(res.statusCode, 200, '★ 重启后状态路由照常 200');
+        const parsed = JSON.parse(res.body);
+        assert.equal(parsed.pendingCount, 1, '★★ 状态路由 pendingCount 不为 0');
+        assert.equal(parsed.pending[0].callId, 'call-wired');
+        assert.equal(parsed.pending[0].status, 'pending');
+        assert.equal(parsed.pending[0].title, '接线后的重启冷读？');
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
