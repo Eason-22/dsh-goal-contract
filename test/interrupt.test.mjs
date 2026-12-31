@@ -12,6 +12,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 
 import {
     DEFAULT_LOOP_MAX,
@@ -304,6 +305,103 @@ test('★ loop：参数带每次都变的时间戳、结果相同 / 时间戳 + 
     t2.record(ok('ops_bash', { command: 'ls', ts: 1735689600002 }, 'a'));
     const alt = t2.record(ok('ops_bash', { command: 'cat b', ts: 1735689600003 }, 'b'));
     assert.equal(alt?.kind, 'loop', '时间戳归一化后 A→B→A→B 仍是同一个摆动');
+});
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * ③-b 耗时字段归一化：边界语义 + 超长 token 线性耗时回归
+ * ══════════════════════════════════════════════════════════════════════════ */
+
+/** 同一 tracker 连喂 3 条「同参数、不同结果正文」；第 3 条触发 loop 才说明归一化后相等。 */
+function loopOnThird(results) {
+    assert.equal(results.length, 3, '前提：必须恰好喂 3 条结果正文');
+    const tracker = createInterruptTracker({ loop: { max: 3 } });
+    const args = { command: 'echo timing', description: 'same-call' };
+    let event = null;
+    for (const resultText of results) {
+        event = tracker.record(ok('ops_bash', args, resultText));
+    }
+    return event;
+}
+
+test('★★★ 耗时字段语义：duration/elapsed/took 的大小写、引号、空白、冒号/等号都识别，数字换成 <num>', () => {
+    const recognized = [
+        ['durationMs + 冒号 + 空格', ['ok\ndurationMs: 107', 'ok\ndurationMs: 114', 'ok\ndurationMs: 121']],
+        ['duration 小写等号', ['durationms=7', 'durationms=8', 'durationms=999']],
+        ['duration 大写等号', ['DURATIONMS=7', 'DURATIONMS=8', 'DURATIONMS=999']],
+        ['duration 大小写混写等号', ['DurationMs=7', 'DurationMs=8', 'DurationMs=999']],
+        ['双引号键', ['"durationMs": 5', '"durationMs": 55', '"durationMs": 555']],
+        ['单引号键', ["'elapsed': 5", "'elapsed': 55", "'elapsed': 555"]],
+        ['冒号两侧空格', ['elapsed : 5', 'elapsed : 50', 'elapsed : 500']],
+        ['冒号两侧 Tab', ['elapsed\t:\t1', 'elapsed\t:\t22', 'elapsed\t:\t333']],
+        ['冒号两侧换行', ['elapsed\n:\n1', 'elapsed\n:\n22', 'elapsed\n:\n333']],
+        ['等号', ['took=1', 'took=22', 'took=333']],
+        ['等号两侧空格', ['took = 1', 'took = 22', 'took = 333']],
+        ['Tab + 等号', ['elapsed\t=\t1', 'elapsed\t=\t22', 'elapsed\t=\t333']],
+        ['键名里嵌着关键词', ['retookCount=1', 'retookCount=22', 'retookCount=333']],
+        ['一行多个耗时字段', [
+            'took: 1, elapsed=2, durationMs: 3',
+            'took: 10, elapsed=20, durationMs: 30',
+            'took: 100, elapsed=200, durationMs: 300',
+        ]],
+        ['10 位以上长数字走原时间戳归一化', [
+            'durationMs: 1735689600000',
+            'durationMs: 1735689600001',
+            'durationMs: 1735689600002',
+        ]],
+    ];
+    for (const [name, results] of recognized) {
+        assert.equal(loopOnThird(results)?.kind, 'loop', `${name}：只有数字不同 ⇒ 归一化后应算同一个结果`);
+    }
+
+    const notNormalized = [
+        ['非耗时键的数字不同', ['files: 3', 'files: 4', 'files: 5']],
+        ['没有冒号或等号', ['took 123', 'took 456', 'took 789']],
+        ['冒号后不是直接跟数字', ['took: fast-1', 'took: fast-2', 'took: fast-3']],
+        ['非 ASCII 数字不算 \\d', ['took: \u0661', 'took: \u0662', 'took: \u0663']],
+        ['耗时数字之后的正文变了', ['took: 12ms ok A', 'took: 34ms ok B', 'took: 56ms ok C']],
+        ['大小写不同不会被抹平', ['DURATIONMS=7', 'durationms=7', 'DurationMs=7']],
+        ['引号/空白/冒号写法不同不会被抹平', ['took: 7', '"took": 7', 'took = 7']],
+    ];
+    for (const [name, results] of notNormalized) {
+        assert.equal(loopOnThird(results), null, `${name}：不应被归一化成同一个结果`);
+    }
+});
+
+test('★★★ 回归：100 万字符无空白 token 的耗时归一化线性完成（隔离子进程，覆盖 readonly=true/false）', () => {
+    const moduleUrl = new URL('../src/interrupt.js', import.meta.url).href;
+    const childScript = [
+        `import { createInterruptTracker } from ${JSON.stringify(moduleUrl)};`,
+        "const token = 'x'.repeat(1_000_000) + ' took: ';",
+        'const results = [];',
+        'for (const readonly of [false, true]) {',
+        '    const started = process.hrtime.bigint();',
+        '    const tracker = createInterruptTracker({ loop: { max: 3 } });',
+        '    let last = null;',
+        '    for (let i = 1; i <= 3; i += 1) {',
+        "        last = tracker.record({ toolName: 'ops_bash', args: { command: 'echo hi' }, isError: false, readonly, resultText: token + i });",
+        '    }',
+        '    results.push({ readonly, kind: last && last.kind, elapsedMs: Number(process.hrtime.bigint() - started) / 1e6 });',
+        '}',
+        'process.stdout.write(JSON.stringify(results));',
+    ].join('\n');
+
+    // 旧实现（[\w]*…[\w]* 全局正则）在 1M 无空白 token 上会逐位置回退而超时；
+    // 新实现线性扫描，两次 readonly 各 3 条调用应在超时前完成并照常触发 loop。
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], {
+        encoding: 'utf8',
+        timeout: 5000,
+    });
+    assert.equal(
+        child.error?.code ?? null,
+        null,
+        `子进程必须在新实现的线性耗时内完成（超时/错误：${child.error?.code ?? 'none'}；stderr：${child.stderr.slice(0, 300)}）`,
+    );
+    assert.equal(child.status, 0, `子进程应正常退出；stderr：${child.stderr.slice(0, 300)}`);
+    const results = JSON.parse(child.stdout);
+    assert.deepEqual(results.map((r) => r.readonly), [false, true], '必须覆盖 readonly=false 和 readonly=true');
+    for (const r of results) {
+        assert.equal(r.kind, 'loop', `readonly=${r.readonly}：长 token 里 ' took: <i>' 归一化后应触发 loop`);
+    }
 });
 
 /* ══════════════════════════════════════════════════════════════════════════

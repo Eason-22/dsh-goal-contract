@@ -43,8 +43,8 @@ const VOLATILE_NUMBER_RE = /\d{10,}/g;
 /**
  * 易变的**耗时**字段（`durationMs` / `elapsedMs` / `tookMs` 之类）：值不管几位数都换成 `<num>`。
  * 按**键名**挑、不按位数一刀切 —— 结果里「3 个文件 → 4 个文件」是有进展，不能被抹成一样。
+ * ★ 由 normalizeVolatileTimings 线性扫描，不再用带 `[\w]*…[\w]*` 回溯的正则。
  */
-const VOLATILE_TIMING_RE = /((?:"|')?[\w]*(?:duration|elapsed|took)[\w]*(?:"|')?\s*[:=]\s*)\d+/gi;
 
 /** 稳定序列化参数时的最大递归深度（防深对象打爆栈）。 */
 const MAX_ARGS_DEPTH = 6;
@@ -101,6 +101,103 @@ function stableArgs(value, depth = 0) {
  */
 function normalizeVolatile(text) {
     return text.replace(VOLATILE_NUMBER_RE, '<num>');
+}
+
+/** ASCII 数字（等价于正则 `\d`，不含全角等 Unicode 数字）。 */
+function isAsciiDigit(code) {
+    return code >= 0x30 && code <= 0x39;
+}
+
+/** ASCII 单词字符（等价于正则 `\w`：A-Z a-z 0-9 _）。 */
+function isAsciiWordChar(code) {
+    return (code >= 0x30 && code <= 0x39)
+        || (code >= 0x41 && code <= 0x5a)
+        || (code >= 0x61 && code <= 0x7a)
+        || code === 0x5f;
+}
+
+/** 等价于正则 `\s` 的空白字符集合（ECMAScript WhiteSpace + LineTerminator）。 */
+function isRegexWhitespace(code) {
+    return code === 0x09 || code === 0x0a || code === 0x0b || code === 0x0c || code === 0x0d
+        || code === 0x20 || code === 0xa0 || code === 0x1680 || code === 0x2028 || code === 0x2029
+        || code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff
+        || (code >= 0x2000 && code <= 0x200a);
+}
+
+/** 耗时字段的关键词（不区分 ASCII 大小写，与原正则的 /i 一致）。 */
+const TIMING_KEYWORDS = Object.freeze(['duration', 'elapsed', 'took']);
+
+/**
+ * 一个 `[\w]` 词段里是否含有耗时关键词（不区分 ASCII 大小写）。
+ *
+ * @param {string} text 原始文本。
+ * @param {number} start 词段起始下标。
+ * @param {number} end 词段结束下标（不含）。
+ * @returns {boolean}
+ */
+function containsTimingKeyword(text, start, end) {
+    for (let i = start; i < end; i += 1) {
+        for (const keyword of TIMING_KEYWORDS) {
+            if (i + keyword.length > end) continue;
+            let matched = true;
+            for (let k = 0; k < keyword.length; k += 1) {
+                let code = text.charCodeAt(i + k);
+                if (code >= 0x41 && code <= 0x5a) code += 0x20;
+                if (code !== keyword.charCodeAt(k)) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * 把结果里的**耗时**字段值换成 `<num>`（`duration` / `elapsed` / `took` 相关键名）。
+ *
+ * 与原正则 `((?:"|')?[\w]*(?:duration|elapsed|took)[\w]*(?:"|')?\s*[:=]\s*)\d+` 的
+ * 替换语义一致：键名（可带引号）后必须紧跟空白 + `:`/`=` + 空白 + ASCII 数字，只替换数字，
+ * 键名、引号、大小写、空白与冒号/等号原样保留。
+ * 实现按 `[\w]` 词段从左到右单趟扫描（跳过已替换数字后继续），
+ * 遇到超长无空白 token 也只走一遍，不会像 `[\w]*…[\w]*` 那样逐位置回溯。
+ *
+ * @param {string} text 已经过 normalizeVolatile 的结果正文。
+ * @returns {string}
+ */
+function normalizeVolatileTimings(text) {
+    const length = text.length;
+    let result = '';
+    let last = 0;
+    let i = 0;
+    while (i < length) {
+        if (!isAsciiWordChar(text.charCodeAt(i))) {
+            i += 1;
+            continue;
+        }
+        const wordStart = i;
+        while (i < length && isAsciiWordChar(text.charCodeAt(i))) i += 1;
+        if (!containsTimingKeyword(text, wordStart, i)) continue;
+
+        // 可选的尾引号 → 空白* → [:或=] → 空白* → ASCII 数字+
+        let p = i;
+        const quote = text.charCodeAt(p);
+        if (quote === 0x22 || quote === 0x27) p += 1;
+        while (p < length && isRegexWhitespace(text.charCodeAt(p))) p += 1;
+        const separator = text.charCodeAt(p);
+        if (separator !== 0x3a && separator !== 0x3d) continue;
+        p += 1;
+        while (p < length && isRegexWhitespace(text.charCodeAt(p))) p += 1;
+        if (p >= length || !isAsciiDigit(text.charCodeAt(p))) continue;
+        const digitsStart = p;
+        while (p < length && isAsciiDigit(text.charCodeAt(p))) p += 1;
+
+        result += text.slice(last, digitsStart) + '<num>';
+        last = p;
+        i = p;
+    }
+    return last === 0 ? text : result + text.slice(last);
 }
 
 /**
@@ -235,7 +332,7 @@ export function createInterruptTracker(config) {
             history.push({
                 callKey: hashText(`${toolName}\u0000${argsText}`),
                 normCallKey: hashText(`${toolName}\u0000${normalizeVolatile(argsText)}`),
-                resultKey: hashText(normalizeVolatile(resultText).replace(VOLATILE_TIMING_RE, '$1<num>')),
+                resultKey: hashText(normalizeVolatileTimings(normalizeVolatile(resultText))),
             });
             while (history.length > historyLimit) history.shift();
 

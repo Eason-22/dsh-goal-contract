@@ -538,6 +538,9 @@ import './sentinel-activity.test.mjs';
 import './sentinel-message-state.test.mjs';
 import './sentinel-accept-precheck.test.mjs';
 import './sentinel-idle-v2.test.mjs';
+// ★★ Issue #9：idle-v2 临时路径归一化线性化回归（旧正则二次回溯卡死；含 100 万字符无空白
+//   token 的隔离子进程用例）。新增用例必须在本垫片登记，否则垫片自检当场变红、验收命令跑不到它。
+import './idle-volatile-normalize.test.mjs';
 // ★★★ t34：老判定（legacy）下架 —— 旧配置自动迁到新判定（幂等 + 不读坏 + 判别力）。
 //   ★ 为什么单列一行：新增后没登记，垫片自检当场变红（跑不到它 = 假绿灯）。
 import './sentinel-legacy-migration.test.mjs';
