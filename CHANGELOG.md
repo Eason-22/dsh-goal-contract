@@ -4,6 +4,16 @@
 
 本文件记录 `dsh-goal-contract` 的对外变化。每条先中文整段、再英文整段。
 
+## Unreleased
+
+### 中文
+
+- 修复超长无空白工具结果在临时路径指纹归一化时可能卡住宿主的问题（#9）。保留原有指纹及整条报错签名口径，无需用户修改配置。
+
+### English
+
+- Fix a host stall caused by temporary-path normalization of very long whitespace-free tool results (#9). Existing fingerprints and full error-signature semantics are preserved; no configuration changes are needed.
+
 ## 0.5.9 — 停等机制、待答问题跨重启保留、里程碑提醒改造与文档口径同步（2026-12-30）
 
 > 状态：**正式版 v0.5.9**（在 0.5.8 基础上抬补丁号）。本版汇总 P1–P6 审计修复、里程碑提醒改造与文档口径同步；历史实测记录与旧版本条目不改。

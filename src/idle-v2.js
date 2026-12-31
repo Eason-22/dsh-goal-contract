@@ -172,7 +172,7 @@ function idleV2NormalizeVolatile(text) {
     s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, '<time>');
     s = s.replace(/0x[0-9a-fA-F]+/g, '<addr>');
     s = s.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>');
-    s = s.replace(/[^\s]*[Tt]emp[^\s]*/g, '<tmp>');
+    s = s.replace(/\S+/g, (token) => /[Tt]emp/.test(token) ? '<tmp>' : token);
     s = s.replace(/\/tmp\/[^\s]*/g, '<tmp>');
     s = s.replace(/\d+/g, '#');
     return s.replace(/\s+/g, ' ').trim();
