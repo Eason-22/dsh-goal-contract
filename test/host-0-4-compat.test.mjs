@@ -2,7 +2,7 @@
  * 宿主 0.4.0-alpha.1 小兼容（t6）：
  *   · package.json：@deepseek-ai/schemastery peer 范围同时容纳旧宿主 3.18.4+ 正式族（0.3.0-rc.5 用 ~3.20.1）
  *     与 0.4.0-alpha.1 用的 3.20.2-alpha.* 预发布族（0.4.0-alpha.2 用 ~3.20.2-alpha.4）；
- *     版本号 0.5.9、engines.dsh 不变、未接 auxiliary-model；
+ *     版本号 0.5.10、engines.dsh 不变、未接 auxiliary-model；
  *   · 新会话事件 environment/change：投影 apply 原样返回同一引用（不推进 refreshSeq/pending/payload）；
  *     sessionlog 解析/最后一轮助手正文不受夹入的 environment/change 行影响；
  *     运行层 session/event 收到 environment/change（含空/怪异 data）不抛、不推进 stepSeq/currentTurns、
@@ -32,10 +32,10 @@ const NOW = 1_700_000_000_000;
 
 const readPkg = () => JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
 
-test('H0-1 package.json：schemastery peer 范围两段并集；版本 0.5.9、engines 不变；无 auxiliary-model', () => {
+test('H0-1 package.json：schemastery peer 范围两段并集；版本 0.5.10、engines 不变；无 auxiliary-model', () => {
     const pkg = readPkg();
     assert.equal(pkg.name, 'dsh-goal-contract');
-    assert.equal(pkg.version, '0.5.9', '发版版本号');
+    assert.equal(pkg.version, '0.5.10', '发版版本号');
     assert.equal(pkg.engines?.dsh, '>=0.2.1-alpha.4', 'engines.dsh 已容纳 0.4.0-alpha.1，不动');
     assert.equal(pkg.engines?.node, '>=24');
     const range = pkg.peerDependencies?.['@deepseek-ai/schemastery'];
