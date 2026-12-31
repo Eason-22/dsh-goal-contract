@@ -172,7 +172,12 @@ function idleV2NormalizeVolatile(text) {
     s = s.replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, '<time>');
     s = s.replace(/0x[0-9a-fA-F]+/g, '<addr>');
     s = s.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>');
-    s = s.replace(/[^\s]*[Tt]emp[^\s]*/g, '<tmp>');
+    // ★★ Issue #9：临时路径 token 改为线性扫描。原实现用「非空白 token 含 temp / Temp」的
+    //   全局正则整 token 替换；在没有该子串的百万字符无空白 token 上，引擎会从每个起始位置
+    //   反复试探并回溯（O(n²)），把事件循环卡死。按 JS 的 \s 边界切出的 \S+ token 与原来
+    //   「[^\s]* … [^\s]*」的匹配单位完全相同：整个 token 只要含子串 temp 或 Temp 就换 <tmp>
+    //   （大小写口径不变：TEMP / teMP 不命中），单趟扫描 O(n)。
+    s = s.replace(/\S+/g, (token) => (token.includes('temp') || token.includes('Temp') ? '<tmp>' : token));
     s = s.replace(/\/tmp\/[^\s]*/g, '<tmp>');
     s = s.replace(/\d+/g, '#');
     return s.replace(/\s+/g, ' ').trim();
