@@ -2,7 +2,7 @@
 
 **中文** | [English](README.en.md)
 
-当前版本：0.5.9
+当前版本：0.5.10
 
 **你走开的时候，AI 的目标还在（相对）受控地往前走。**
 
@@ -106,7 +106,7 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 - `peerDependencies["@deepseek-ai/schemastery"]` 为 `^3.18.4 || ^3.20.2-alpha.3`（两段并集）：第一段继续容纳使用 3.18.4 到 3.20.1 的旧宿主（本机 web 3.18.5、desktop 3.20.0 均被覆盖）；第二段放行宿主 0.4.0-alpha.1 所依赖的 `~3.20.2-alpha.3` 预发布版本族（0.4.0-alpha.2 的 `~3.20.2-alpha.4` 同族也在内）。`engines.dsh` 仍为 `>=0.2.1-alpha.4`，版本号不变；没有新增依赖。
 - 宿主新增的会话事件 `environment/change` 会被安全忽略：不抛错、不推进模型步 / 回合 / 里程碑提醒状态、不写注入审计、不触发投影刷新；夹在正常事件流里也不影响会话日志解析与后续的 pre-step / turn-stopping。
 - **本次不接 `auxiliary-model`**：不引用、不新增依赖 / 配置 / 模型调用；现有抽取模型与验收员（二审）接线原样不动。
-- 兼容守卫见 `test/host-0-4-compat.test.mjs`；本轮为未发布工作树改动，只抬文档口径，不抬版本号、不发布、不推送。
+- 兼容守卫见 `test/host-0-4-compat.test.mjs`。
 
 ## 五分钟上手
 

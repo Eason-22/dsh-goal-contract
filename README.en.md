@@ -2,7 +2,7 @@
 
 [中文](README.md) | **English**
 
-Current version: 0.5.9
+Current version: 0.5.10
 
 **While you are away, the AI's goal keeps moving forward — under control.**
 
@@ -104,7 +104,7 @@ dsh plugin --profile <profile> add link:./plugins/dsh-goal-contract
 - `peerDependencies["@deepseek-ai/schemastery"]` is `^3.18.4 || ^3.20.2-alpha.3` (a union of two ranges): the first leg keeps older hosts on 3.18.4 through 3.20.1 (this machine's web 3.18.5 and desktop 3.20.0 are both covered); the second leg admits the `~3.20.2-alpha.3` prerelease family required by host 0.4.0-alpha.1 (host 0.4.0-alpha.2's `~3.20.2-alpha.4` is in the same family). `engines.dsh` stays `>=0.2.1-alpha.4`, the version number is unchanged, and no dependency is added.
 - The host's new session event `environment/change` is ignored safely: no throw, no advance of model step / turn / milestone reminder state, no injection audit line, no projection refresh; mixed into a normal event stream it does not affect session-log parsing or the following pre-step / turn-stopping.
 - **This round does not integrate `auxiliary-model`**: no reference, no new dependency / configuration / model call; the existing extraction-model and reviewer (second-pass) wiring is untouched.
-- Compatibility guards live in `test/host-0-4-compat.test.mjs`. This is an unreleased working-tree change: no version bump, no release and no push.
+- Compatibility guards live in `test/host-0-4-compat.test.mjs`.
 
 ## Five-minute start
 
