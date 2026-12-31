@@ -1,5 +1,14 @@
 # Issue #9 两处归一化二次回溯修复实测记录（2026-12-31）
 
+> **0.5.10 发版定稿补记（2026-12-31 20:10–20:15，Asia/Shanghai）**：下文主体记录的是修复代码初版（当时版本仍为 0.5.9、工作树未提交）的实测；代码于 `679db3c` 提交，随后在 `fe2ed16` 完成 0.5.10 版本号、CHANGELOG、Release 文案、README 版本行与测试期望更新。最终 0.5.10 树的复验读数如下：
+>
+> - **被测版本**：`dsh-goal-contract@0.5.10`（`package.json`、`src/index.js` 的 `PLUGIN_VERSION`、`README.md`「当前版本：0.5.10」、`README.en.md`「Current version: 0.5.10」四处一致）；代码提交 `679db3c` + 发版收尾 `fe2ed16`。
+> - **自动化最终复跑（Windows 本地，Node v24.22.1）**：`env -u PWD node test/support/dsh-test-sandbox/bin/dsh-sandbox.mjs run --owner dsh-goal-contract --task release-0510-win2 -- npm test`，退出码 0，`tests 3534 / pass 3532 / fail 0 / cancelled 0 / skipped 2 / todo 0`，`duration_ms 106732.4439`；`npm run build:client` 退出码 0，`dist/client.js` 源哈希 `fa24270bc234ff08`。首次版本号改动后 `test/host-0-4-compat.test.mjs` 的版本期望仍写 `0.5.9` 导致 1 条失败，已把期望更新为 `0.5.10` 并复跑 4/4 通过，再跑全量全绿。
+> - **WSL2 Ubuntu-22.04 托管 Web 最终复验（0.5.10 主检出代码，全新会话）**：新会话 `session-8b88a12b-0418-4a81-ae14-882d3d34ae7c` 对同一 1,590,948 字符无空白 token 夹具执行 `grep PROBE_MATCH`：`tool/call` seq18 `1798719138419` → `tool/result` seq19 `1798719138682`（**263ms**、2057 字符、`isError=false`）→ `turn/end` seq24 `1798719141377`（`completed`），`tool/call → turn/end` 共 **2958ms**；页面命中 `paragraph "done"` 与「已完成，用时 5 秒」。HTTP 探活 30 个采样全部 `401`、0 超时，探针活动期间最大 `0.0349s`（首个冷启动采样 1.2306s，未发生 CURL_FAIL）。Web 插件详情页显示 `v0.5.10`、`当前版本：0.5.10`、`共 1 个 · 1 运行中`、`代码来源 link:/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract`。证据：`C:/Users/Administrator/.dsh-scratch/work/release-0510/` 下 `web-session-summary.txt`、`web-http-monitor.log`、`web-after-probe.txt`、`web-after-probe.png`、`web-plugin-detail.txt`、`web-plugin-detail.png`。
+> - **Windows 桌面宿主插件详情页（0.5.10）**：真实窗口标题 `DeepSeek Harness`；插件详情页读到 `v0.5.10`、`当前版本 0.5.10`、`共 1 个`、`dsh-goal-contract / 运行中`、`代码来源 link:C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract`。证据：`C:/Users/Administrator/.dsh-scratch/work/release-0510/desktop-plugin-detail.txt`（17788 字节无障碍树）与 `desktop-plugin-detail-fullscreen.png`（167385 字节；窗口截图报 `WINDOW_CHANGED`，按 skill 降级为全屏截图）。限制：桌面端只验插件详情页版本与运行态，业务行为真机复验在托管 Web 完成。
+> - **清理**：测试后已停止 WSL Web 实例与 supervisor、删除 `/home/fg/test/freeze-probe.txt`、关闭 ego 浏览器空间；WSL web profile 软链恢复指向主检出（`/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract`）。主检出已本地快进到 `fe2ed16` 供桌面详情页读取版本；桌面宿主未为本轮重启。
+> - **上文旧状态说明**：下文「版本 0.5.9 / 未提交 / 未发版 / 6 个文件」等描述是初版记录的当时状态；最终发版树为 0.5.10。两处修复代码与主体实测读数仍然有效，发版定稿的差异见本节与 `docs/platform-matrix.md` 0.5.10 节。
+
 ## 日期
 
 - 实测与复验日期：**2026-12-31**（Asia/Shanghai）。

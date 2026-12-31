@@ -6,6 +6,20 @@
 
 本插件不涉及重启路径（没有看门狗、没有重启命令），所以两端真正的差异在**插件加载方式**与**profile 隔离**，不在重启。
 
+## 0.5.10（2026-12-31）
+
+| 端 | 本轮实测 | 读数（可核） |
+|---|---|---|
+| **Windows 桌面宿主**（真实 `DeepSeek Harness.exe` 窗口，profile `desktop`） | ✅ **插件详情页版本与运行态真机**（后台无障碍读取；本轮只验插件详情页，不在桌面端触发业务注入） | 真实窗口标题 `DeepSeek Harness`；插件详情页显示 `v0.5.10`、`当前版本 0.5.10`、`共 1 个`、`dsh-goal-contract / 运行中`、`代码来源 link:C:\Users\Administrator\Documents\deepseek-harness\default-workspace\plugins\dsh-goal-contract`。证据：`C:/Users/Administrator/.dsh-scratch/work/release-0510/desktop-plugin-detail.txt`（17788 字节无障碍树）与同目录 `desktop-plugin-detail-fullscreen.png`（167385 字节；窗口截图报 `WINDOW_CHANGED`，按 skill 降级为真实全屏 PNG）。 |
+| **WSL2 Ubuntu-22.04 托管 `dsh web`**（独立 profile `web`，`127.0.0.1:5601`） | ✅ **长 token 真机复验 + 插件页版本与运行态真机**（ego-browser 真实 Chromium；1,590,948 字符单行 grep 场景完整走通） | 会话 `session-8b88a12b-0418-4a81-ae14-882d3d34ae7c`：`tool/call` seq18 → `tool/result` seq19（263ms，2057 字符）→ `turn/end completed` seq24；页面 paragraph `done`、「已完成，用时 5 秒」。HTTP 探活 30 个采样全部 `401`、0 超时，探针活动期间最大 `0.0349s`。插件详情页显示 `v0.5.10`、`当前版本：0.5.10`、`共 1 个 · 1 运行中`、`代码来源 link:/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-goal-contract`。证据：`C:/Users/Administrator/.dsh-scratch/work/release-0510/`（`web-after-probe.txt`、`web-after-probe.png`、`web-plugin-detail.txt`、`web-plugin-detail.png`、`web-http-monitor.log`、`web-session-summary.txt`）。 |
+| Windows 宿主上的 `dsh web` / 原生 Linux 上的 `dsh web` | ❌ 未验 | — |
+
+**备注（0.5.10 节）**
+
+- 0.5.10 是在 0.5.9 之上的补丁版本，只修复工具结果处理链路两处归一化正则的二次回溯（临时路径与耗时字段），不改指纹口径、阈值、提醒行为、配置或接口；用户可见说明见 [`docs/releases/v0.5.10.md`](./releases/v0.5.10.md)，详细基线与修复后读数见 [`docs/measurements/2026-12-31-issue9-normalization-freeze.md`](./measurements/2026-12-31-issue9-normalization-freeze.md)。
+- 自动化：全量 `npm test` exit 0，`tests 3534 / pass 3532 / fail 0 / skipped 2`（2 条为既有环境跳过）；定向 6 组 125 项与关键功能抽检 8 套 140 项全通过。
+- **诚实限制**：桌面端只验了插件详情页的版本、运行态与代码来源（包版本读自当前主检出，宿主未为本轮重新执行业务注入）；本轮真机行为复验只在 WSL 托管 Web 完成，Windows 宿主上的 `dsh web` 与原生 Linux `dsh web` 未验。
+
 ## 0.5.9（2026-12-30）
 
 | 端 | 本轮实测 | 读数（可核） |
